@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Session {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_panes")]
     pub panes: Vec<PaneRecord>,
     #[serde(default)]
     pub highlight_ranges: HashMap<String, Vec<(usize, usize)>>,
@@ -37,8 +37,49 @@ pub struct Session {
     /// The window the view started at (the top of its leftmost column) when the session was
     /// saved. Its kind and payload, not its index: a window that failed to restore would move
     /// every index, and the columns a surface packs change with its size.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_view_start")]
     pub view_start: Option<PaneEntry>,
+}
+
+/// A session's pane records, read one at a time: a record whose kind this build no longer
+/// knows is dropped with a warning instead of failing the whole session, which would take
+/// the trust flag, the aliases and every other window with it.
+fn lenient_panes<'de, D>(deserializer: D) -> Result<Vec<PaneRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let records = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(records
+        .into_iter()
+        .filter_map(|value| match serde_json::from_value::<PaneRecord>(value) {
+            Ok(record) => Some(record),
+            Err(error) => {
+                tracing::warn!("skipping a pane record this build cannot read: {error}");
+                None
+            }
+        })
+        .collect())
+}
+
+/// A saved `view_start`, read best-effort like the pane records: a window kind this build
+/// no longer knows leaves the view at the front of the stack rather than the whole session
+/// lost over it.
+fn lenient_view_start<'de, D>(deserializer: D) -> Result<Option<PaneEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(
+        value.and_then(|value| match serde_json::from_value::<PaneEntry>(value) {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                tracing::warn!("skipping a view start this build cannot read: {error}");
+                None
+            }
+        }),
+    )
 }
 
 /// Persisted symbol-highlight identity. Byte-offset locations are never saved —
@@ -1236,6 +1277,35 @@ mod tests {
         assert_eq!(
             restored.pane_manager.window_stack,
             vec![Window::CommitDiff(id)]
+        );
+    }
+
+    /// A pane record whose kind this build no longer knows — the record a window kind
+    /// leaves behind when it is removed from the session — is dropped, not fatal: the
+    /// trust flag and the windows that can still be read come back with it.
+    #[test]
+    fn a_pane_record_this_build_cannot_read_is_skipped_not_fatal() {
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let json = r#"{ "panes": [
+            { "pane_size": "half", "kind": "gone_window" },
+            { "pane_size": "full", "kind": "conversation_tree" }
+        ], "view_start": { "kind": "gone_window" }, "trusted": true }"#;
+        let session: Session =
+            serde_json::from_str(json).expect("a session holding an unknown pane");
+
+        let mut state = AppState::for_test(root);
+        session.apply(&mut state);
+
+        assert!(state.trusted, "the trust flag survives the skipped record");
+        assert_eq!(
+            state.pane_manager.window_stack,
+            vec![Window::ConversationTree]
+        );
+        assert_eq!(
+            state.pane_manager.view_start(),
+            0,
+            "an unreadable view start falls back to the front of the stack"
         );
     }
 
