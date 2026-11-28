@@ -276,6 +276,79 @@ pub(crate) fn paint_row(
     }
 }
 
+/// Markdown laid out at a width with a theme, kept until any of the three moves. Both the
+/// report window and a commit header hold one next to their text, so a frame that scrolls
+/// a long document does not lay it out again.
+#[derive(Clone)]
+pub(crate) struct Rendered {
+    width: usize,
+    theme: String,
+    source: String,
+    pub(crate) lines: Vec<MdLine>,
+    /// How many times the markdown was laid out, for the tests that pin the caching.
+    #[cfg(test)]
+    pub(crate) renders: usize,
+}
+
+impl Rendered {
+    /// The lines of `text`, laid out again only when the width, the theme or `source`
+    /// moved since the last call. `source` names what the text came from — a report
+    /// passes `""` and replaces its cache with its text, a commit header passes the
+    /// commit id — so a cache carried across a change of text is never reused.
+    pub(crate) fn of<'a>(
+        cache: &'a mut Option<Rendered>,
+        source: &str,
+        text: &str,
+        theme: &crate::tui::theme::HelixTheme,
+        width: usize,
+    ) -> &'a [MdLine] {
+        let stale = cache.as_ref().is_none_or(|cached| {
+            cached.width != width || cached.theme != theme.name() || cached.source != source
+        });
+        if stale {
+            #[cfg(test)]
+            let renders = cache.as_ref().map_or(0, |cached| cached.renders) + 1;
+            *cache = Some(Rendered {
+                width,
+                theme: theme.name().to_string(),
+                source: source.to_string(),
+                lines: render(text, theme, width),
+                #[cfg(test)]
+                renders,
+            });
+        }
+        &cache.as_ref().expect("just laid out").lines
+    }
+}
+
+/// Paints `rows` rows of `lines` from `scroll` down at `origin`, in a box `width` wide:
+/// every row's stripe in `colors.bg`, a line that carries a code background painted with it.
+pub(crate) fn paint_rows(
+    ops: &mut RenderOpIRVec,
+    origin: VPPos,
+    lines: &[MdLine],
+    scroll: usize,
+    rows: usize,
+    width: usize,
+    colors: &RowColors,
+) {
+    for row_offset in 0..rows {
+        let line = lines.get(scroll + row_offset);
+        paint_row(
+            ops,
+            origin,
+            row_offset,
+            line.map_or(&[][..], |line| &line.spans),
+            &RowColors {
+                fg: colors.fg,
+                bg: line.and_then(|line| line.bg).unwrap_or(colors.bg),
+            },
+            &Marks::none(colors.bg),
+            width,
+        );
+    }
+}
+
 /// Renders markdown to styled lines fitted to `width`, colored from the theme's
 /// `markup.*` scopes. Attributes (bold, italic, …) come from the markdown element;
 /// colors come from the theme.

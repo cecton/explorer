@@ -103,7 +103,7 @@ pub struct ReportState {
     pub markdown: String,
     /// The markdown last laid out, kept with the window rather than the pane slot, so a
     /// window moved to another slot is not laid out again.
-    pub(crate) cache: Option<crate::tui::panes::report_pane::ReportCache>,
+    pub(crate) cache: Option<crate::tui::widgets::markdown::Rendered>,
 }
 
 /// A prompt waiting for the running turn to end. Its text is not copied: it stays the

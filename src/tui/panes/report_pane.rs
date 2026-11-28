@@ -8,19 +8,6 @@ pub struct ReportComponent {
     id: FlexBoxId,
 }
 
-/// The markdown of a report as last laid out, kept in its `ReportState` so a frame at the
-/// same width with the same report does not render it again. Laying out a long one costs
-/// milliseconds.
-#[derive(Clone)]
-pub(crate) struct ReportCache {
-    width: usize,
-    theme: String,
-    lines: Vec<crate::tui::widgets::markdown::MdLine>,
-    /// How many times the markdown was laid out, for the tests that pin the caching.
-    #[cfg(test)]
-    renders: usize,
-}
-
 impl ReportComponent {
     pub fn new(id: FlexBoxId) -> Self {
         Self { id }
@@ -33,22 +20,13 @@ impl ReportComponent {
         width: usize,
         theme: &crate::tui::theme::HelixTheme,
     ) -> &'a [crate::tui::widgets::markdown::MdLine] {
-        let stale = report
-            .cache
-            .as_ref()
-            .is_none_or(|cache| cache.width != width || cache.theme != theme.name());
-        if stale {
-            #[cfg(test)]
-            let renders = report.cache.as_ref().map_or(0, |cache| cache.renders) + 1;
-            report.cache = Some(ReportCache {
-                width,
-                theme: theme.name().to_string(),
-                lines: crate::tui::widgets::markdown::render(&report.markdown, theme, width),
-                #[cfg(test)]
-                renders,
-            });
-        }
-        &report.cache.as_ref().expect("just laid out").lines
+        crate::tui::widgets::markdown::Rendered::of(
+            &mut report.cache,
+            "",
+            &report.markdown,
+            theme,
+            width,
+        )
     }
 
     fn active_report(&self, state: &crate::tui::state::AppState) -> Option<usize> {
@@ -205,21 +183,18 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
             let scroll = state.pane_manager.window_scroll(&window);
 
             let mut ops = RenderOpIRVec::new();
-            for row_offset in 0..rows {
-                let line = lines.get(scroll + row_offset);
-                crate::tui::widgets::markdown::paint_row(
-                    &mut ops,
-                    origin,
-                    row_offset,
-                    line.map_or(&[][..], |line| &line.spans),
-                    &crate::tui::widgets::markdown::RowColors {
-                        fg: text_fg,
-                        bg: line.and_then(|line| line.bg).unwrap_or(pane_bg),
-                    },
-                    &crate::tui::widgets::markdown::Marks::none(pane_bg),
-                    width,
-                );
-            }
+            crate::tui::widgets::markdown::paint_rows(
+                &mut ops,
+                origin,
+                lines,
+                scroll,
+                rows,
+                width,
+                &crate::tui::widgets::markdown::RowColors {
+                    fg: text_fg,
+                    bg: pane_bg,
+                },
+            );
             global_data.pipeline.push(ZOrder::Normal, ops);
         })
     }
