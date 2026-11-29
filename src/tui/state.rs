@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -17,9 +17,18 @@ pub enum LogSource {
     Commit(String),
 }
 
+/// A git log window: the history of a branch or a commit, and, under it, the header of the
+/// commit the selection points at.
 #[derive(Clone, Default)]
 pub struct GitLogWindowState {
-    pub entries: Option<Arc<crate::git::LogHistory>>,
+    /// The newest commits of the source, what the list shows again once the filter clears.
+    pub list: Option<Arc<crate::git::LogHistory>>,
+    /// The whole history, walked when a `/` filter needs to look past the newest commits.
+    /// Dropped whenever the history moves: a filter never searches a history that aged.
+    pub index: Option<crate::tui::state::CommitLoad<Arc<crate::git::LogHistory>>>,
+    /// Counts the index walks this window started. A walk landing under another count
+    /// than the window's was dropped while it ran, and its history is the stale one.
+    pub index_walk: u64,
     pub error: Option<String>,
     pub selected: usize,
     pub query: crate::tui::widgets::input_line::InputLine,
@@ -29,6 +38,45 @@ pub struct GitLogWindowState {
     pub filtered: Option<Vec<usize>>,
     /// Where the history walk starts.
     pub source: LogSource,
+    /// Whether the detail area holds the shortcuts instead of the commit.
+    pub help: bool,
+    /// First row of the selected commit's body that the detail area shows.
+    pub detail_scroll: usize,
+    /// How many rows of the body there are and how many of them the detail area painted in
+    /// the last frame: what the description's scrollbar measures itself against.
+    pub body_scroll_max: usize,
+    pub body_page_size: usize,
+    /// The markdown of a commit's body as last laid out, kept with the window rather than
+    /// the pane slot, so a window moved to another slot is not laid out again.
+    pub(crate) body_cache: Option<crate::tui::widgets::markdown::Rendered>,
+    /// The row of the header block a click last copied, and when: that row's value is
+    /// painted as a selection until the moment passes.
+    pub copied: Option<(usize, std::time::Instant)>,
+    /// What the help page says pushing would do, and why it cannot, as git answered when
+    /// the page opened: asking again on every frame would run `git config` on each repaint.
+    pub push_row: Option<(String, Option<String>)>,
+    /// Why the last action the user asked for did not happen, and when: the title bar says
+    /// so for a moment, since nothing else on screen would.
+    pub notice: Option<(String, std::time::Instant)>,
+}
+
+impl GitLogWindowState {
+    /// The history the window is drawn from: the newest commits, or the whole history once
+    /// a `/` filter looked past their end. Every index kept in here points into it.
+    pub fn shown(&self) -> Option<&Arc<crate::git::LogHistory>> {
+        use crate::tui::state::CommitLoad;
+        match &self.index {
+            Some(CommitLoad::Ready(index)) if self.filtered.is_some() => Some(index),
+            _ => self.list.as_ref(),
+        }
+    }
+
+    /// Forgets the whole history this window walked, and the walk still in flight with it:
+    /// a walk that lands after this names a history the window no longer shows.
+    pub fn drop_index(&mut self) {
+        self.index = None;
+        self.index_walk += 1;
+    }
 }
 
 /// View state of the Conversation Tree window.
@@ -313,11 +361,78 @@ impl ModelCatalog {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct CommitDiffState {
+/// One commit's diff, and the summary that names its window before the diff arrives.
+#[derive(Clone, Debug)]
+pub struct CommitDiff {
     pub summary: String,
-    pub lines: Option<Arc<Vec<crate::git::DiffLine>>>,
-    pub error: Option<String>,
+    pub lines: Arc<Vec<crate::git::DiffLine>>,
+}
+
+/// One commit's data on its way in: asked for and not back yet, answered, or failed.
+#[derive(Clone, Debug)]
+pub enum CommitLoad<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+/// Loaded commit data by commit id, kept while a log may still show it. A scroll through a
+/// long history asks for one commit after another, so the cache drops what no log selects
+/// any more and caps itself at [`CommitCache::CAP`] on top of that.
+#[derive(Clone)]
+pub struct CommitCache<T> {
+    entries: HashMap<[u8; 20], CommitLoad<T>>,
+    /// Oldest first, so a cache that outgrows its cap drops what was asked for first.
+    order: VecDeque<[u8; 20]>,
+}
+
+impl<T> Default for CommitCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> CommitCache<T> {
+    const CAP: usize = 32;
+
+    pub fn get(&self, id: [u8; 20]) -> Option<&CommitLoad<T>> {
+        self.entries.get(&id)
+    }
+
+    /// Records that `id` is being loaded; `false` when it is loaded or loading already.
+    pub fn begin(&mut self, id: [u8; 20]) -> bool {
+        use std::collections::hash_map::Entry;
+        let Entry::Vacant(slot) = self.entries.entry(id) else {
+            return false;
+        };
+        slot.insert(CommitLoad::Loading);
+        self.order.push_back(id);
+        while self.order.len() > Self::CAP {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        true
+    }
+
+    pub fn finish(&mut self, id: [u8; 20], result: Result<T, String>) {
+        let slot = self.entries.entry(id).or_insert(CommitLoad::Loading);
+        *slot = match result {
+            Ok(loaded) => CommitLoad::Ready(loaded),
+            Err(error) => CommitLoad::Failed(error),
+        };
+    }
+
+    /// Drops every commit `keep` does not name.
+    pub fn retain(&mut self, keep: &HashSet<[u8; 20]>) {
+        self.entries.retain(|id, _| keep.contains(id));
+        let entries = &self.entries;
+        self.order.retain(|id| entries.contains_key(id));
+    }
 }
 
 pub struct TerminalPane {
@@ -329,6 +444,9 @@ pub struct TerminalPane {
     /// True when this pane was opened via `!<cmd>` rather than as an interactive shell.
     /// Command panes are dismissed by Esc or Enter instead of being auto-closed on PTY exit.
     pub is_command_pane: bool,
+    /// A command that belongs to one action and nothing else: never saved with the
+    /// session, and gone the moment its process exits.
+    pub transient: bool,
     /// Set to true when the PTY process has exited; pane stays visible until dismissed.
     pub exited: bool,
     /// Exit code of the child process, set when `exited` becomes true.
@@ -407,8 +525,13 @@ pub struct AppState {
     pub git_logs: HashMap<usize, GitLogWindowState>,
     /// Cached flat list of all branches and tags for the branch picker.
     pub git_refs: Option<Arc<Vec<crate::git::GitRef>>>,
-    /// Loaded commit diffs keyed by commit object id.
-    pub commit_diffs: HashMap<[u8; 20], CommitDiffState>,
+    /// The diff of each commit a diff window shows, keyed by commit object id.
+    pub commit_diffs: CommitCache<Arc<CommitDiff>>,
+    /// The search of each diff window, by commit. In memory only: a search is dropped with
+    /// the window, as a file preview's is.
+    pub diff_searches: HashMap<[u8; 20], DiffSearchState>,
+    /// The header of each commit a log shows, keyed by commit object id.
+    pub commit_headers: CommitCache<Arc<crate::git::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.
     pub terminal_to_preview: HashMap<usize, crate::loader::FileKey>,
     /// Agent conversation tree, shared with the background task that loads it.
@@ -466,9 +589,12 @@ pub struct AppState {
     pub terminal_grabbed: bool,
     pub text_selection: Option<crate::tui::selection::TextSelection>,
     pub session_dirty: bool,
-    /// Whether the repository has uncommitted changes (staged or unstaged),
-    /// refreshed periodically by a background `git::is_dirty` check.
-    pub is_dirty: bool,
+    /// Whether the worktree has uncommitted changes and whether HEAD is detached,
+    /// refreshed periodically by a background `git::repo_status` check.
+    pub repo_status: crate::git::RepoStatus,
+    /// The branch this run checked out from when it detached the worktree, which is what
+    /// `git switch` goes back to. A detach made in a terminal leaves this `None`.
+    pub detached_from: Option<String>,
     pub symbol_highlights: Vec<SymbolHighlightGroup>,
     pub next_palette_index: usize,
     /// The `<leader>:` command line, open over the status bar. Transient.
@@ -513,7 +639,7 @@ impl AppState {
     }
 
     /// Replaces the search of `key`; `None` clears it.
-    pub fn set_search(&mut self, key: crate::loader::FileKey, search: Option<PreviewSearch>) {
+    pub fn set_search(&mut self, key: crate::loader::FileKey, search: Option<TextSearch>) {
         self.preview_mut(key).search = search;
         self.prune_preview(key);
     }
@@ -541,15 +667,17 @@ impl AppState {
         }
     }
 
-    /// Rechecks the dirty status off the main thread; the answer comes back as `DirtyStatusLoaded`.
-    pub fn spawn_dirty_check(&self, main_tx: crate::signal::MainTx) {
+    /// Rechecks the worktree's status off the main thread; the answer comes back as
+    /// `RepoStatusLoaded`.
+    pub fn spawn_status_check(&self, main_tx: crate::signal::MainTx) {
         use crate::signal::AppSignal;
-        let Some(repo) = self.repo.clone() else {
+        if self.repo.is_none() {
             return;
-        };
+        }
+        let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
-            let result = crate::git::is_dirty(&repo);
-            crate::signal::send(&main_tx, AppSignal::DirtyStatusLoaded(result));
+            let result = crate::git::repo_status(&root);
+            crate::signal::send(&main_tx, AppSignal::RepoStatusLoaded(result));
         });
     }
 
@@ -579,8 +707,8 @@ impl AppState {
                 .map(PreviewInput::line_mut),
             Window::ConversationTree
             | Window::Terminal(_)
-            | Window::CommitDiff(_)
-            | Window::Report(_) => None,
+            | Window::Report(_)
+            | Window::CommitDiff(_) => None,
         }
     }
 
@@ -668,6 +796,7 @@ impl TerminalPane {
             child_killer: None,
             last_size: size,
             is_command_pane: false,
+            transient: false,
             exited: false,
             exit_code: None,
             exit_signal: None,
@@ -739,17 +868,40 @@ pub struct SymbolHighlightGroup {
     pub needs_rebuild: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum SearchDirection {
+    #[default]
     Forward,
     Backward,
+}
+
+/// The search a diff window's `/` and `?` work with, and the input being typed into it.
+#[derive(Clone, Default)]
+pub struct DiffSearchState {
+    /// The direction the input was opened in, which the title bar's prompt also names.
+    pub direction: SearchDirection,
+    /// The input being typed; `None` when the search bar is closed.
+    pub input: Option<crate::tui::widgets::input_line::InputLine>,
+    pub search: Option<TextSearch>,
+    /// The last search error and when it was set, shown in the title bar for a few seconds.
+    pub error: Option<(String, std::time::Instant)>,
+}
+
+impl DiffSearchState {
+    /// The key that opens the search bar, as the title bar shows it.
+    pub fn prompt(&self) -> &'static str {
+        match self.direction {
+            SearchDirection::Backward => "?",
+            SearchDirection::Forward => "/",
+        }
+    }
 }
 
 /// The state of one previewed file, kept in `AppState::previews`.
 #[derive(Clone, Default)]
 pub struct PreviewState {
     /// Regex search (vim-style `/` `?` `n` `N`), never saved; dropped when the window closes.
-    pub search: Option<PreviewSearch>,
+    pub search: Option<TextSearch>,
     /// The input open in the title bar; dropped when the window closes.
     pub input: Option<PreviewInput>,
     /// Highlighted line ranges (1-indexed, inclusive), saved by path; kept on close.
@@ -789,16 +941,62 @@ impl PreviewInput {
     }
 }
 
-/// Active regex search for a single preview pane. Built on commit (`Enter`); cleared when the
-/// committed pattern is empty. `regex::Regex` is `Clone` (reference-counted internally), so this
-/// is fine under `AppState: Clone`.
+/// Active regex search over a window's text. Built on commit (`Enter`); cleared when the
+/// committed pattern is empty. `regex::Regex` is `Clone` (reference-counted internally), so
+/// this is fine under `AppState: Clone`.
+///
+/// Both the file preview and a commit's diff keep one: the matches are found in whatever
+/// text the window lays out, and only the step from one match to the next is shared.
 #[derive(Clone)]
-pub struct PreviewSearch {
+pub struct TextSearch {
     pub pattern: String,
     pub regex: regex::Regex,
     pub direction: SearchDirection,
     /// The match `n`/`N` currently sits on: `(line_idx, match_start_byte_within_line)`.
     pub current: Option<(usize, usize)>,
+}
+
+impl TextSearch {
+    /// The match `n`/`N` moves to out of `matches` — `(line, start, end)` per line, in
+    /// document order — wrapping around. `direction` is the key's, which `N` inverts, and
+    /// `scroll` is where the window sits, which is what a search with no current match
+    /// counts from.
+    ///
+    /// Searching again from no match starts at the first one at or after the view, so a
+    /// fresh `/` looks ahead of the reader instead of jumping back to the top.
+    pub fn step(
+        &self,
+        matches: &[(usize, usize, usize)],
+        scroll: usize,
+        direction: SearchDirection,
+    ) -> Option<(usize, usize, usize)> {
+        if matches.is_empty() {
+            return None;
+        }
+        let target = match direction {
+            SearchDirection::Forward => match self.current {
+                Some((line, start)) => matches
+                    .iter()
+                    .position(|&(l, s, _)| (l, s) > (line, start))
+                    .unwrap_or(0),
+                None => matches
+                    .iter()
+                    .position(|&(l, _, _)| l >= scroll)
+                    .unwrap_or(0),
+            },
+            SearchDirection::Backward => match self.current {
+                Some((line, start)) => matches
+                    .iter()
+                    .rposition(|&(l, s, _)| (l, s) < (line, start))
+                    .unwrap_or(matches.len() - 1),
+                None => matches
+                    .iter()
+                    .rposition(|&(l, _, _)| l <= scroll)
+                    .unwrap_or(matches.len() - 1),
+            },
+        };
+        matches.get(target).copied()
+    }
 }
 
 pub const SYMBOL_PALETTE: [RgbValue; 8] = [
@@ -843,3 +1041,46 @@ pub const SYMBOL_PALETTE: [RgbValue; 8] = [
         blue: 200,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_cache_loads_once_and_keeps_the_answer() {
+        let mut cache: CommitCache<String> = CommitCache::default();
+        let id = [1u8; 20];
+        assert!(cache.begin(id), "the first ask starts a load");
+        assert!(!cache.begin(id), "the second does not");
+        cache.finish(id, Ok("loaded".to_string()));
+        assert!(!cache.begin(id), "a finished commit is not loaded again");
+        match cache.get(id) {
+            Some(CommitLoad::Ready(value)) => assert_eq!(value, "loaded"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_commit_cache_drops_what_no_log_selects() {
+        let mut cache: CommitCache<String> = CommitCache::default();
+        cache.begin([1u8; 20]);
+        cache.begin([2u8; 20]);
+        cache.retain(&HashSet::from([[2u8; 20]]));
+        assert!(cache.get([1u8; 20]).is_none());
+        assert!(matches!(cache.get([2u8; 20]), Some(CommitLoad::Loading)));
+    }
+
+    #[test]
+    fn a_commit_cache_caps_itself_so_a_scroll_keeps_nothing_it_passed() {
+        let mut cache: CommitCache<String> = CommitCache::default();
+        for byte in 0..=(CommitCache::<String>::CAP as u8 + 2) {
+            cache.begin([byte; 20]);
+        }
+        assert!(cache.get([0u8; 20]).is_none(), "the oldest is gone");
+        assert!(
+            cache
+                .get([(CommitCache::<String>::CAP as u8 + 2); 20])
+                .is_some()
+        );
+    }
+}

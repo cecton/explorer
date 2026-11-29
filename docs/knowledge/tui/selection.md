@@ -1,10 +1,14 @@
 ---
 title: Selection and contrast
-summary: The single app-wide text selection, the drag modifiers, and why a repainted foreground may have to give way.
-refs: src/tui/selection.rs, TextSelection, SelPoint, DragModifier, src/tui/widgets/contrast.rs, ensure_readable_fg
+summary: The single app-wide text selection, the drag modifiers, how a copy reaches the clipboard, and why a repainted foreground may have to give way.
+refs: src/tui/selection.rs, TextSelection, SelPoint, DragModifier, src/tui/widgets/contrast.rs, ensure_readable_fg, src/util/clipboard.rs
 ---
 
-There is one text selection in the application, in `src/tui/selection.rs`, shared by the file preview, the terminal and the Discussion: which window it is in and the two points it spans. A point is spelled per kind of window — a line and a byte offset in a preview, a viewport row and column in a terminal, a `DocPart` and an offset in a Discussion — so the copy and the highlight code handle one type instead of three.
+There is one text selection in the application, in `src/tui/selection.rs`, shared by the file preview, the terminal, the Discussion and the body of a commit in the git log. A point is spelled per kind of window — a line and a byte offset in a preview, a viewport row and column in a terminal, a `DocPart` and an offset in a Discussion — so the copy and the highlight code handle one type instead of three.
+
+The commit body's drag is the one place that keeps its own points rather than a `SelPoint`: its range is copied straight out of the body at the moment of the release, and the only question asked of the state is whether the selection is still on the commit the drag began in.
+
+**Every copy, from a selection or a click, goes through `crate::util::clipboard::copy`.** On X11 the clipboard provider forks a process that outlives the copy; a fork inside a test binary inherits the runner's output pipe and holds it open, so `cargo test` waits on a run that already ended with no CPU in use, which reads as a slow test. Under `cfg(test)` the helper records the text and `last` reads it back.
 
 A drag modifier is a separate thing: exactly one of `Shift` (add a highlight) or `Ctrl` (remove one), never `Alt`.
 

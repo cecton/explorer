@@ -321,23 +321,45 @@ impl Rendered {
     }
 }
 
-/// Paints `rows` rows of `lines` from `scroll` down at `origin`, in a box `width` wide:
-/// every row's stripe in `colors.bg`, a line that carries a code background painted with it.
+/// Source offset of the cell at `col` of a row. A cell the source has no place for
+/// (marker, padding, border) or a column past the text stands for the nearest cell
+/// before it, or else after it.
+pub(crate) fn offset_at(spans: &[Span], col: usize) -> Option<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut found = None;
+    let mut x = 0;
+    for span in spans {
+        for (at, grapheme) in span.text.grapheme_indices(true) {
+            if let Some(src) = span.src {
+                if x > col {
+                    return found.or(Some(src + at));
+                }
+                found = Some(src + at);
+            }
+            x += crate::tui::widgets::text_layout::display_width(grapheme);
+        }
+    }
+    found
+}
+
+/// Paints `rows` screen rows of `lines` from `scroll` down at `origin`, in a box `width`
+/// wide: every row's stripe in `colors.bg`, a line that carries a code background painted
+/// with it. Row `rows.start + i` shows `lines[scroll + i]`.
 pub(crate) fn paint_rows(
     ops: &mut RenderOpIRVec,
     origin: VPPos,
     lines: &[MdLine],
     scroll: usize,
-    rows: usize,
+    rows: std::ops::Range<usize>,
     width: usize,
     colors: &RowColors,
 ) {
-    for row_offset in 0..rows {
+    for (row_offset, row) in rows.enumerate() {
         let line = lines.get(scroll + row_offset);
         paint_row(
             ops,
             origin,
-            row_offset,
+            row,
             line.map_or(&[][..], |line| &line.spans),
             &RowColors {
                 fg: colors.fg,
@@ -1134,6 +1156,32 @@ mod marks_tests {
 mod tests {
     use super::*;
     use crate::tui::theme::Color;
+
+    fn span(text: &str, src: Option<usize>) -> Span {
+        Span {
+            src,
+            ..Span::plain(text, Color::from_u8(0, 0, 0))
+        }
+    }
+
+    /// A click lands on a cell, and the source needs to know which byte that cell came
+    /// from: a marker or a padding cell stands for the nearest cell of the text.
+    #[test]
+    fn offset_at_maps_a_column_to_the_nearest_source_cell() {
+        let spans = [
+            span("• ", None),
+            span("héllo", Some(2)),
+            span(" ", None),
+            span("wörld", Some(10)),
+        ];
+        assert_eq!(offset_at(&spans, 0), Some(2));
+        assert_eq!(offset_at(&spans, 2), Some(2));
+        assert_eq!(offset_at(&spans, 4), Some(5));
+        assert_eq!(offset_at(&spans, 7), Some(7));
+        assert_eq!(offset_at(&spans, 8), Some(10));
+        assert_eq!(offset_at(&spans, 100), Some(15));
+        assert_eq!(offset_at(&[span("───", None)], 1), None);
+    }
 
     fn theme() -> crate::tui::theme::HelixTheme {
         use crate::tui::theme::HelixTheme;

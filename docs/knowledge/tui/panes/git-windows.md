@@ -1,13 +1,19 @@
 ---
-title: The git log and the commit diff
-summary: The git log and the commit diff windows: the first-parent history, the filter that scores once and highlights per row, and when they reload.
-refs: src/tui/panes/git_log_pane.rs, src/tui/panes/commit_diff_pane.rs, GitLogPaneComponent, CommitDiffPaneComponent, LogSource, src/util/fuzzy.rs, Kind
+title: The git log and commit diff windows
+summary: The git log and commit diff windows: the 50-commit list with a full-history filter, the header on its own stripe, the selectable description with the only scrollbar.
+refs: src/tui/panes/git_log/mod.rs, src/tui/panes/git_log/list.rs, src/tui/panes/git_log/header.rs, src/tui/panes/git_log/actions.rs, src/tui/panes/git_log/events.rs, src/tui/panes/git_log/render.rs, GitLogPaneComponent, LogSource, LOG_LIST_LIMIT, LogAction, NOTICE_SHOWN_FOR, src/tui/panes/commit_diff_pane.rs, CommitDiffPaneComponent, DiffSearchState, SearchDirection, src/tui/widgets/text_row.rs
 ---
 
-`src/tui/panes/git_log_pane.rs` shows the first-parent history of HEAD, a branch or tag, or a given commit (`LogSource` is `Head`, `Branch` or `Commit`), loaded with `git::load_log`. `/` filters it live by fuzzy match and highlights what matched in the rows on screen — only those, since a filter of a 10 000-commit history repaints on every keystroke. Enter opens the commit's diff, which `commit_diff_pane.rs` shows as a unified diff colored by `DiffKind`, from the theme's diff scopes.
+`git_log/mod.rs` shows a first-parent history and, below it, the header of the selected commit. Rows split 40/60, the list stops at `LOG_LIST_LIMIT` (50) commits, and a window too short for three list rows shows only the list. A log opens on the branch HEAD is on; a detached HEAD has no branch, so that log follows HEAD.
 
-The filter keeps the entries' indices rather than a copy of each match: the whole list is scored once per keystroke, and a frame then asks for the char indices of the rows it paints only. `Kind::Plain` is what it ranks with, which is why a commit summary matches the way it always did.
+The module is split by job: `list.rs` (rows, ref labels, the filter and the walk it ranks), `header.rs` (the fixed block, the copy flash, the body selection), `actions.rs` (`LogAction`, detach, return, push, help), `layout.rs` (the row split), `events.rs` and `render.rs`.
 
-`b` opens the branch picker, and several logs can be open at once; each remembers its source, its filter and its scroll position in the session.
+**Hit tests work in pane coordinates.** `render_pane` stores `content_origin_row` and `content_origin_col`, and `local` moves a mouse position into that frame once per event.
 
-The log knows when it is stale: every log reloads when any agent turn ends, and when `.git/HEAD` or a ref changes on disk, without the user asking. When it is showing a truncated history it says so in the title.
+**The list holds the newest 50; `/` reaches the rest.** The first typed `/` walks the whole history into `index` (up to `git::MAX_LOG_ENTRIES`), which `apply_filter` ranks and cuts back to 50; `index` is dropped on every reload and change of source.
+
+**The selection follows a `Follow`, decided by the text.** A key that changes the query ranks again and passes `Top`: a short query matches many commits, so the best match wins over the row the selection was on. A key that only moves the cursor ranks nothing, so the match the reader walked down to stays. Clearing the query, a reload and the session restore pass `Commit`.
+
+The fixed block is painted on `ui.prompt` and cut from the bottom when short: `commit <hash>` with refs right-aligned, `Author:`, `Committer:` when it differs, the trailers, and `Subject:`. A click on a field row copies its value, painted on `ui.selection`. Under it, the body as markdown through `Rendered`, scrolled by visual row and selectable through `offset_at`.
+
+**The keys are a `LogAction`**: Enter opens the diff, `d` detaches, `D` returns, `P` pushes, `?` opens help, only while no `/` query is active. A refusal's reason goes in the title bar for `NOTICE_SHOWN_FOR`.

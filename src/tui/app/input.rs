@@ -14,7 +14,7 @@ pub(super) fn handle(
     use crate::tui::command_line::CommandLine;
     use crate::tui::keymap::Action;
     use crate::tui::pane_manager::Window;
-    use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+    use crate::tui::panes::git_log::GitLogPaneComponent;
     use crate::tui::state::GitLogWindowState;
     use crate::tui::state::LogSource;
     use crate::tui::state::ModelPickerPurpose;
@@ -95,6 +95,7 @@ pub(super) fn handle(
                         pane_size: None,
                         id: None,
                         replace_window: None,
+                        transient: false,
                         event_tx: &app.terminal_event_tx,
                     },
                 );
@@ -110,11 +111,25 @@ pub(super) fn handle(
             }
             Some(Action::OpenGitLog) => {
                 let state = &mut global_data.state;
+                // A log of the branch holds its history when HEAD moves off it; a detached
+                // HEAD has no branch to hold on to, so its log follows HEAD instead and
+                // shows the commits made there.
+                let source = match state.repo.as_ref().and_then(crate::git::head_branch) {
+                    Some(branch) => LogSource::Branch(branch),
+                    None => LogSource::Head,
+                };
                 let id = state.next_id();
-                state.git_logs.insert(id, GitLogWindowState::default());
+                state.git_logs.insert(
+                    id,
+                    GitLogWindowState {
+                        source: source.clone(),
+                        ..Default::default()
+                    },
+                );
                 crate::tui::focus::focus_window(state, Window::GitLog(id));
+                state.mark_session_dirty();
                 let main_tx = global_data.main_thread_channel_sender.clone();
-                GitLogPaneComponent::reload_log(state.repo.clone(), main_tx, id, &LogSource::Head);
+                GitLogPaneComponent::reload_log(state.repo.clone(), main_tx, id, &source);
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenConversations) => {

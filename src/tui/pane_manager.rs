@@ -11,8 +11,8 @@ pub const WHEEL_STEP: usize = 3;
 /// A pane that can appear in the window stack.
 ///
 /// Each variant is unique: there is at most one `ConversationTree`, and at most one
-/// `FilePreview`/`CommitDiff` per key (file/commit id) in the stack at any time. The pickers
-/// are not here: they are modals, painted over the panes and taking every event while open.
+/// `FilePreview`/`CommitDiff` per key (file/commit id) in the stack. The pickers are not
+/// here: they are modals, painted over the panes and taking every event while open.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Window {
     /// Preview of the file identified by `FileKey`.
@@ -736,9 +736,28 @@ impl PaneManager {
     }
 }
 
+/// How far a window that scrolls by content line goes: its last line can come up to the
+/// top of the pane, so the pane holds the content followed by `page_size - 1` blank rows.
+/// Content that fits the page does not scroll.
+pub(crate) fn scroll_extent(total_lines: usize, page_size: usize) -> usize {
+    if total_lines <= page_size {
+        total_lines
+    } else {
+        total_lines + page_size - 1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_scrolls_until_its_last_line_reaches_the_top() {
+        assert_eq!(scroll_extent(3, 3), 3);
+        assert_eq!(scroll_extent(2, 3), 2);
+        assert_eq!(scroll_extent(10, 3), 12);
+        assert_eq!(scroll_extent(0, 3), 0);
+    }
 
     fn make_manager(stack: &[Window]) -> PaneManager {
         let mut manager = PaneManager::new();

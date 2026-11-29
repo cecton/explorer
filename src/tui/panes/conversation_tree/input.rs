@@ -338,7 +338,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         pos: VPPos,
         rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
     ) -> EventPropagation {
-        use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+        use crate::tui::panes::git_log::GitLogPaneComponent;
         let line = pos
             .row_index
             .as_usize()
@@ -504,27 +504,21 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         state.mark_session_dirty();
     }
 
+    /// Opens one log at the newest commit the turn made; the turn's other commits are the
+    /// rows under it, and Enter opens the diff of any of them.
     fn open_commits(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
         id: &crate::conversation::NodeId,
     ) {
-        use crate::tui::panes::git_log_pane::GitLogPaneComponent;
-        let commits: Vec<[u8; 20]> = state
+        use crate::tui::panes::git_log::GitLogPaneComponent;
+        let hash = state
             .conversations
             .read()
             .node(id)
-            .map(|node| {
-                node.meta
-                    .commits
-                    .iter()
-                    .filter_map(|hash| hex::decode(hash).ok())
-                    .filter_map(|bytes| <[u8; 20]>::try_from(bytes.as_slice()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for commit in commits.into_iter().rev() {
-            GitLogPaneComponent::open_commit_diff(state, main_tx.clone(), commit, "");
+            .and_then(|node| node.meta.commits.last().cloned());
+        if let Some(hash) = hash {
+            GitLogPaneComponent::open_log_at_commit(state, main_tx, hash);
         }
     }
 }

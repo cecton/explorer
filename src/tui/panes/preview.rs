@@ -233,7 +233,7 @@ impl FilePreviewComponent {
         key: crate::loader::FileKey,
     ) {
         use crate::tui::state::PreviewInput;
-        use crate::tui::state::PreviewSearch;
+        use crate::tui::state::TextSearch;
         let Some(PreviewInput::Search(input, direction)) =
             state.previews.get(&key).and_then(|p| p.input.as_ref())
         else {
@@ -246,7 +246,7 @@ impl FilePreviewComponent {
         }
         match regex::Regex::new(&pattern) {
             Ok(regex) => {
-                state.preview_mut(key).search = Some(PreviewSearch {
+                state.preview_mut(key).search = Some(TextSearch {
                     pattern,
                     regex,
                     direction,
@@ -268,7 +268,6 @@ impl FilePreviewComponent {
         direction: crate::tui::state::SearchDirection,
     ) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::SearchDirection;
         // Collect non-empty matches in document order: (line_idx, start_byte, end_byte) per line.
         let matches: Vec<(usize, usize, usize)> = {
             let Some(search) = state.previews.get(&key).and_then(|p| p.search.as_ref()) else {
@@ -297,37 +296,15 @@ impl FilePreviewComponent {
             return;
         }
 
-        let current = state
-            .previews
-            .get(&key)
-            .and_then(|p| p.search.as_ref())
-            .and_then(|s| s.current);
         let window = Window::FilePreview(key);
         let scroll = state.pane_manager.window_scroll(&window);
-        let target_idx = match direction {
-            SearchDirection::Forward => match current {
-                Some((cl, cs)) => matches
-                    .iter()
-                    .position(|&(l, s, _)| (l, s) > (cl, cs))
-                    .unwrap_or(0),
-                None => matches
-                    .iter()
-                    .position(|&(l, _, _)| l >= scroll)
-                    .unwrap_or(0),
-            },
-            SearchDirection::Backward => match current {
-                Some((cl, cs)) => matches
-                    .iter()
-                    .rposition(|&(l, s, _)| (l, s) < (cl, cs))
-                    .unwrap_or(matches.len() - 1),
-                None => matches
-                    .iter()
-                    .rposition(|&(l, _, _)| l <= scroll)
-                    .unwrap_or(matches.len() - 1),
-            },
+        let Some(search) = state.previews.get(&key).and_then(|p| p.search.as_ref()) else {
+            return;
+        };
+        let Some((line_idx, start, _end)) = search.step(&matches, scroll, direction) else {
+            return;
         };
 
-        let (line_idx, start, _end) = matches[target_idx];
         if let Some(search) = state.previews.get_mut(&key).and_then(|p| p.search.as_mut()) {
             search.current = Some((line_idx, start));
         }
@@ -629,8 +606,7 @@ impl FilePreviewComponent {
                         _ => (0, 0),
                     };
                     if let Some(text) = data.extract_text(start_byte, end_byte) {
-                        let mut cb = r3bl_tui::SystemClipboard;
-                        let _ = cb.try_to_put_content_into_clipboard(text);
+                        crate::util::clipboard::copy(text);
                     }
                 }
                 state.text_selection = None;
@@ -958,10 +934,10 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 let data = file.data.read();
                 data.line_starts.len()
             };
-            global_data
-                .state
-                .pane_manager
-                .set_window_scroll_max(&window, scroll_extent(total_lines, visible_rows));
+            global_data.state.pane_manager.set_window_scroll_max(
+                &window,
+                crate::tui::pane_manager::scroll_extent(total_lines, visible_rows),
+            );
             global_data.state.pane_manager.clamp_scroll(&window);
 
             let state = &global_data.state;
@@ -1207,7 +1183,7 @@ fn line_overlays(
     line_idx: usize,
     line_byte_start: usize,
     symbol_ranges: &[(usize, usize, crate::tui::theme::Color)],
-    search: Option<&crate::tui::state::PreviewSearch>,
+    search: Option<&crate::tui::state::TextSearch>,
     selected: Option<(usize, usize, crate::tui::theme::Color)>,
 ) {
     use crate::tui::theme::Color;
@@ -1249,17 +1225,6 @@ fn line_overlays(
             color,
             None,
         ));
-    }
-}
-
-/// The preview scrolls by file line and stops with the last line at the top of the
-/// pane, so its content is the file followed by `page_size - 1` blank rows. A file that
-/// fits the page does not scroll at all.
-fn scroll_extent(total_lines: usize, page_size: usize) -> usize {
-    if total_lines <= page_size {
-        total_lines
-    } else {
-        total_lines + page_size - 1
     }
 }
 
@@ -1339,7 +1304,7 @@ fn wrapped_block_scroll(
 }
 
 /// The number of lines of the file `key`. The preview's scroll extent is not one: it
-/// counts the blank rows after the file (see `scroll_extent`).
+/// counts the blank rows after the file (see `pane_manager::scroll_extent`).
 pub(crate) fn line_count(
     state: &crate::tui::state::AppState,
     key: crate::loader::FileKey,
@@ -2146,7 +2111,10 @@ mod tests {
         let mut manager = PaneManager::new();
         manager.push_window(window);
         manager.set_window_page_size(&window, page_size);
-        manager.set_window_scroll_max(&window, scroll_extent(lines, page_size));
+        manager.set_window_scroll_max(
+            &window,
+            crate::tui::pane_manager::scroll_extent(lines, page_size),
+        );
         let end = InputEvent::Keyboard(KeyPress::Plain {
             key: Key::SpecialKey(SpecialKey::End),
         });
@@ -2561,9 +2529,9 @@ mod mouse_tests {
         );
     }
 
-    fn search(pattern: &str, current: Option<(usize, usize)>) -> crate::tui::state::PreviewSearch {
-        use crate::tui::state::{PreviewSearch, SearchDirection};
-        PreviewSearch {
+    fn search(pattern: &str, current: Option<(usize, usize)>) -> crate::tui::state::TextSearch {
+        use crate::tui::state::{SearchDirection, TextSearch};
+        TextSearch {
             pattern: pattern.to_string(),
             regex: regex::Regex::new(pattern).unwrap(),
             direction: SearchDirection::Forward,

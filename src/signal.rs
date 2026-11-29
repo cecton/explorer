@@ -64,6 +64,12 @@ pub enum AppSignal {
         cmd: Option<String>,
         cwd: camino::Utf8PathBuf,
     },
+    /// Run one command in a terminal of its own that belongs to one action and nothing
+    /// else: it is never saved with the session, and it closes when the command exits.
+    RunTransientCommand {
+        cmd: String,
+        cwd: camino::Utf8PathBuf,
+    },
     /// Open an embedded editor terminal that replaces the FilePreview in-place.
     OpenEditor {
         cmd: String,
@@ -83,15 +89,27 @@ pub enum AppSignal {
         id: usize,
         result: Result<Arc<crate::git::LogHistory>, String>,
     },
+    /// Result of the whole-history walk a `/` filter needed for git log window `id`,
+    /// carrying the walk number it was started under.
+    GitLogIndexLoaded {
+        id: usize,
+        walk: u64,
+        result: Result<Arc<crate::git::LogHistory>, String>,
+    },
     /// Result of an async `git::load_refs` run (branch picker list).
     GitRefsLoaded(Result<Arc<Vec<crate::git::GitRef>>, String>),
     /// Result of an async `git::load_commit_diff` run for `id`.
     CommitDiffLoaded {
         id: [u8; 20],
-        result: Result<(String, Arc<Vec<crate::git::DiffLine>>), String>,
+        result: Result<Arc<crate::tui::state::CommitDiff>, String>,
     },
-    /// Result of an async `git::is_dirty` check.
-    DirtyStatusLoaded(Result<bool, String>),
+    /// Result of an async `git::load_commit_header` run for `id`.
+    CommitHeaderLoaded {
+        id: [u8; 20],
+        result: Result<Arc<crate::git::CommitHeader>, String>,
+    },
+    /// Result of an async `git::repo_status` check.
+    RepoStatusLoaded(Result<crate::git::RepoStatus, String>),
     /// The watcher saw `.git/HEAD`, `.git/refs/**` or `.git/packed-refs` change:
     /// the git history or the refs moved since the last knowledge of it, the git
     /// log windows and the branch picker list are stale until reloaded.

@@ -12,6 +12,9 @@ pub(crate) struct Request<'a> {
     pub(crate) id: Option<usize>,
     /// The window this terminal replaces, when it is opened over a file preview.
     pub(crate) replace_window: Option<crate::tui::pane_manager::Window>,
+    /// A command that belongs to one action and nothing else: never saved with the
+    /// session, and gone the moment its process exits.
+    pub(crate) transient: bool,
     /// Where the pane's output events go: the app shell's queue of them.
     pub(crate) event_tx: &'a tokio::sync::mpsc::UnboundedSender<(usize, PtyOutputEvent)>,
 }
@@ -30,6 +33,7 @@ pub(crate) fn open(
         pane_size,
         id,
         replace_window,
+        transient,
         event_tx,
     } = request;
     use crate::signal::AppSignal;
@@ -92,6 +96,7 @@ pub(crate) fn open(
             child_killer: Some(child_killer),
             last_size: pty_size,
             is_command_pane,
+            transient,
             exited: false,
             exit_code: None,
             exit_signal: None,
@@ -272,7 +277,7 @@ pub(crate) fn drain_exits(
             let exit_code = Some(status.exit_code());
             let exit_signal = status.signal().map(String::from);
             let remove_now = state
-                .with_terminal(id, |p| is_buffer_empty(&p.ofs_buf))
+                .with_terminal(id, |p| p.transient || is_buffer_empty(&p.ofs_buf))
                 .unwrap_or(false);
 
             if remove_now {

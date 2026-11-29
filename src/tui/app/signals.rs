@@ -32,6 +32,21 @@ pub(super) fn handle(
                         pane_size: None,
                         id: None,
                         replace_window: None,
+                        transient: false,
+                        event_tx: &app.terminal_event_tx,
+                    },
+                );
+            }
+            AppSignal::RunTransientCommand { cmd, cwd } => {
+                return crate::tui::panes::terminal::spawn::open(
+                    global_data,
+                    crate::tui::panes::terminal::spawn::Request {
+                        cmd: Some(cmd.clone()),
+                        cwd: Some(cwd.clone()),
+                        pane_size: None,
+                        id: None,
+                        replace_window: None,
+                        transient: true,
                         event_tx: &app.terminal_event_tx,
                     },
                 );
@@ -45,6 +60,7 @@ pub(super) fn handle(
                         pane_size: None,
                         id: None,
                         replace_window: Some(Window::FilePreview(*file_key)),
+                        transient: false,
                         event_tx: &app.terminal_event_tx,
                     },
                 );
@@ -95,19 +111,26 @@ pub(super) fn handle(
                 crate::tui::symbols::answered(state, answer);
             }
             AppSignal::GitLogLoaded { id, result } => {
-                crate::tui::panes::git_log_pane::log_loaded(state, *id, result);
+                crate::tui::panes::git_log::list::log_loaded(state, *id, result);
+            }
+            AppSignal::GitLogIndexLoaded { id, walk, result } => {
+                crate::tui::panes::git_log::list::index_loaded(state, *id, *walk, result);
             }
             AppSignal::GitHistoryChanged => {
-                crate::tui::panes::git_log_pane::history_changed(
+                crate::tui::panes::git_log::list::history_changed(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                 );
             }
             AppSignal::GitRefsLoaded(result) => {
-                crate::tui::panes::git_log_pane::refs_loaded(state, result);
+                crate::tui::panes::git_log::list::refs_loaded(state, result);
             }
             AppSignal::CommitDiffLoaded { id, result } => {
-                crate::tui::panes::commit_diff_pane::diff_loaded(state, *id, result);
+                state.commit_diffs.finish(*id, result.clone());
+            }
+            AppSignal::CommitHeaderLoaded { id, result } => {
+                state.commit_headers.finish(*id, result.clone());
+                crate::tui::panes::git_log::list::prune_commit_caches(state);
             }
             AppSignal::ConversationsLoaded => {
                 crate::tui::panes::conversation_tree::conversations_loaded(
@@ -188,12 +211,12 @@ pub(super) fn handle(
                     .write()
                     .set_summary(node, summary.clone());
             }
-            AppSignal::DirtyStatusLoaded(result) => {
+            AppSignal::RepoStatusLoaded(result) => {
                 // Errors are transient (e.g. a momentary git-lock during a commit);
                 // leave the previous value rather than surfacing them.
                 match result {
-                    Ok(dirty) if state.is_dirty != *dirty => state.is_dirty = *dirty,
-                    // Unchanged, or an error that leaves the flag as it was: no repaint.
+                    Ok(status) if state.repo_status != *status => state.repo_status = *status,
+                    // Unchanged, or an error that leaves the flags as they were: no repaint.
                     _ => propagation = EventPropagation::Consumed,
                 }
             }
@@ -228,7 +251,7 @@ pub(super) fn handle(
             }
             AppSignal::Housekeeping => {
                 crate::tui::app::tick::maybe_save_session(state);
-                state.spawn_dirty_check(global_data.main_thread_channel_sender.clone());
+                state.spawn_status_check(global_data.main_thread_channel_sender.clone());
                 app.log_lsp_health();
                 propagation = EventPropagation::Consumed;
             }

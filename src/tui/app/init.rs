@@ -35,7 +35,7 @@ pub(super) fn background_services(
     use crate::lsp::LspConfig;
     use crate::signal::AppSignal;
     use crate::tui::pane_manager::Window;
-    use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+    use crate::tui::panes::git_log::GitLogPaneComponent;
     use crate::watcher::WatcherConfig;
     use std::sync::Arc;
     use std::time::Duration;
@@ -123,6 +123,7 @@ pub(super) fn background_services(
                 pane_size: None,
                 id: Some(id),
                 replace_window: None,
+                transient: false,
                 event_tx: &app.terminal_event_tx,
             },
         );
@@ -137,7 +138,12 @@ pub(super) fn background_services(
     for window in stack {
         match window {
             Window::CommitDiff(id) => {
-                GitLogPaneComponent::load_commit_diff(&mut global_data.state, notify_tx.clone(), id)
+                crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent::load(
+                    &mut global_data.state,
+                    notify_tx.clone(),
+                    id,
+                    String::new(),
+                )
             }
             Window::GitLog(id) => {
                 let source = global_data

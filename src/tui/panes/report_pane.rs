@@ -188,7 +188,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
                 origin,
                 lines,
                 scroll,
-                rows,
+                0..rows,
                 width,
                 &crate::tui::widgets::markdown::RowColors {
                     fg: text_fg,

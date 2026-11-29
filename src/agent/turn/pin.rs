@@ -482,13 +482,16 @@ mod tests {
         let setup = setup(Mode::Feedback, script).await;
         let (_, outcome, _) = run_turn(&setup, async |handle| {
             for _ in 0..2000 {
-                if handle.live.lock().reply == "waiting" {
+                // The reply says the command was started; the pid says the shell has run
+                // far enough to write it, so the cancel has a process to stop.
+                let started = std::fs::metadata(&pid_file).is_ok_and(|file| file.len() > 0);
+                if handle.live.lock().reply == "waiting" && started {
                     handle.cancel();
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            panic!("the second answer never streamed");
+            panic!("the background command never started");
         })
         .await;
         assert_eq!(outcome.status, NodeStatus::Cancelled);

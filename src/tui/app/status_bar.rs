@@ -34,13 +34,19 @@ pub(super) fn render_status_bar(
         render_ops += RenderOpCommon::ResetColor;
     }
 
-    // Right-aligned "dirty" flag (uncommitted staged/unstaged changes), shown in a
-    // bright error-like theme color, followed by the usage of the spending behind the
-    // focused conversation's endpoint. The flag reflects `state.is_dirty` unconditionally.
+    // Right-aligned flags for the state of the worktree (uncommitted changes, a HEAD
+    // with no branch over it), shown in a bright error-like theme color, followed by the
+    // usage of the spending behind the focused conversation's endpoint.
     let dirty_style = theme.ui.error.on_bold(color_bg);
     let warning_style = theme.ui.warning.on(color_bg);
     let error_style = theme.ui.error.on(color_bg);
-    let dirty = state.is_dirty.then_some(("│ ", "dirty "));
+    let mut flags: Vec<(&str, &str)> = Vec::new();
+    if state.repo_status.detached {
+        flags.push(("│ ", "detached "));
+    }
+    if state.repo_status.dirty {
+        flags.push(("│ ", "dirty "));
+    }
     let usage = focused_usage(state);
     let after_agents = state
         .after_agents
@@ -51,13 +57,16 @@ pub(super) fn render_status_bar(
         clock_text(now, crate::util::time::local_offset_secs(now))
     };
     let width_of = crate::tui::widgets::text_layout::display_width;
-    let dirty_width = dirty.map_or(0, |(bar, label)| width_of(bar) + width_of(label));
+    let flags_width: usize = flags
+        .iter()
+        .map(|(bar, label)| width_of(bar) + width_of(label))
+        .sum();
     let usage_width: usize = usage.iter().map(|(text, _)| width_of(text)).sum();
     let after_width = after_agents.as_ref().map_or(0, |(text, _)| width_of(text));
     let clock_width = width_of(&clock);
     let total_width = size.col_width.as_usize();
     // Usage goes first, then after-agents: a narrow terminal keeps the flag and the clock.
-    let base_width = dirty_width + clock_width;
+    let base_width = flags_width + clock_width;
     let usage_fits = total_width > base_width + after_width + usage_width + 2;
     let after_fits = total_width > base_width + after_width + 2;
     let combined_width = base_width
@@ -70,7 +79,7 @@ pub(super) fn render_status_bar(
         render_ops += RenderOpCommon::MoveCursorPositionAbs(vp_col(start_col as u16) + row_idx);
         render_ops += RenderOpCommon::ApplyColors(Some(normal_style));
         render_ops += RenderOpIR::PaintTextWithAttributes(" ".into(), Some(normal_style));
-        if let Some((bar, label)) = dirty {
+        for (bar, label) in flags {
             render_ops += RenderOpCommon::ApplyColors(Some(normal_style));
             render_ops += RenderOpIR::PaintTextWithAttributes(bar.into(), Some(normal_style));
             render_ops += RenderOpCommon::ApplyColors(Some(dirty_style));
@@ -149,9 +158,11 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
             let rest: &'static str = match state.pane_manager.focused_window.as_ref() {
                 Some(Window::FilePreview(_)) => "e:Edit  Bksp:Send to back  ::Command",
                 Some(Window::GitLog(_)) => {
-                    "Bksp:Send to back  b:Branch  ↑↓:Select  /:Search  Enter:Diff  Esc:Clear search"
+                    "Bksp:Send to back  Enter:Diff  /:Search  b:Branch  ?:Help  Esc:Clear search"
                 }
-                Some(Window::CommitDiff(_)) => "Bksp:Send to back  Esc:Close",
+                Some(Window::CommitDiff(_)) => {
+                    "Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                }
                 Some(Window::ConversationTree) => {
                     "Bksp:Send to back  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  Esc:Clear search"
                 }

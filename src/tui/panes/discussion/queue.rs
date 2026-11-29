@@ -180,7 +180,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     ) {
         use crate::conversation::NodeStatus;
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+        use crate::tui::panes::git_log::GitLogPaneComponent;
         let finished = state.running_turns.remove(node);
         if let Some(handle) = &finished {
             let (reply, work_log) = {
@@ -220,6 +220,6 @@ impl crate::tui::panes::discussion::DiscussionComponent {
         }
         Self::release_queue(state, main_tx.clone());
         crate::tui::after_agents::arm(state, main_tx.clone());
-        state.spawn_dirty_check(main_tx);
+        state.spawn_status_check(main_tx);
     }
 }

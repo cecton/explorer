@@ -1,3 +1,4 @@
+pub(crate) mod clipboard;
 pub(crate) mod fs;
 pub(crate) mod fuzzy;
 pub(crate) mod http;

@@ -901,7 +901,6 @@ mod tests {
     use crate::tui::panes::discussion::queue::take_back;
     use crate::tui::panes::discussion::selection::add_range;
     use crate::tui::panes::discussion::selection::locate;
-    use crate::tui::panes::discussion::selection::offset_at;
     use crate::tui::panes::discussion::selection::remove_range;
     use crate::tui::panes::discussion::status::fmt_elapsed;
     use crate::tui::panes::discussion::status::fmt_tokens;
@@ -969,23 +968,6 @@ mod tests {
             spans,
             bg: None,
         }
-    }
-
-    #[test]
-    fn offset_at_maps_a_column_to_the_nearest_source_cell() {
-        let spans = [
-            span("• ", None),
-            span("héllo", Some(2)),
-            span(" ", None),
-            span("wörld", Some(10)),
-        ];
-        assert_eq!(offset_at(&spans, 0), Some(2));
-        assert_eq!(offset_at(&spans, 2), Some(2));
-        assert_eq!(offset_at(&spans, 4), Some(5));
-        assert_eq!(offset_at(&spans, 7), Some(7));
-        assert_eq!(offset_at(&spans, 8), Some(10));
-        assert_eq!(offset_at(&spans, 100), Some(15));
-        assert_eq!(offset_at(&[span("───", None)], 1), None);
     }
 
     #[test]

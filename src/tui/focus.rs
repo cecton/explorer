@@ -57,7 +57,8 @@ pub(crate) fn close_window(
             state.git_logs.remove(&id);
         }
         Window::CommitDiff(id) => {
-            state.commit_diffs.remove(&id);
+            // A search left with the commit it was made in: its matches name that diff.
+            state.diff_searches.remove(&id);
         }
         Window::Discussion(id) => {
             crate::tui::panes::discussion::queue::drop_queue_entry(state, id);
@@ -72,6 +73,11 @@ pub(crate) fn close_window(
         Window::ConversationTree => {}
     }
     state.pane_manager.remove_window(&window);
+    // The caches keep what an open window shows, so the prune comes after the removal:
+    // a closed log's header, or a closed diff, would otherwise live until the next one.
+    if matches!(window, Window::GitLog(_) | Window::CommitDiff(_)) {
+        crate::tui::panes::git_log::list::prune_commit_caches(state);
+    }
     refocus(state, old);
     state.mark_session_dirty();
 }
@@ -462,5 +468,19 @@ mod tests {
         assert!(state.terminal_panes.is_empty());
         assert!(state.terminal_to_preview.is_empty());
         assert!(state.session_dirty);
+    }
+
+    /// A closed diff takes the commit it showed with it: nothing is left to ask for the
+    /// prune that would drop it, since no log has to be open beside a diff.
+    #[test]
+    fn closing_a_diff_drops_the_commit_it_showed() {
+        let mut state = AppState::blank_for_test();
+        let id = [7u8; 20];
+        state.pane_manager.push_window(Window::CommitDiff(id));
+        state.commit_diffs.begin(id);
+
+        close_window(&mut state, Window::CommitDiff(id));
+
+        assert!(state.commit_diffs.get(id).is_none());
     }
 }

@@ -223,14 +223,8 @@ impl TerminalPaneComponent {
                 };
                 match maybe_text {
                     Some(text) => {
-                        let length = text.len();
-                        let mut cb = r3bl_tui::SystemClipboard;
-                        match cb.try_to_put_content_into_clipboard(text) {
-                            Ok(()) => tracing::debug!(length, "terminal selection copied"),
-                            Err(error) => {
-                                tracing::warn!(%error, "terminal selection not copied");
-                            }
-                        }
+                        tracing::debug!(length = text.len(), "terminal selection copied");
+                        crate::util::clipboard::copy(text);
                     }
                     None => tracing::debug!("terminal selection released with no text"),
                 }

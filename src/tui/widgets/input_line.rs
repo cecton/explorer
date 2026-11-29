@@ -279,8 +279,7 @@ impl InputLine {
                 ..
             } if self.selection.is_some() => {
                 if let Some(selected) = self.release() {
-                    let mut clipboard = r3bl_tui::SystemClipboard;
-                    let _ = clipboard.try_to_put_content_into_clipboard(selected);
+                    crate::util::clipboard::copy(selected);
                 }
                 true
             }

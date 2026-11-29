@@ -265,7 +265,7 @@ fn row_text(
     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
     use crate::tui::panes::conversation_tree::ConversationTreeComponent;
     use crate::tui::panes::discussion::DiscussionComponent;
-    use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+    use crate::tui::panes::git_log::GitLogPaneComponent;
     use crate::tui::panes::report_pane::ReportComponent;
     use crate::tui::widgets::fuzzy_picker::PickerRow;
     match window {
@@ -327,7 +327,7 @@ mod tests {
             Window::Terminal(3),
             Window::ConversationTree,
             Window::GitLog(1),
-            Window::CommitDiff([7; 20]),
+            Window::Report(5),
             Window::FilePreview(FileKey(1)), // removed -> excluded
             Window::Terminal(3),             // duplicate -> deduped
         ];
@@ -341,7 +341,7 @@ mod tests {
                 Window::Terminal(3),
                 Window::ConversationTree,
                 Window::GitLog(1),
-                Window::CommitDiff([7; 20]),
+                Window::Report(5),
             ],
         );
     }

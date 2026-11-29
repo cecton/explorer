@@ -7,7 +7,7 @@ use r3bl_tui::*;
 pub struct PaneComponent {
     pub id: FlexBoxId,
     pub slot: usize,
-    git_log: crate::tui::panes::git_log_pane::GitLogPaneComponent,
+    git_log: crate::tui::panes::git_log::GitLogPaneComponent,
     commit_diff: crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent,
     report: crate::tui::panes::report_pane::ReportComponent,
     conversation_tree: crate::tui::panes::conversation_tree::ConversationTreeComponent,
@@ -17,12 +17,33 @@ pub struct PaneComponent {
     /// The content area (below the title bar), including the scrollbar column; the
     /// scrollbar's mouse events are read against it.
     content_box: FlexBox,
-    /// Rows the scrollbar spans from the top of the content area.
-    scrollbar_row_count: u16,
+    /// The rows the scrollbar spans, and the first of them: a git log's bar is under its
+    /// list, not beside it.
+    scrollbar_span: ScrollbarSpan,
     /// Whether the user is currently dragging the scrollbar thumb.
     scrollbar_dragging: bool,
     /// (scroll, rel_y) at thumb grab time (None if drag started on track).
     scrollbar_grab_state: Option<(usize, usize)>,
+}
+
+/// The rows of a window's scrollbar: where it starts, how many rows it covers, and what it
+/// scrolls. Every window has one; a git log's begins under its list, so only the
+/// description beside the header gets a bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollbarSpan {
+    /// Rows from the top of the content area to the bar's first row.
+    pub first_row: usize,
+    pub rows: usize,
+    pub target: ScrollTarget,
+}
+
+/// What a scrollbar moves: the window's own scroll, or the description under a git log's
+/// header, which is not the window's scroll at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollTarget {
+    #[default]
+    Window,
+    GitLogBody(usize),
 }
 
 impl PaneComponent {
@@ -30,14 +51,18 @@ impl PaneComponent {
         slot: usize,
         id: FlexBoxId,
     ) -> BoxedSafeComponent<crate::tui::state::AppState, crate::signal::AppSignal> {
+        Box::new(Self::new(slot, id))
+    }
+
+    fn new(slot: usize, id: FlexBoxId) -> Self {
         use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
         use crate::tui::panes::conversation_tree::ConversationTreeComponent;
         use crate::tui::panes::discussion::DiscussionComponent;
-        use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+        use crate::tui::panes::git_log::GitLogPaneComponent;
         use crate::tui::panes::preview::FilePreviewComponent;
         use crate::tui::panes::report_pane::ReportComponent;
         use crate::tui::panes::terminal::TerminalPaneComponent;
-        Box::new(Self {
+        Self {
             id,
             slot,
             git_log: GitLogPaneComponent::new(id),
@@ -48,10 +73,10 @@ impl PaneComponent {
             preview: FilePreviewComponent::new(id),
             terminal: TerminalPaneComponent::new(id, slot),
             content_box: FlexBox::default(),
-            scrollbar_row_count: 0,
+            scrollbar_span: ScrollbarSpan::default(),
             scrollbar_dragging: false,
             scrollbar_grab_state: None,
-        })
+        }
     }
 
     /// The content area's origin row, origin column and column count.
@@ -80,16 +105,19 @@ impl PaneComponent {
         use crate::tui::pane_manager::Window;
         let row = mouse.pos.row_index.as_usize();
         let (origin_row, _, _) = self.content_geometry();
-        let rel_y = row.saturating_sub(origin_row);
+        let span = self.scrollbar_span;
+        // Rows are counted from the bar's own first row: a git log's bar starts under its
+        // list, and the rows above it are the list's, not a stretch of the track.
+        let rel_y = row.saturating_sub(origin_row + span.first_row);
 
         let state = &mut global_data.state;
-        let Some((scroll, scroll_max, page_size)) = scroll_metrics(state, window) else {
+        let Some((scroll, scroll_max, page_size)) = span_metrics(state, window, span.target) else {
             return EventPropagation::Propagate;
         };
         if matches!(window, Window::Terminal(_)) && scroll_max <= page_size {
             return EventPropagation::Propagate;
         }
-        let scrollbar_height = self.scrollbar_row_count as usize;
+        let scrollbar_height = span.rows;
 
         match mouse.kind {
             MouseInputKind::MouseDown(Button::Left) => {
@@ -112,7 +140,7 @@ impl PaneComponent {
                         self.scrollbar_dragging = true;
                         self.scrollbar_grab_state = None;
                         let target = scroll_from_y(rel_y, scrollbar_height, scroll_max, page_size);
-                        scroll_to(state, window, target);
+                        scroll_span(state, window, span.target, target);
                     }
                 }
                 EventPropagation::ConsumedRender
@@ -130,7 +158,7 @@ impl PaneComponent {
                     } else {
                         scroll_from_y(rel_y, scrollbar_height, scroll_max, page_size)
                     };
-                    scroll_to(state, window, target);
+                    scroll_span(state, window, span.target, target);
                 }
                 EventPropagation::ConsumedRender
             }
@@ -141,12 +169,12 @@ impl PaneComponent {
             }
             MouseInputKind::ScrollUp => {
                 let target = scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP);
-                scroll_to(state, window, target);
+                scroll_span(state, window, span.target, target);
                 EventPropagation::ConsumedRender
             }
             MouseInputKind::ScrollDown => {
                 let target = scroll.saturating_add(crate::tui::pane_manager::WHEEL_STEP);
-                scroll_to(state, window, target);
+                scroll_span(state, window, span.target, target);
                 EventPropagation::ConsumedRender
             }
             _ => EventPropagation::ConsumedRender,
@@ -218,6 +246,38 @@ fn scroll_to(
             state.terminal_grabbed = false;
         }
     }
+}
+
+/// Scrolls what `target` names to `target_scroll`: the window's own scroll, or the
+/// description under a git log's header, which the pane manager does not track.
+fn scroll_span(
+    state: &mut crate::tui::state::AppState,
+    window: &crate::tui::pane_manager::Window,
+    span: ScrollTarget,
+    target_scroll: usize,
+) {
+    let ScrollTarget::GitLogBody(id) = span else {
+        scroll_to(state, window, target_scroll);
+        return;
+    };
+    let Some(win) = state.git_logs.get_mut(&id) else {
+        return;
+    };
+    let max = win.body_scroll_max.saturating_sub(win.body_page_size);
+    win.detail_scroll = target_scroll.min(max);
+}
+
+/// The scroll, content height and page size of what `target` names.
+fn span_metrics(
+    state: &crate::tui::state::AppState,
+    window: &crate::tui::pane_manager::Window,
+    target: ScrollTarget,
+) -> Option<(usize, usize, usize)> {
+    if let ScrollTarget::GitLogBody(id) = target {
+        let win = state.git_logs.get(&id)?;
+        return Some((win.detail_scroll, win.body_scroll_max, win.body_page_size));
+    }
+    scroll_metrics(state, window)
 }
 
 /// The scroll, content height and page size of `window`; `None` for a missing or alternate terminal.
@@ -299,6 +359,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         if !matches!(active_window.as_ref(), Some(Window::Discussion(_))) {
             self.discussion.cancel_drag(&mut global_data.state);
         }
+        if !matches!(active_window.as_ref(), Some(Window::GitLog(_))) {
+            self.git_log.cancel_drag(&mut global_data.state);
+        }
 
         // An input selection ends with anything but the mouse on its own window.
         if let Some(window) = global_data.state.input_drag {
@@ -330,13 +393,21 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             let row = mouse.pos.row_index.as_usize();
             let (origin_row, origin_col, col_count) = self.content_geometry();
             let scrollbar_col = origin_col + col_count.saturating_sub(1);
-            let bottom_row = origin_row + self.scrollbar_row_count as usize;
+            let span = self.scrollbar_span;
+            let top_row = origin_row + span.first_row;
+            let bottom_row = top_row + span.rows;
 
-            let in_vertical = self.scrollbar_dragging || (row >= origin_row && row < bottom_row);
+            // A row outside the bar's span is the window's, not the track's: the list of a
+            // git log sits over the column its description's bar is in.
+            let in_vertical = if self.scrollbar_dragging {
+                row >= top_row
+            } else {
+                row >= top_row && row < bottom_row
+            };
             let in_horizontal = col == scrollbar_col
                 || (self.scrollbar_dragging && col >= origin_col && col < origin_col + col_count);
 
-            if self.scrollbar_row_count > 0
+            if span.rows > 0
                 && in_vertical
                 && in_horizontal
                 && let Some(ref window) = active_window
@@ -478,8 +549,14 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             } else {
                 size.col_width
             };
+            // A git log's list and header use the scrollbar column too: its only bar sits on
+            // the description, which keeps that column free itself.
+            let child_col = match active_window {
+                Some(Window::GitLog(_)) => size.col_width,
+                _ => scrollbar_col,
+            };
             let inner_bounds = FlexBox {
-                style_adjusted_bounds: VPBoundingBox::new(origin, scrollbar_col + size.row_height),
+                style_adjusted_bounds: VPBoundingBox::new(origin, child_col + size.row_height),
                 ..current_box
             };
 
@@ -526,25 +603,42 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 None => {}
             };
 
-            // The Discussion keeps its input out of the scrollbar's column.
-            let scrollbar_rows = match active_window {
-                Some(Window::Discussion(_)) => self.discussion.scrollbar_rows(),
-                _ => size.row_height.as_usize(),
+            // What the bar covers: the whole pane, but for a Discussion, which keeps its
+            // input out of the column, and a git log, whose bar is under its list and so
+            // scrolls the description beside the fixed header.
+            let span = match active_window {
+                Some(Window::Discussion(_)) => ScrollbarSpan {
+                    first_row: 0,
+                    rows: self.discussion.scrollbar_rows(),
+                    target: ScrollTarget::Window,
+                },
+                Some(Window::GitLog(id)) => ScrollbarSpan {
+                    first_row: self.git_log.body_first_row(),
+                    rows: self.git_log.body_rows(),
+                    target: ScrollTarget::GitLogBody(id),
+                },
+                _ => ScrollbarSpan {
+                    first_row: 0,
+                    rows: size.row_height.as_usize(),
+                    target: ScrollTarget::Window,
+                },
             };
             // No scrollbar is painted where the window has no scroll metrics (a terminal on
             // its alternate screen): that column belongs to the window.
-            let has_scrollbar = active_window
-                .is_some_and(|window| scroll_metrics(&global_data.state, &window).is_some());
-            self.scrollbar_row_count = if has_scrollbar {
-                scrollbar_rows as u16
+            let has_scrollbar = active_window.is_some_and(|window| {
+                span_metrics(&global_data.state, &window, span.target).is_some()
+            });
+            self.scrollbar_span = if has_scrollbar {
+                span
             } else {
-                0
+                ScrollbarSpan::default()
             };
 
             // Render scrollbar on the rightmost column if there's an active window.
             if let Some(window) = active_window {
+                let span = self.scrollbar_span;
                 let Some((scroll, scroll_max, page_size)) =
-                    scroll_metrics(&global_data.state, &window)
+                    span_metrics(&global_data.state, &window, span.target)
                 else {
                     return Ok(());
                 };
@@ -552,7 +646,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 render_scrollbar(
                     &mut scrollbar_ops,
                     &content_box,
-                    scrollbar_rows,
+                    span.first_row,
+                    span.rows,
                     scroll,
                     scroll_max,
                     page_size,
@@ -563,9 +658,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         });
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn render_scrollbar(
     render_ops: &mut RenderOpIRVec,
     content_box: &FlexBox,
+    first_row: usize,
     visible_rows: usize,
     scroll: usize,
     scroll_max: usize,
@@ -613,7 +710,7 @@ fn render_scrollbar(
         let style = bg.on(track_bg);
         *render_ops += RenderOpCommon::MoveCursorPositionRelTo(
             origin,
-            vp_col(scroll_col as u16) + vp_row(row_offset),
+            vp_col(scroll_col as u16) + vp_row((first_row + row_offset) as u16),
         );
         *render_ops += RenderOpCommon::ApplyColors(Some(style));
         *render_ops += RenderOpIR::PaintTextWithAttributes(ch.to_string().into(), Some(style));
@@ -779,6 +876,142 @@ mod tests {
         assert!(
             matches!(rx.try_recv(), Ok(PtyInputEvent::Write(_))),
             "the click was written to the program"
+        );
+    }
+
+    /// A git log window in slot 0 of a 80x24 screen, rendered once: its description's bar
+    /// is what the pane leaves in `scrollbar_span`, and its list is above it.
+    struct GitLogFixture {
+        global_data: crate::tui::test_support::GlobalDataForTests,
+        component: PaneComponent,
+        origin_row: usize,
+        col_count: usize,
+        id: usize,
+    }
+
+    impl GitLogFixture {
+        fn new(detail_scroll: usize) -> Self {
+            use crate::tui::pane_manager::Window;
+            use crate::tui::state::AppState;
+            use crate::tui::state::GitLogWindowState;
+            let id = 0;
+            let commit = [7u8; 20];
+            let mut state = AppState::blank_for_test();
+            state.pane_manager.push_window(Window::GitLog(id));
+            state.pane_manager.focused_window = Some(Window::GitLog(id));
+            let win = GitLogWindowState {
+                list: Some(std::sync::Arc::new(crate::git::LogHistory {
+                    entries: vec![crate::git::LogEntry {
+                        id: commit,
+                        summary: "feat: one".to_string(),
+                        date: crate::util::time::format_log_time(0, 0),
+                    }],
+                    truncated: false,
+                    refs: std::collections::HashMap::new(),
+                    head: Some(commit),
+                })),
+                detail_scroll,
+                ..GitLogWindowState::default()
+            };
+            state.git_logs.insert(id, win);
+            // A description long enough to scroll: sixty paragraphs of one line each.
+            let body = (0..60)
+                .map(|i| format!("A line of the description, number {i}."))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            state.commit_headers.finish(
+                commit,
+                Ok(std::sync::Arc::new(crate::git::CommitHeader {
+                    id: commit,
+                    author: crate::git::Signature {
+                        name: "Test".to_string(),
+                        email: "test@example.com".to_string(),
+                        date: crate::util::time::format_log_time(0, 0),
+                        when: (0, 0),
+                    },
+                    committer: crate::git::Signature {
+                        name: "Test".to_string(),
+                        email: "test@example.com".to_string(),
+                        date: crate::util::time::format_log_time(0, 0),
+                        when: (0, 0),
+                    },
+                    message: format!("feat: one\n\n{body}\n"),
+                })),
+            );
+            let size = vp_width(80) + vp_height(24);
+            state.pane_manager.relayout(size);
+            let pane_box = *state.pane_manager.slot_box(0).unwrap();
+            let mut global_data = crate::tui::test_support::global_data(state);
+            let mut component = PaneComponent::new(0, pane_id(0));
+            let origin = pane_box.style_adjusted_bounds.origin_pos;
+            component
+                .render(
+                    &mut global_data,
+                    pane_box,
+                    VPBoundingBox::new(origin, size),
+                    &mut HasFocus::default(),
+                )
+                .unwrap();
+            let (origin_row, _, col_count) = component.content_geometry();
+            Self {
+                global_data,
+                component,
+                origin_row,
+                col_count,
+                id,
+            }
+        }
+
+        /// A click in the scrolling column on content row `row`.
+        fn click_at(&mut self, row: usize) {
+            let click = InputEvent::Mouse(MouseInput {
+                pos: vp_col((self.col_count - 1) as u16) + vp_row(row as u16),
+                kind: MouseInputKind::MouseDown(Button::Left),
+                maybe_modifier_keys: None,
+            });
+            self.component
+                .handle_event(&mut self.global_data, click, &mut HasFocus::default())
+                .unwrap();
+        }
+    }
+
+    /// The bar of a git log is the description's: it starts under the list, its rows are the
+    /// description's, and moving it moves `detail_scroll` — not the list's scroll.
+    #[test]
+    fn the_git_log_scrollbar_moves_the_description_under_its_header() {
+        use crate::tui::pane_manager::Window;
+        let mut fixture = GitLogFixture::new(0);
+        let span = fixture.component.scrollbar_span;
+        assert_eq!(span.target, ScrollTarget::GitLogBody(fixture.id));
+        assert!(span.first_row > 0, "the bar starts under the list");
+        assert_eq!(span.rows, fixture.component.git_log.body_rows());
+
+        let row = fixture.origin_row + span.first_row + span.rows / 3;
+        fixture.click_at(row);
+
+        let state = &fixture.global_data.state;
+        assert!(
+            state.git_logs[&fixture.id].detail_scroll > 0,
+            "the description moved"
+        );
+        let window = Window::GitLog(fixture.id);
+        assert_eq!(
+            state.pane_manager.window_scroll(&window),
+            0,
+            "the list did not move"
+        );
+    }
+
+    /// A click in the last column above the bar is the list's: the list sits over the column
+    /// the description's bar is in, and its rows are no stretch of that track.
+    #[test]
+    fn a_click_in_the_scrolling_column_above_the_bar_is_not_the_track() {
+        let mut fixture = GitLogFixture::new(0);
+        let top = fixture.origin_row;
+        fixture.click_at(top);
+        assert_eq!(
+            fixture.global_data.state.git_logs[&fixture.id].detail_scroll, 0,
+            "the click did not drag the description's track"
         );
     }
 

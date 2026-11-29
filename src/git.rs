@@ -43,8 +43,13 @@ pub struct LogHistory {
     pub entries: Vec<LogEntry>,
     pub truncated: bool,
     pub refs: HashMap<[u8; 20], Vec<GitRef>>,
+    /// The commit HEAD points at, wherever the walk started, so a log of a branch still
+    /// marks where the worktree sits. `None` on an unborn HEAD.
+    pub head: Option<[u8; 20]>,
 }
 
+/// The most commits a history index reads: a log window lists a handful, and the whole
+/// history is only walked when a `/` filter needs to look past them.
 pub const MAX_LOG_ENTRIES: usize = 10_000;
 
 const COMMIT_TYPES: &[&str] = &[
@@ -102,14 +107,12 @@ pub fn classify_diff(text: &str) -> Vec<DiffLine> {
         .collect()
 }
 
-pub fn short_id(id: &[u8; 20]) -> String {
-    format!("{}{:x}", hex::encode(&id[..3]), id[3] >> 4)
-}
-
 pub fn load_log(
     repo: &gix::ThreadSafeRepository,
     branch: Option<&str>,
+    limit: usize,
 ) -> Result<LogHistory, String> {
+    let head = head_commit_id(repo);
     let repo = repo.to_thread_local();
     let commit = match branch {
         Some(name) => repo
@@ -127,6 +130,7 @@ pub fn load_log(
                     entries: Vec::new(),
                     truncated: false,
                     refs: HashMap::new(),
+                    head: None,
                 });
             }
             repo.head_commit()
@@ -142,7 +146,7 @@ pub fn load_log(
     let mut entries = Vec::new();
     let mut truncated = false;
     for info in walk {
-        if entries.len() == MAX_LOG_ENTRIES {
+        if entries.len() == limit {
             truncated = true;
             break;
         }
@@ -169,6 +173,7 @@ pub fn load_log(
         entries,
         truncated,
         refs,
+        head,
     })
 }
 
@@ -241,6 +246,30 @@ pub fn head_id(repo: &gix::ThreadSafeRepository) -> Option<String> {
         .head_id()
         .ok()
         .map(|id| id.to_string())
+}
+
+/// The commit HEAD points at, wherever a walk starts; `None` on an unborn branch.
+pub fn head_commit_id(repo: &gix::ThreadSafeRepository) -> Option<[u8; 20]> {
+    let repo = repo.to_thread_local();
+    let id = repo.head_id().ok()?;
+    <[u8; 20]>::try_from(id.as_bytes()).ok()
+}
+
+/// The branch HEAD is on, by its short name; `None` when HEAD is detached, when it points
+/// at something that is not a branch, or when the branch has no commit yet.
+pub fn head_branch(repo: &gix::ThreadSafeRepository) -> Option<String> {
+    let repo = repo.to_thread_local();
+    let head = repo.head().ok()?;
+    if head.is_unborn() {
+        return None;
+    }
+    match head
+        .referent_name()
+        .and_then(|name| classify_ref_name(name.as_bstr()))
+    {
+        Some((RefKind::Branch, name)) => Some(name),
+        _ => None,
+    }
 }
 
 /// `<short hash> <title>` of the commits reachable from `to` and not from `from`,
@@ -408,25 +437,237 @@ pub fn discard_worktree(root: &camino::Utf8Path) -> Result<(), String> {
     git_output(root, &["clean", "-fd"]).map(|_| ())
 }
 
-/// Whether the repository has uncommitted changes (staged or unstaged). Untracked
-/// files do not count, matching `gix::Repository::is_dirty`'s own definition.
-pub fn is_dirty(repo: &gix::ThreadSafeRepository) -> Result<bool, String> {
-    repo.to_thread_local()
-        .is_dirty()
-        .map_err(|e| format!("check status: {e}"))
+/// What the worktree looks like from outside: whether it has uncommitted changes, and
+/// whether HEAD sits on a commit with no branch over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RepoStatus {
+    /// Untracked files do not count, matching `gix::Repository::is_dirty`'s definition.
+    pub dirty: bool,
+    pub detached: bool,
+    /// Whether `git status --short` has anything in it, untracked files included: the
+    /// question that decides whether the worktree may be moved under the user's feet.
+    pub changes: bool,
 }
 
-/// The first message line of commit `id` and its unified diff against its first parent.
-pub fn load_commit_diff(
+/// The worktree's status. `dirty` and `detached` come from gix, so a detach made in a
+/// terminal counts too; `clean` is git's own answer about untracked files as well.
+pub fn repo_status(root: &camino::Utf8Path) -> Result<RepoStatus, String> {
+    // The repository is opened here rather than taken from the one the UI keeps, because
+    // this is asked right after the worktree moved and must not answer with what it was.
+    let repo = gix::ThreadSafeRepository::open(root.as_std_path())
+        .map_err(|e| format!("open repository: {e}"))?;
+    let repo = repo.to_thread_local();
+    Ok(RepoStatus {
+        dirty: repo.is_dirty().map_err(|e| format!("check status: {e}"))?,
+        detached: repo
+            .head()
+            .map_err(|e| format!("read HEAD: {e}"))?
+            .is_detached(),
+        changes: !status_short(root)?.is_empty(),
+    })
+}
+
+/// The remote and the branch on it that `branch` pushes to, from `branch.<b>.remote` and
+/// `branch.<b>.merge`. `None` when the branch has no upstream to push to.
+pub fn push_target(
+    root: &camino::Utf8Path,
+    branch: &str,
+) -> Result<Option<(String, String)>, String> {
+    let Some(remote) = git_config(root, &format!("branch.{branch}.remote"))? else {
+        return Ok(None);
+    };
+    let Some(merge) = git_config(root, &format!("branch.{branch}.merge"))? else {
+        return Ok(None);
+    };
+    let Some(name) = merge.strip_prefix("refs/heads/") else {
+        return Ok(None);
+    };
+    Ok(Some((remote, name.to_string())))
+}
+
+/// One `git config` key's value; `None` when it is not set, which `git config` reports by
+/// exiting 1 rather than by failing.
+fn git_config(root: &camino::Utf8Path, key: &str) -> Result<Option<String>, String> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["config", "--get", key])
+        .output()
+        .map_err(|e| format!("git config: {e}"))?;
+    match output.status.code() {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        )),
+        Some(1) => Ok(None),
+        other => Err(format!("git config {key}: exit {other:?}")),
+    }
+}
+
+/// The short id a commit is spelled with in a label.
+pub fn short_id(id: &[u8; 20]) -> String {
+    hex::encode(&id[..4])
+}
+
+/// Whether HEAD points at a commit with no branch over it, read from the worktree's own
+/// HEAD rather than from the handle the UI opened, which answers with what HEAD was.
+pub fn head_is_detached(root: &camino::Utf8Path) -> Result<bool, String> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .map_err(|e| format!("git symbolic-ref: {e}"))?;
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        other => Err(format!("git symbolic-ref HEAD: exit {other:?}")),
+    }
+}
+
+/// Checks out `sha` with no branch over it, keeping the worktree's changes.
+pub fn detach(root: &camino::Utf8Path, sha: &str) -> Result<(), String> {
+    git_output(root, &["switch", "--detach", sha]).map(|_| ())
+}
+
+/// Checks out `branch` by name.
+pub fn switch_to(root: &camino::Utf8Path, branch: &str) -> Result<(), String> {
+    git_output(root, &["switch", branch]).map(|_| ())
+}
+
+/// Whether `commit` is already in `branch`'s history.
+pub fn is_ancestor(root: &camino::Utf8Path, commit: &str, branch: &str) -> Result<bool, String> {
+    let code = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["merge-base", "--is-ancestor", commit, branch])
+        .output()
+        .map_err(|e| format!("git merge-base: {e}"))?;
+    match code.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        other => Err(format!("git merge-base --is-ancestor: exit {other:?}")),
+    }
+}
+
+/// A commit's author or committer: who, and when at the time's own offset. The date is
+/// formatted here because a header is repainted on every frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub name: String,
+    pub email: String,
+    pub date: String,
+    /// The raw seconds and offset, which is what tells two times apart.
+    pub when: (i64, i32),
+}
+
+/// What a commit's header holds: its ids, who made it, and its full message.
+#[derive(Clone, Debug)]
+pub struct CommitHeader {
+    pub id: [u8; 20],
+    pub author: Signature,
+    pub committer: Signature,
+    pub message: String,
+}
+
+fn signature(sig: gix::actor::SignatureRef<'_>) -> Signature {
+    let time = sig.time().unwrap_or_default();
+    Signature {
+        name: String::from_utf8_lossy(sig.name.as_ref()).into_owned(),
+        email: String::from_utf8_lossy(sig.email.as_ref()).into_owned(),
+        date: crate::util::time::format_log_time(time.seconds, time.offset),
+        when: (time.seconds, time.offset),
+    }
+}
+
+/// A commit message cut into the parts the header shows apart: its summary line, the body
+/// under it, and the trailer block at the end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitMessage {
+    pub summary: String,
+    /// The body, with the trailer block taken off its end.
+    pub body: String,
+    /// `Signed-off-by: …` and friends, in the order they stand.
+    pub trailers: Vec<(String, String)>,
+}
+
+/// Splits a raw commit message. The trailer block is its last paragraph, and only when
+/// every line of that paragraph is a `Token: value` pair, so a body that happens to end in
+/// a sentence with a colon in it stays part of the body.
+pub fn split_message(message: &str) -> CommitMessage {
+    let (summary, rest) = match message.split_once('\n') {
+        Some((first, rest)) => (first.trim_end_matches('\r'), rest),
+        None => (message.trim_end_matches('\r'), ""),
+    };
+    let rest = rest.trim_end();
+    let cut = trailer_block_start(rest);
+    let (body, trailer_text) = rest.split_at(cut);
+    CommitMessage {
+        summary: summary.to_string(),
+        body: body.trim_end().trim_start_matches(['\n', '\r']).to_string(),
+        trailers: trailer_text.lines().filter_map(trailer).collect(),
+    }
+}
+
+/// Where the trailer block of `rest` starts: the first byte of its last paragraph, when
+/// every line of that paragraph is a trailer. `rest.len()` when there is none.
+fn trailer_block_start(rest: &str) -> usize {
+    let mut paragraph_start = rest.len();
+    let mut cursor = rest.len();
+    while cursor > 0 {
+        let line_start = rest[..cursor].rfind('\n').map_or(0, |i| i + 1);
+        let line = rest[line_start..cursor].trim_end_matches('\r');
+        if line.trim().is_empty() {
+            return paragraph_start;
+        }
+        if trailer(line).is_none() {
+            return rest.len();
+        }
+        paragraph_start = line_start;
+        if line_start == 0 {
+            return 0;
+        }
+        // Step onto the newline that ends this line, so the search finds the one before it.
+        cursor = line_start - 1;
+    }
+    paragraph_start
+}
+
+/// One `Token: value` trailer line, or `None` when the line is not one: the token is
+/// letters, digits and dashes, and a colon and a space come right after it — the space is
+/// what keeps a bare URL, whose `//` follows the colon, from reading as a trailer.
+fn trailer(line: &str) -> Option<(String, String)> {
+    let (token, value) = line.split_once(": ")?;
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    Some((token.to_string(), value.trim().to_string()))
+}
+
+/// Everything above a commit's diff: who made it, and its message whole.
+pub fn load_commit_header(
     repo: &gix::ThreadSafeRepository,
     id: [u8; 20],
-) -> Result<(String, String), String> {
+) -> Result<CommitHeader, String> {
     let repo = repo.to_thread_local();
     let commit = repo
         .find_commit(gix::ObjectId::from(id))
         .map_err(|e| format!("find commit: {e}"))?;
-    let summary =
-        String::from_utf8_lossy(first_message_line(commit.message_raw_sloppy())).into_owned();
+    Ok(CommitHeader {
+        id,
+        author: signature(commit.author().map_err(|e| format!("read author: {e}"))?),
+        committer: signature(
+            commit
+                .committer()
+                .map_err(|e| format!("read committer: {e}"))?,
+        ),
+        message: String::from_utf8_lossy(commit.message_raw_sloppy()).into_owned(),
+    })
+}
+
+/// The unified diff of commit `id` against its first parent, or against an empty tree for
+/// a root commit.
+pub fn load_commit_diff(repo: &gix::ThreadSafeRepository, id: [u8; 20]) -> Result<String, String> {
+    let repo = repo.to_thread_local();
+    let commit = repo
+        .find_commit(gix::ObjectId::from(id))
+        .map_err(|e| format!("find commit: {e}"))?;
 
     let parent_tree = match commit.parent_ids().next() {
         Some(parent_id) => {
@@ -486,7 +727,7 @@ pub fn load_commit_diff(
             file_diff(&repo, algorithm, &path, old_id, new_id, &mut out)?;
         }
     }
-    Ok((summary, out))
+    Ok(out)
 }
 
 fn first_message_line(message: &[u8]) -> &[u8] {
@@ -662,12 +903,6 @@ mod tests {
     }
 
     #[test]
-    fn short_id_is_seven_hex_chars() {
-        let id = [0xabu8; 20];
-        assert_eq!(short_id(&id), "abababa");
-    }
-
-    #[test]
     fn working_tree_changes_lists_staged_files_of_a_repository_without_commits() {
         let (_tmp, root) = temp_repo();
         std::fs::write(root.join("staged.md"), "a").unwrap();
@@ -734,7 +969,7 @@ mod tests {
     fn load_log_walks_this_repository_head() {
         let root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let history = load_log(&repo, None).expect("load_log");
+        let history = load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log");
         let entries = &history.entries;
         assert!(!entries.is_empty(), "this repo has commits");
         assert!(
@@ -748,15 +983,95 @@ mod tests {
     fn load_commit_diff_renders_unified_text_for_head() {
         let root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let history = load_log(&repo, None).expect("load_log");
-        let (summary, diff) =
-            load_commit_diff(&repo, history.entries[0].id).expect("load_commit_diff");
-        assert_eq!(summary, history.entries[0].summary);
+        let history = load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log");
+        let diff = load_commit_diff(&repo, history.entries[0].id).expect("load_commit_diff");
         let lines = classify_diff(&diff);
         if !lines.is_empty() {
             assert_eq!(lines[0].kind, DiffKind::FileHeader);
             assert!(lines[0].text.starts_with("diff --git"));
         }
+    }
+
+    #[test]
+    fn load_commit_header_reads_the_signatures_and_the_whole_message() {
+        let (_tmp, root) = temp_repo();
+        let id = commit(
+            &root,
+            "a.txt",
+            "one",
+            "feat: one\n\nBody.\n\nSigned-off-by: test",
+        );
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        let bytes = hex::decode(&id).expect("hex");
+        let id20 = <[u8; 20]>::try_from(bytes.as_slice()).expect("20 bytes");
+        let header = load_commit_header(&repo, id20).expect("load_commit_header");
+
+        assert_eq!(header.id, id20);
+        assert_eq!(header.author.name, "test");
+        assert_eq!(header.author.email, "test@example.com");
+        assert_eq!(
+            header.author.when, header.committer.when,
+            "a commit made and committed at once has one time"
+        );
+        let split = split_message(&header.message);
+        assert_eq!(split.summary, "feat: one");
+        assert_eq!(split.body, "Body.");
+        assert_eq!(
+            split.trailers,
+            vec![("Signed-off-by".to_string(), "test".to_string())]
+        );
+    }
+
+    #[test]
+    fn split_message_takes_the_summary_the_body_and_the_trailers_apart() {
+        let split = split_message(
+            "feat: one\n\nA body line.\nA second one.\n\nSigned-off-by: A\nCo-Authored-By: B\n",
+        );
+        assert_eq!(split.summary, "feat: one");
+        assert_eq!(split.body, "A body line.\nA second one.");
+        assert_eq!(
+            split.trailers,
+            vec![
+                ("Signed-off-by".to_string(), "A".to_string()),
+                ("Co-Authored-By".to_string(), "B".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_message_keeps_the_body_whole_when_its_last_paragraph_is_not_all_trailers() {
+        let split = split_message("feat: one\n\nBody.\nNote: this is prose\n");
+        assert_eq!(split.body, "Body.\nNote: this is prose");
+        assert!(split.trailers.is_empty());
+    }
+
+    #[test]
+    fn split_message_reads_a_summary_only_message() {
+        for message in ["feat: one", "feat: one\n", "feat: one\n\n\n"] {
+            let split = split_message(message);
+            assert_eq!(split.summary, "feat: one", "{message:?}");
+            assert_eq!(split.body, "", "{message:?}");
+            assert!(split.trailers.is_empty(), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn split_message_keeps_a_body_that_is_only_trailers_out_of_the_body() {
+        let split = split_message("feat: one\n\nSigned-off-by: A\n");
+        assert_eq!(split.body, "");
+        assert_eq!(
+            split.trailers,
+            vec![("Signed-off-by".to_string(), "A".to_string())]
+        );
+    }
+
+    /// A URL ends in a colon and two slashes, which a trailer's colon never does on its
+    /// own: the link stays in the body instead of being read as a `https` trailer.
+    #[test]
+    fn split_message_leaves_a_last_paragraph_that_is_a_url_in_the_body() {
+        let split = split_message("feat: one\n\nSee the notes.\n\nhttps://example.com/a\n");
+        assert_eq!(split.body, "See the notes.\n\nhttps://example.com/a");
+        assert!(split.trailers.is_empty(), "{:?}", split.trailers);
     }
 
     #[test]
@@ -782,7 +1097,7 @@ mod tests {
         git_output(&root, &["branch", "-M", "main"]).unwrap();
 
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let history = load_log(&repo, None).expect("load_log");
+        let history = load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log");
         assert!(!history.truncated);
         assert_eq!(hex::encode(history.entries[0].id), head);
         let head_refs = history.refs.get(&history.entries[0].id).expect("HEAD refs");
@@ -794,6 +1109,113 @@ mod tests {
     }
 
     #[test]
+    fn repo_status_sees_a_dirty_tree_a_detached_head_and_a_clean_one() {
+        let (_tmp, root) = temp_repo();
+        let status = repo_status(&root).expect("repo_status");
+        assert!(!status.dirty);
+        assert!(!status.detached);
+        assert!(!status.changes);
+
+        commit(&root, "a.txt", "one", "init");
+        std::fs::write(root.join("b.txt"), "untracked").unwrap();
+        let status = repo_status(&root).expect("repo_status");
+        assert!(
+            !status.dirty,
+            "an untracked file is not a change to a tracked one"
+        );
+        assert!(status.changes, "but it does stop the worktree being still");
+
+        detach(&root, "HEAD").expect("detach");
+        let status = repo_status(&root).expect("repo_status");
+        assert!(status.detached);
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(head_branch(&repo), None);
+    }
+
+    #[test]
+    fn detach_and_switch_move_head_and_is_ancestor_tells_what_is_in_the_branch() {
+        let (_tmp, root) = temp_repo();
+        let first = commit(&root, "a.txt", "one", "init");
+        git_output(&root, &["branch", "-M", "main"]).unwrap();
+        commit(&root, "a.txt", "two", "second");
+        detach(&root, &first).expect("detach");
+        let orphans = commit(&root, "b.txt", "three", "third");
+
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(
+            head_commit_id(&repo).map(hex::encode),
+            Some(orphans.clone()),
+            "the commit made while detached is where HEAD sits"
+        );
+        assert!(is_ancestor(&root, &first, "main").expect("is_ancestor"));
+        assert!(
+            !is_ancestor(&root, &orphans, "main").expect("is_ancestor"),
+            "a commit made while detached is not in the branch that was left"
+        );
+
+        switch_to(&root, "main").expect("switch_to");
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(
+            head_commit_id(&repo).map(hex::encode),
+            Some(commit_id(&root))
+        );
+    }
+
+    /// `git rev-parse HEAD`, which the test above checks `switch_to` landed on.
+    fn commit_id(root: &camino::Utf8Path) -> String {
+        git_output(root, &["rev-parse", "HEAD"])
+            .expect("rev-parse")
+            .trim()
+            .to_string()
+    }
+
+    /// The status the UI keeps is a snapshot seconds old: the detach keys ask the worktree
+    /// itself, or a detach made in a terminal would go unnoticed until the next refresh.
+    #[test]
+    fn head_is_detached_reads_the_worktree_and_not_the_handle_the_ui_keeps() {
+        let (_tmp, root) = temp_repo();
+        let first = commit(&root, "a.txt", "one", "init");
+        git_output(&root, &["branch", "-M", "main"]).unwrap();
+        assert_eq!(head_is_detached(&root), Ok(false));
+
+        detach(&root, &first).expect("detach");
+        assert_eq!(head_is_detached(&root), Ok(true));
+
+        switch_to(&root, "main").expect("switch_to");
+        assert_eq!(head_is_detached(&root), Ok(false));
+    }
+
+    #[test]
+    fn head_branch_names_the_branch_head_is_on() {
+        let (_tmp, root) = temp_repo();
+        let head = commit(&root, "a.txt", "one", "init");
+        git_output(&root, &["branch", "-M", "main"]).unwrap();
+
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(head_branch(&repo).as_deref(), Some("main"));
+        assert_eq!(head_commit_id(&repo).map(hex::encode), Some(head.clone()));
+        // The log of another branch still knows where the worktree sits.
+        git_output(&root, &["checkout", "-q", "-b", "topic"]).unwrap();
+        assert_eq!(head_branch(&repo).as_deref(), Some("topic"));
+    }
+
+    #[test]
+    fn head_branch_is_none_on_a_detached_or_an_unborn_head() {
+        let (_tmp, root) = temp_repo();
+        let head = commit(&root, "a.txt", "one", "init");
+        git_output(&root, &["checkout", "-q", "--detach", "HEAD"]).unwrap();
+
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(head_branch(&repo), None);
+        assert_eq!(head_commit_id(&repo).map(hex::encode), Some(head));
+
+        let (_tmp, root) = temp_repo();
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        assert_eq!(head_branch(&repo), None, "an unborn branch has no commit");
+        assert_eq!(head_commit_id(&repo), None);
+    }
+
+    #[test]
     fn load_log_branch_resolves_and_load_refs_lists() {
         let (_tmp, root) = temp_repo();
         let first = commit(&root, "a.txt", "one", "init");
@@ -802,13 +1224,13 @@ mod tests {
         let second = commit(&root, "a.txt", "two", "more");
 
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let head = load_log(&repo, None).expect("load_log");
-        let main = load_log(&repo, Some("main")).expect("load_log main");
+        let head = load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log");
+        let main = load_log(&repo, Some("main"), MAX_LOG_ENTRIES).expect("load_log main");
         assert_eq!(head.entries.len(), 2);
         assert_eq!(hex::encode(head.entries[0].id), second);
         assert_eq!(main.entries.len(), 1);
         assert_eq!(hex::encode(main.entries[0].id), first);
-        assert!(load_log(&repo, Some("no-such-ref-xyz")).is_err());
+        assert!(load_log(&repo, Some("no-such-ref-xyz"), MAX_LOG_ENTRIES).is_err());
         let refs = load_refs(&repo).expect("load_refs");
         for branch in ["main", "topic"] {
             assert!(
@@ -822,11 +1244,11 @@ mod tests {
     fn load_log_resolves_a_commit_hash_as_starting_point() {
         let root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let head = load_log(&repo, None).expect("load_log");
+        let head = load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log");
         let hex = hex::encode(head.entries[5].id);
         for take in [7, 12, 40] {
             let abbrev: String = hex.chars().take(take).collect();
-            let at = load_log(&repo, Some(&abbrev))
+            let at = load_log(&repo, Some(&abbrev), MAX_LOG_ENTRIES)
                 .unwrap_or_else(|e| panic!("load_log at {take}-char prefix: {e}"));
             assert_eq!(at.entries[0].id, head.entries[5].id);
             assert!(at.entries.len() < head.entries.len());
@@ -845,7 +1267,8 @@ mod tests {
         .unwrap();
 
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let history = load_log(&repo, None).expect("load_log skips the dangling symref");
+        let history =
+            load_log(&repo, None, MAX_LOG_ENTRIES).expect("load_log skips the dangling symref");
         assert_eq!(history.entries.len(), 1);
         assert_eq!(hex::encode(history.entries[0].id), head);
     }
@@ -856,8 +1279,28 @@ mod tests {
         gix::init(dir.path()).expect("init");
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
-        let history = load_log(&repo, None).expect("empty log");
+        let history = load_log(&repo, None, MAX_LOG_ENTRIES).expect("empty log");
         assert!(history.entries.is_empty());
         assert!(history.refs.is_empty());
+    }
+
+    /// A log window lists the newest commits and says so when it stopped short: the rest
+    /// of the history is only walked when the `/` filter asks for it.
+    #[test]
+    fn load_log_stops_at_the_limit_and_reports_it() {
+        let (_tmp, root) = temp_repo();
+        git_output(&root, &["branch", "-M", "main"]).unwrap();
+        for i in 0..5 {
+            commit(&root, "a.txt", &format!("line {i}"), &format!("commit {i}"));
+        }
+
+        let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
+        let listed = load_log(&repo, None, 3).expect("load_log");
+        assert_eq!(listed.entries.len(), 3);
+        assert!(listed.truncated);
+
+        let whole = load_log(&repo, None, 5).expect("load_log");
+        assert_eq!(whole.entries.len(), 5);
+        assert!(!whole.truncated, "a walk that reached the root is not cut");
     }
 }

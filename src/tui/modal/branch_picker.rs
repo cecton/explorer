@@ -105,7 +105,7 @@ fn show(
     window_id: usize,
     source: crate::tui::state::LogSource,
 ) {
-    use crate::tui::panes::git_log_pane::GitLogPaneComponent;
+    use crate::tui::panes::git_log::GitLogPaneComponent;
     let Some(win) = state.git_logs.get_mut(&window_id) else {
         return;
     };
@@ -113,6 +113,10 @@ fn show(
     win.query.clear();
     win.filtered = None;
     win.selected = 0;
+    // The new source is another history: the old one's index names commits this one
+    // does not have.
+    win.drop_index();
+    win.list = None;
     GitLogPaneComponent::reload_log(state.repo.clone(), main_tx, window_id, &source);
 }
 
@@ -140,7 +144,7 @@ pub fn render(
     use crate::git::RefKind;
     use crate::tui::widgets::fuzzy_picker::{PickerColors, PickerRow};
     let view = crate::tui::modal::list::visible(&mut state.branch_picker, list.rows);
-    let (branch_color, tag_color) = crate::tui::panes::git_log_pane::ref_colors(&state.theme);
+    let (branch_color, tag_color) = crate::tui::panes::git_log::list::ref_colors(&state.theme);
     let rows: Vec<PickerRow> = state.branch_picker.results[view.range]
         .iter()
         .map(|row| match row {
@@ -296,7 +300,7 @@ mod tests {
         let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
         open(&mut state, main_tx, 3);
         assert_eq!(state.branch_picker.results, [BranchRow::Head]);
-        crate::tui::panes::git_log_pane::refs_loaded(&mut state, &Ok(refs()));
+        crate::tui::panes::git_log::list::refs_loaded(&mut state, &Ok(refs()));
         assert_eq!(state.branch_picker.results.len(), 3);
     }
 }

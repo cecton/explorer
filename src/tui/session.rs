@@ -34,6 +34,10 @@ pub struct Session {
     /// The user allowed agent turns in this repository. No turn runs without it.
     #[serde(default)]
     pub trusted: bool,
+    /// The branch the worktree was on when Explorer detached it, and the one it goes back
+    /// to. Never a commit: a branch is what `git switch` can restore by name.
+    #[serde(default)]
+    pub detached_from: Option<String>,
     /// The window the view started at (the top of its leftmost column) when the session was
     /// saved. Its kind and payload, not its index: a window that failed to restore would move
     /// every index, and the columns a surface packs change with its size.
@@ -219,6 +223,7 @@ impl Session {
             mcp_servers: state.mcp_servers.clone(),
             aliases: state.project_aliases.clone(),
             trusted: state.trusted,
+            detached_from: state.detached_from.clone(),
             view_start,
         }
     }
@@ -312,6 +317,7 @@ impl Session {
                     query,
                     scroll,
                 } => {
+                    use crate::tui::panes::git_log::list::Follow;
                     let id = state.next_id();
                     let mut win = GitLogWindowState {
                         source,
@@ -319,7 +325,7 @@ impl Session {
                         ..Default::default()
                     };
                     if !query.is_empty() {
-                        crate::tui::panes::git_log_pane::apply_filter(&mut win);
+                        crate::tui::panes::git_log::list::apply_filter(&mut win, Follow::Commit);
                     }
                     state.git_logs.insert(id, win);
                     window_state.scroll = scroll;
@@ -371,6 +377,7 @@ impl Session {
         state.mcp_servers = self.mcp_servers;
         state.project_aliases = self.aliases;
         state.trusted = self.trusted;
+        state.detached_from = self.detached_from;
 
         let view_start = self.view_start.as_ref().and_then(|saved| {
             new_stack
@@ -507,7 +514,8 @@ fn pane_entry_from_window(
                 };
             }
             let pane = state.terminal_panes.get(id)?.lock();
-            if pane.exited {
+            // A command that belongs to one action is gone with the action: never saved.
+            if pane.exited || pane.transient {
                 return None;
             }
             PaneEntry::Terminal {
@@ -655,6 +663,7 @@ mod tests {
             mcp_servers: Vec::new(),
             aliases: Vec::new(),
             trusted: false,
+            detached_from: Some("main".to_string()),
             view_start: None,
         };
 
@@ -888,8 +897,9 @@ mod tests {
                 },
                 PaneRecord {
                     pane_size: PaneSize::Full,
-                    entry: PaneEntry::CommitDiff {
-                        hash: hex::encode([7u8; 20]),
+                    entry: PaneEntry::Discussion {
+                        node: None,
+                        draft: String::new(),
                     },
                 },
             ],
@@ -1238,48 +1248,6 @@ mod tests {
         assert_eq!(fresh.discussion_highlights.get(&node), Some(&highlights));
     }
 
-    #[test]
-    fn commit_diff_pane_round_trips_through_session() {
-        use crate::tui::state::AppState;
-        let (_dir, root) = temp_root();
-        let mut state = AppState::for_test(root.clone());
-        let id = [0x42u8; 20];
-        state.pane_manager.window_stack = vec![Window::CommitDiff(id)];
-        state.pane_manager.window_states.insert(
-            Window::CommitDiff(id),
-            WindowState {
-                pane_size: PaneSize::Half,
-                ..Default::default()
-            },
-        );
-
-        let session = Session::from_state(&state);
-        let kinds: Vec<_> = session
-            .panes
-            .iter()
-            .map(|record| match record.entry {
-                PaneEntry::FilePreview { .. } => "file_preview",
-                PaneEntry::Terminal { .. } => "terminal",
-                PaneEntry::GitLog { .. } => "git_log",
-                PaneEntry::CommitDiff { .. } => "commit_diff",
-                PaneEntry::ConversationTree => "conversation_tree",
-                PaneEntry::Discussion { .. } => "discussion",
-            })
-            .collect();
-        assert_eq!(kinds, vec!["commit_diff"]);
-        let PaneEntry::CommitDiff { hash } = &session.panes[0].entry else {
-            panic!("expected commit_diff entry");
-        };
-        assert_eq!(hash, &hex::encode([0x42u8; 20]));
-
-        let mut restored = AppState::for_test(root.clone());
-        session.apply(&mut restored);
-        assert_eq!(
-            restored.pane_manager.window_stack,
-            vec![Window::CommitDiff(id)]
-        );
-    }
-
     /// A pane record whose kind this build no longer knows — the record a window kind
     /// leaves behind when it is removed from the session — is dropped, not fatal: the
     /// trust flag and the windows that can still be read come back with it.
@@ -1288,9 +1256,9 @@ mod tests {
         use crate::tui::state::AppState;
         let (_dir, root) = temp_root();
         let json = r#"{ "panes": [
-            { "pane_size": "half", "kind": "gone_window" },
+            { "pane_size": "half", "kind": "commit_diff", "hash": "0000" },
             { "pane_size": "full", "kind": "conversation_tree" }
-        ], "view_start": { "kind": "gone_window" }, "trusted": true }"#;
+        ], "view_start": { "kind": "commit_diff", "hash": "0000" }, "trusted": true }"#;
         let session: Session =
             serde_json::from_str(json).expect("a session holding an unknown pane");
 
@@ -1310,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn git_log_pane_round_trips_with_branch_and_query() {
+    fn git_log_round_trips_with_branch_and_query() {
         use crate::tui::state::AppState;
         use crate::tui::state::GitLogWindowState;
         use crate::tui::state::LogSource;
@@ -1356,6 +1324,37 @@ mod tests {
             LogSource::Branch("origin/main".to_string())
         );
         assert_eq!(restored_win.query.text(), "fix:");
+    }
+
+    /// A diff window is part of the session like any other window: it reopens on the commit
+    /// it showed, so a diff being read comes back with the log it was opened from.
+    #[test]
+    fn commit_diff_pane_round_trips_through_the_session() {
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let mut state = AppState::for_test(root.clone());
+        let id = [0x42u8; 20];
+        state.pane_manager.window_stack = vec![Window::CommitDiff(id)];
+        state.pane_manager.window_states.insert(
+            Window::CommitDiff(id),
+            WindowState {
+                pane_size: PaneSize::Half,
+                ..Default::default()
+            },
+        );
+
+        let session = Session::from_state(&state);
+        let PaneEntry::CommitDiff { hash } = &session.panes[0].entry else {
+            panic!("expected commit_diff entry");
+        };
+        assert_eq!(hash, &hex::encode([0x42u8; 20]));
+
+        let mut restored = AppState::for_test(root.clone());
+        session.apply(&mut restored);
+        assert_eq!(
+            restored.pane_manager.window_stack,
+            vec![Window::CommitDiff(id)]
+        );
     }
 
     #[test]

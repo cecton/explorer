@@ -13,30 +13,6 @@ pub(crate) enum DragKind {
     },
 }
 
-/// Source offset of the cell at `col` of a row. A cell the source has no place for
-/// (marker, padding, border) or a column past the text stands for the nearest cell
-/// before it, or else after it.
-pub(crate) fn offset_at(
-    spans: &[crate::tui::widgets::markdown::Span],
-    col: usize,
-) -> Option<usize> {
-    use unicode_segmentation::UnicodeSegmentation;
-    let mut found = None;
-    let mut x = 0;
-    for span in spans {
-        for (at, grapheme) in span.text.grapheme_indices(true) {
-            if let Some(src) = span.src {
-                if x > col {
-                    return found.or(Some(src + at));
-                }
-                found = Some(src + at);
-            }
-            x += crate::tui::widgets::text_layout::display_width(grapheme);
-        }
-    }
-    found
-}
-
 /// The text and source offset under `row` and `col` of the document. A row without
 /// text (blank line, rule) stands for the end of the text above it, or else the start
 /// of the text below.
@@ -45,6 +21,7 @@ pub(crate) fn locate(
     row: usize,
     col: usize,
 ) -> Option<(crate::tui::selection::DocPart, usize)> {
+    use crate::tui::widgets::markdown::offset_at;
     let last = doc.len().checked_sub(1)?;
     let (row, col) = if row > last {
         (last, usize::MAX)
@@ -272,8 +249,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     /// text changed under it.
     pub(crate) fn end_drag(&mut self, state: &mut crate::tui::state::AppState) {
         if let Some(selected) = self.selected_text(state) {
-            let mut clipboard = r3bl_tui::SystemClipboard;
-            let _ = clipboard.try_to_put_content_into_clipboard(selected);
+            crate::util::clipboard::copy(selected);
         }
         self.cancel_drag(state);
     }
