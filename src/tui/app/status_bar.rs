@@ -95,11 +95,12 @@ pub(super) fn render_status_bar(
             render_ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
         }
         if usage_fits {
-            for (text, percent) in usage {
-                let style = match percent {
-                    Some(USAGE_ERROR_PERCENT..) => error_style,
-                    Some(USAGE_WARNING_PERCENT..) => warning_style,
-                    _ => normal_style,
+            use crate::usage::Alert;
+            for (text, alert) in usage {
+                let style = match alert {
+                    Alert::Error => error_style,
+                    Alert::Warning => warning_style,
+                    Alert::Normal => normal_style,
                 };
                 render_ops += RenderOpCommon::ApplyColors(Some(style));
                 render_ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
@@ -209,10 +210,6 @@ fn clock_text(now: i64, offset_secs: i32) -> String {
     format!("│ {} ", crate::util::time::local_hhmm(now, offset_secs))
 }
 
-/// Percent of a subscription window from which the status bar warns about it.
-const USAGE_WARNING_PERCENT: u32 = 75;
-const USAGE_ERROR_PERCENT: u32 = 90;
-
 /// The endpoint the spending on screen belongs to: the picker, window or tree row in focus.
 fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
     use crate::tui::modal::Modal;
@@ -241,7 +238,7 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
 
 /// The status-bar entry for the spending behind the focused window's endpoint;
 /// empty when that endpoint reports no usage or its usage is not known yet.
-fn focused_usage(state: &crate::tui::state::AppState) -> Vec<(String, Option<u32>)> {
+fn focused_usage(state: &crate::tui::state::AppState) -> Vec<(String, crate::usage::Alert)> {
     let entry = || {
         let endpoint = focused_endpoint(state)?;
         let kind = &state.agent.endpoint(&endpoint)?.kind;

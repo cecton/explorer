@@ -13,6 +13,43 @@ pub enum Span {
     Month,
 }
 
+impl Span {
+    /// A month is taken as 30 days: the provider resets on the subscription
+    /// anniversary, and a day of error does not move the prediction across a threshold.
+    fn duration_secs(self) -> i64 {
+        match self {
+            Span::FiveHours => 18_000,
+            Span::Week => 604_800,
+            Span::Month => 2_592_000,
+        }
+    }
+}
+
+const USAGE_WARNING_PERCENT: u32 = 75;
+const USAGE_ERROR_PERCENT: u32 = 90;
+const PROJECTED_ERROR_PERCENT: f64 = 100.0;
+const PROJECTED_WARNING_PERCENT: f64 = 95.0;
+/// Smallest share of a window the projection divides by: earlier than this, one
+/// request would project as running out.
+const MIN_ELAPSED: f64 = 0.10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alert {
+    Normal,
+    Warning,
+    Error,
+}
+
+impl Alert {
+    fn of_percent(percent: u32) -> Self {
+        match percent {
+            USAGE_ERROR_PERCENT.. => Alert::Error,
+            USAGE_WARNING_PERCENT.. => Alert::Warning,
+            _ => Alert::Normal,
+        }
+    }
+}
+
 /// How much of one limit is used, and when it starts over.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UsageWindow {
@@ -59,6 +96,27 @@ pub struct Credit {
 }
 
 impl UsageWindow {
+    /// A window with no known reset has no pace to project, so its percent is judged alone.
+    fn alert(&self, now: i64) -> Alert {
+        let Some(resets_at) = self.resets_at else {
+            return Alert::of_percent(self.percent);
+        };
+        if resets_at <= now {
+            return Alert::Normal;
+        }
+        let duration = self.span.duration_secs();
+        let started = resets_at - duration;
+        let elapsed = ((now - started) as f64 / duration as f64).clamp(0.0, 1.0);
+        let projected = f64::from(self.percent) / elapsed.max(MIN_ELAPSED);
+        if projected >= PROJECTED_ERROR_PERCENT {
+            Alert::Error
+        } else if projected >= PROJECTED_WARNING_PERCENT {
+            Alert::Warning
+        } else {
+            Alert::Normal
+        }
+    }
+
     /// The percent used at `now` and the local time of the reset, `offset_of` giving
     /// the local offset at that reset. A window whose reset has passed started over:
     /// nothing of it is used, and its next reset is not known. A window with no known
@@ -110,7 +168,7 @@ impl Usage {
         label: &str,
         now: i64,
         offset_of: impl Fn(i64) -> i32,
-    ) -> Vec<(String, Option<u32>)> {
+    ) -> Vec<(String, Alert)> {
         use crate::endpoint::Provider;
         match provider {
             Some(Provider::OpenRouter) => self.money_pieces(label).unwrap_or_default(),
@@ -119,57 +177,57 @@ impl Usage {
     }
 
     /// The status-bar entry of the subscription named `label`, as the pieces of
-    /// `label 22% 17:00 · 18% Thu 01:00`. A piece that states a percent carries it,
-    /// for its color. `offset_of` gives the local offset at an instant.
+    /// `label 22% 17:00 · 18% Thu 01:00`. A piece that states a percent carries
+    /// its alert, for its color. `offset_of` gives the local offset at an instant.
     fn pieces(
         &self,
         label: &str,
         now: i64,
         offset_of: impl Fn(i64) -> i32,
-    ) -> Vec<(String, Option<u32>)> {
+    ) -> Vec<(String, Alert)> {
         let mut pieces = Vec::with_capacity(self.windows.len() * 3 + 2);
-        pieces.push((format!("│ {label}"), None));
+        pieces.push((format!("│ {label}"), Alert::Normal));
         for (index, window) in self.windows.iter().enumerate() {
             let (percent, reset) = window.shown(now, &offset_of);
             let separator = if index == 0 { " " } else { " · " };
-            pieces.push((separator.to_string(), None));
-            pieces.push((format!("{percent}%"), Some(percent)));
+            pieces.push((separator.to_string(), Alert::Normal));
+            pieces.push((format!("{percent}%"), window.alert(now)));
             if let Some(reset) = reset {
-                pieces.push((format!(" {reset}"), None));
+                pieces.push((format!(" {reset}"), Alert::Normal));
             }
         }
-        pieces.push((" ".to_string(), None));
+        pieces.push((" ".to_string(), Alert::Normal));
         pieces
     }
 
     /// The status-bar entry of the OpenRouter key named `label`, as the pieces of
     /// `label $0.50 · $1.00 daily`: the credit the key has spent, then its limit and
-    /// the window that limit counts over. The limit carries the percent of it spent,
-    /// for its color; a key without a limit states what is left of the account's
+    /// the window that limit counts over. The limit carries an alert from the percent of
+    /// it spent, for its color; a key without a limit states what is left of the account's
     /// credit instead, and one without a credit states what it has spent alone. `None`
     /// for a usage that states no key, which is every subscription, and for a key that
     /// has reported no money yet.
-    fn money_pieces(&self, label: &str) -> Option<Vec<(String, Option<u32>)>> {
+    fn money_pieces(&self, label: &str) -> Option<Vec<(String, Alert)>> {
         let key = self.key.as_ref()?;
         let mut pieces = Vec::with_capacity(5);
-        pieces.push((format!("│ {label}"), None));
-        pieces.push((format!(" {}", money(key.spent)), None));
+        pieces.push((format!("│ {label}"), Alert::Normal));
+        pieces.push((format!(" {}", money(key.spent)), Alert::Normal));
         if let Some(limit) = key.limit {
-            let percent = key
-                .remaining
-                .map(|remaining| percent_spent(remaining, limit));
-            pieces.push((format!(" · {}", money(limit)), percent));
+            let alert = key.remaining.map_or(Alert::Normal, |remaining| {
+                Alert::of_percent(percent_spent(remaining, limit))
+            });
+            pieces.push((format!(" · {}", money(limit)), alert));
             if let Some(resets) = &key.resets {
-                pieces.push((format!(" {resets}"), None));
+                pieces.push((format!(" {resets}"), Alert::Normal));
             }
         } else if let Some(credit) = key.credit {
             pieces.push((
                 format!(" · {}", money(credit.left)),
-                Some(percent_spent(credit.left, credit.total)),
+                Alert::of_percent(percent_spent(credit.left, credit.total)),
             ));
-            pieces.push((" left".to_string(), None));
+            pieces.push((" left".to_string(), Alert::Normal));
         }
-        pieces.push((" ".to_string(), None));
+        pieces.push((" ".to_string(), Alert::Normal));
         Some(pieces)
     }
 }
@@ -517,7 +575,7 @@ mod tests {
     use super::*;
     use crate::endpoint::Provider;
 
-    fn text(pieces: &[(String, Option<u32>)]) -> String {
+    fn text(pieces: &[(String, Alert)]) -> String {
         pieces.iter().map(|(text, _)| text.as_str()).collect()
     }
 
@@ -664,8 +722,14 @@ mod tests {
             text(&pieces),
             "│ OpenCode 22% 17:00 · 18% Thu 01:00 · 91% 10th 10:46 "
         );
-        let percents: Vec<u32> = pieces.iter().filter_map(|(_, percent)| *percent).collect();
-        assert_eq!(percents, [22, 18, 91]);
+        // Early in the five-hour and monthly windows the floor on elapsed time still
+        // projects them past the limit; the week is well within its pace.
+        let alerts: Vec<Alert> = pieces
+            .iter()
+            .filter(|(text, _)| text.ends_with('%'))
+            .map(|(_, alert)| *alert)
+            .collect();
+        assert_eq!(alerts, [Alert::Error, Alert::Normal, Alert::Error]);
     }
 
     #[test]
@@ -862,9 +926,9 @@ mod tests {
         };
         let pieces = usage.money_pieces("OpenRouter").expect("a key");
         assert_eq!(text(&pieces), "│ OpenRouter $0.50 · $1.00 daily ");
-        // Only the limit carries a percent, for its color.
-        let percents: Vec<Option<u32>> = pieces.iter().map(|(_, percent)| *percent).collect();
-        assert_eq!(percents, [None, None, Some(50), None, None]);
+        // Only the limit carries an alert, and 50% spent is normal.
+        let percents: Vec<Alert> = pieces.iter().map(|(_, percent)| *percent).collect();
+        assert_eq!(percents, [Alert::Normal; 5]);
     }
 
     #[test]
@@ -884,8 +948,8 @@ mod tests {
         };
         let pieces = usage.money_pieces("OpenRouter").expect("a key");
         assert_eq!(text(&pieces), "│ OpenRouter $0.00 · $19.31 left ");
-        // The credit carries the percent of the purchased credit spent, for its color.
-        assert_eq!(pieces[2].1, Some(88));
+        // The credit carries the alert of the purchased credit spent, for its color.
+        assert_eq!(pieces[2].1, Alert::Warning);
     }
 
     #[test]
@@ -941,7 +1005,60 @@ mod tests {
         };
         let pieces = usage.money_pieces("OpenRouter").expect("a key");
         assert_eq!(text(&pieces), "│ OpenRouter $0.50 · $1.00 ");
-        assert_eq!(pieces[2].1, Some(75));
+        assert_eq!(pieces[2].1, Alert::Warning);
+    }
+
+    fn window(span: Span, percent: u32, resets_at: Option<i64>) -> UsageWindow {
+        UsageWindow {
+            span,
+            percent,
+            resets_at,
+        }
+    }
+
+    #[test]
+    fn a_window_on_pace_to_run_out_is_an_error() {
+        // One hour into a five-hour window: 30% projects to 150%.
+        let now = 1_000_000;
+        let window = window(Span::FiveHours, 30, Some(now + 4 * 3600));
+        assert_eq!(window.alert(now), Alert::Error);
+    }
+
+    #[test]
+    fn a_window_well_within_its_pace_is_normal() {
+        // 80% of the window gone: 60% projects to 75%.
+        let now = 1_000_000;
+        let window = window(Span::FiveHours, 60, Some(now + 3600));
+        assert_eq!(window.alert(now), Alert::Normal);
+    }
+
+    #[test]
+    fn a_window_projecting_just_under_the_limit_is_a_warning() {
+        // 97% of the window gone: 93% projects to 95.9%.
+        let now = 1_000_000;
+        let window = window(Span::FiveHours, 93, Some(now + 540));
+        assert_eq!(window.alert(now), Alert::Warning);
+    }
+
+    #[test]
+    fn the_start_of_a_window_does_not_project() {
+        // Ten minutes in, 5% would project to 150% without the floor.
+        let now = 1_000_000;
+        let window = window(Span::FiveHours, 5, Some(now + 5 * 3600 - 600));
+        assert_eq!(window.alert(now), Alert::Normal);
+    }
+
+    #[test]
+    fn a_window_that_has_reset_is_normal() {
+        let now = 1_000_000;
+        assert_eq!(window(Span::Week, 99, Some(now)).alert(now), Alert::Normal);
+    }
+
+    #[test]
+    fn a_window_without_a_reset_is_judged_by_its_percent() {
+        assert_eq!(window(Span::Week, 91, None).alert(0), Alert::Error);
+        assert_eq!(window(Span::Week, 80, None).alert(0), Alert::Warning);
+        assert_eq!(window(Span::Week, 10, None).alert(0), Alert::Normal);
     }
 
     #[test]
