@@ -70,7 +70,6 @@ const DEFAULT_ERROR_FG: Color = Color::from_u8(220, 80, 80);
 const DEFAULT_WARNING_FG: Color = Color::from_u8(220, 170, 80);
 const DEFAULT_MATCH_FG: Color = Color::from_u8(255, 200, 60);
 const DEFAULT_SCROLL_THUMB: Color = Color::from_u8(120, 120, 160);
-const DEFAULT_OVERLAY_BORDER: Color = Color::from_u8(120, 120, 160);
 
 /// The colors of Explorer's own surfaces, resolved once when the theme is built so every
 /// pane paints a role the same way. Each role names the theme keys it is read from.
@@ -117,8 +116,9 @@ pub struct Ui {
     /// `ui.cursorline`, else `selection`; `cursor` when that is the track color, then a
     /// constant when that is still the track color.
     pub scroll_thumb: Color,
-    /// The surface a modal paints over everything else: `ui.popup` bg, then `ui.menu` bg,
-    /// else `statusline_bg`.
+    /// The surface a modal paints over everything else, which has no frame to mark it out:
+    /// `ui.popup` bg, then `ui.menu` bg, then `statusline_bg`, then `prompt`, taking the first
+    /// that is not `background`.
     pub overlay: Color,
     /// `ui.popup` fg, else `text`.
     pub overlay_fg: Color,
@@ -127,11 +127,6 @@ pub struct Ui {
     pub overlay_selected: Color,
     /// The text of a selected modal row: `ui.menu.selected` fg, else `text`.
     pub overlay_selected_fg: Color,
-    /// The modal's frame: `ui.window` fg, then `dim`, else a constant.
-    pub overlay_border: Color,
-    /// The surface of the conversation panel, which has no frame to mark it out: `overlay`,
-    /// then `statusline_bg`, then `prompt`, taking the first that is not `background`.
-    pub panel: Color,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -255,9 +250,21 @@ impl HelixTheme {
         if scroll_thumb == scroll_track {
             scroll_thumb = DEFAULT_SCROLL_THUMB;
         }
-        let overlay = bg("ui.popup")
-            .or_else(|| bg("ui.menu"))
+        let prompt = bg("ui.cursorline")
+            .or_else(|| bg("ui.cursorline.primary"))
             .unwrap_or(statusline_bg);
+        // Modals have no frame: their surface is all that tells them apart from the panes, and
+        // ten bundled themes give `ui.popup` the background color.
+        let overlay = [
+            bg("ui.popup"),
+            bg("ui.menu"),
+            Some(statusline_bg),
+            Some(prompt),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|color| *color != background)
+        .unwrap_or(DEFAULT_STATUSLINE_BG);
         // `ui.selection` and `ui.popup` are the same color in seventeen of the bundled
         // themes: a bar painted in the surface color is no bar at all.
         let mut overlay_selected = bg("ui.menu.selected").unwrap_or(selection);
@@ -267,23 +274,6 @@ impl HelixTheme {
         if overlay_selected == overlay {
             overlay_selected = DEFAULT_SELECTION_BG;
         }
-        // `ui.window` is the border of Helix's own popups. Twenty-four bundled themes paint
-        // it the popup's color, and ten give the popup the background color, where the frame
-        // is the only thing that tells the modal apart from the panes: it always has a color.
-        let prompt = bg("ui.cursorline")
-            .or_else(|| bg("ui.cursorline.primary"))
-            .unwrap_or(statusline_bg);
-        let mut overlay_border = fg("ui.window").unwrap_or(dim);
-        if overlay_border == overlay {
-            overlay_border = dim;
-        }
-        if overlay_border == overlay {
-            overlay_border = DEFAULT_OVERLAY_BORDER;
-        }
-        let panel = [overlay, statusline_bg, prompt]
-            .into_iter()
-            .find(|color| *color != background)
-            .unwrap_or(DEFAULT_STATUSLINE_BG);
         Ui {
             background,
             text,
@@ -308,8 +298,6 @@ impl HelixTheme {
             overlay_fg: fg("ui.popup").unwrap_or(text),
             overlay_selected,
             overlay_selected_fg: fg("ui.menu.selected").unwrap_or(text),
-            overlay_border,
-            panel,
         }
     }
 
@@ -629,31 +617,25 @@ mod tests {
         assert_eq!(theme.ui.overlay, DEFAULT_STATUSLINE_BG);
         assert_eq!(theme.ui.overlay_fg, Color::Default);
         assert_ne!(theme.ui.overlay_selected, theme.ui.overlay);
-        assert_ne!(theme.ui.overlay_border, theme.ui.overlay);
         assert_eq!(<HelixTheme as Default>::default().ui, theme.ui);
     }
 
-    /// A modal's bar and frame are what mark it out from the panes, so no bundled theme may
-    /// paint either in the surface color: `ui.selection` tracks `ui.popup` in seventeen of
-    /// them and `ui.window` tracks the popup surface in twenty-four.
+    /// A modal has no frame, so its surface alone marks it out from the panes, and its bar
+    /// must show on that surface: `ui.popup` is the background in ten bundled themes and
+    /// `ui.selection` tracks it in seventeen.
     #[test]
     fn every_bundled_theme_paints_a_visible_modal() {
         for name in HelixTheme::theme_names() {
             let theme = theme(name);
             let ui = &theme.ui;
             assert_ne!(ui.overlay_selected, ui.overlay, "{name}: selection bar");
-            assert_ne!(ui.overlay_border, ui.overlay, "{name}: frame");
+            assert_ne!(ui.overlay, ui.background, "{name}: surface");
         }
     }
 
-    /// The conversation panel has no frame, so its surface alone tells it from the panes.
     #[test]
-    fn every_bundled_theme_paints_a_visible_panel() {
-        for name in HelixTheme::theme_names() {
-            let theme = theme(name);
-            assert_ne!(theme.ui.panel, theme.ui.background, "{name}: panel surface");
-        }
+    fn an_unstyled_theme_paints_a_visible_modal() {
         let unstyled = HelixTheme::build("test", "");
-        assert_ne!(unstyled.ui.panel, unstyled.ui.background);
+        assert_ne!(unstyled.ui.overlay, unstyled.ui.background);
     }
 }

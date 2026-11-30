@@ -3,7 +3,7 @@
 //! Which column it covers follows where the keyboard was: opened from the first visible
 //! column it stands over the last one, so the pane being worked in stays in view, and from
 //! any other column it stands over the first. The panel is told apart from the panes by
-//! `Ui::panel` and by a rule on the side facing them, not by a frame.
+//! `Ui::overlay` and its blank padding, not by a frame.
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ pub(crate) mod test_support;
 pub struct ConversationTreeComponent {
     content_origin_row: usize,
     content_origin_col: usize,
-    /// Columns the rows were painted in: the panel's scrollbar and rule are not rows.
+    /// Columns the rows were painted in: the panel's scrollbar is not a row.
     content_width: usize,
     /// Row index shown on each visible content line, for mouse hit-testing.
     line_rows: Vec<usize>,
@@ -226,18 +226,10 @@ pub(crate) fn conversations_loaded(
     }
 }
 
-/// The side of the panel its rule is drawn on: the one facing the columns left uncovered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Edge {
-    Left,
-    Right,
-}
-
-/// Where the panel stands: the whole column it covers, and the side of it that has a rule.
+/// Where the panel stands: the whole column it covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Panel {
     pub area: crate::tui::modal::ModalBox,
-    pub edge: Option<Edge>,
 }
 
 impl Panel {
@@ -270,7 +262,6 @@ impl Panel {
                 width: surface.col_width.as_usize(),
                 rows,
             },
-            edge: None,
         };
         let (Some(first), Some(last)) = (
             visible.iter().map(column_of).min(),
@@ -284,11 +275,7 @@ impl Panel {
         let from_first = visible
             .iter()
             .any(|slot| Some(slot.window) == origin && column_of(slot) == first);
-        let (column, edge) = if from_first {
-            (last, Edge::Left)
-        } else {
-            (first, Edge::Right)
-        };
+        let column = if from_first { last } else { first };
         let width = visible
             .iter()
             .filter(|slot| column_of(slot) == column)
@@ -301,18 +288,19 @@ impl Panel {
                 width,
                 rows,
             },
-            edge: Some(edge),
         }
     }
 
-    /// The column of the panel the rule leaves free for the tree: its origin and width.
-    fn content(&self) -> (VPPos, usize) {
+    /// Where the tree paints: the panel inside its blank padding.
+    fn content(&self) -> (VPPos, usize, usize) {
         let area = self.area;
-        match self.edge {
-            Some(Edge::Left) => (area.origin + vp_col(1), area.width.saturating_sub(1)),
-            Some(Edge::Right) => (area.origin, area.width.saturating_sub(1)),
-            None => (area.origin, area.width),
-        }
+        (
+            area.origin + vp_col(crate::tui::modal::PAD_X) + vp_row(crate::tui::modal::PAD_Y),
+            area.width
+                .saturating_sub(2 * crate::tui::modal::PAD_X as usize),
+            area.rows
+                .saturating_sub(2 * crate::tui::modal::PAD_Y as usize),
+        )
     }
 }
 
@@ -417,8 +405,8 @@ pub(crate) fn handle(
     }
 }
 
-/// Paints the panel: its column filled with `Ui::panel`, the title row, the tree and its
-/// scrollbar, then the rule on the side facing the panes.
+/// Paints the panel: its column filled with `Ui::overlay`, then the title row, the tree and
+/// its scrollbar inside the padding.
 pub(crate) fn render(
     state: &mut crate::tui::state::AppState,
     tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
@@ -426,12 +414,7 @@ pub(crate) fn render(
 ) -> RenderOpIRVec {
     let panel = Panel::place(state.pane_manager.visible(), state.modal_origin, surface);
     state.modal_area = Some(panel.area);
-    let surface_color = state.theme.ui.panel;
-    let rule_color = if state.theme.ui.dim == surface_color {
-        state.theme.ui.overlay_border
-    } else {
-        state.theme.ui.dim
-    };
+    let surface_color = state.theme.ui.overlay;
     let area = panel.area;
     let mut ops = RenderOpIRVec::new();
     let fill = surface_color.on(surface_color);
@@ -441,16 +424,16 @@ pub(crate) fn render(
         ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(area.width).into(), Some(fill));
     }
 
-    let (origin, width) = panel.content();
+    let (origin, width, content_rows) = panel.content();
     let title_box = FlexBox {
         style_adjusted_bounds: VPBoundingBox::new(
             origin,
-            vp_width(width as u16) + vp_height(1.min(area.rows) as u16),
+            vp_width(width as u16) + vp_height(1.min(content_rows) as u16),
         ),
         ..FlexBox::default()
     };
     let title_rows = tree.render_title_row(&mut ops, &title_box, true, state);
-    let body_rows = area.rows.saturating_sub(title_rows);
+    let body_rows = content_rows.saturating_sub(title_rows);
     if width >= 2 && body_rows > 0 {
         let body_origin = origin + vp_row(title_rows as u16);
         ops.list.extend(
@@ -477,20 +460,6 @@ pub(crate) fn render(
             .set_track(crate::tui::widgets::scrollbar::Track::default());
     }
 
-    if let Some(edge) = panel.edge {
-        let column = match edge {
-            Edge::Left => 0,
-            Edge::Right => area.width.saturating_sub(1),
-        };
-        let rule = rule_color.on(surface_color);
-        for offset in 0..area.rows {
-            ops += RenderOpCommon::MoveCursorPositionAbs(
-                area.origin + vp_col(column as u16) + vp_row(offset as u16),
-            );
-            ops += RenderOpCommon::ApplyColors(Some(rule));
-            ops += RenderOpIR::PaintTextWithAttributes("│".into(), Some(rule));
-        }
-    }
     ops
 }
 
@@ -737,7 +706,6 @@ mod panel_tests {
         let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
         let state = state_with_columns(&windows, 300);
         let panel = place(&state, Window::Report(1));
-        assert_eq!(panel.edge, Some(Edge::Left));
         assert_eq!(panel.area.origin.col_index.as_usize(), 200);
         assert_eq!(panel.area.width, 100);
         assert_eq!(panel.area.rows, 20);
@@ -749,7 +717,6 @@ mod panel_tests {
         let state = state_with_columns(&windows, 300);
         for origin in [Window::Report(2), Window::Report(3)] {
             let panel = place(&state, origin);
-            assert_eq!(panel.edge, Some(Edge::Right));
             assert_eq!(panel.area.origin.col_index.as_usize(), 0);
         }
         let none = Panel::place(
@@ -761,16 +728,29 @@ mod panel_tests {
     }
 
     #[test]
-    fn a_single_column_is_covered_whole_without_a_rule() {
+    fn a_single_column_is_covered_whole() {
         let state = state_with_columns(&[Window::Report(1)], 120);
         let panel = Panel::place(
             state.pane_manager.visible(),
             Some(Window::Report(1)),
             vp_width(120) + vp_height(20),
         );
-        assert_eq!(panel.edge, None);
         assert_eq!(panel.area.width, 120);
         assert_eq!(panel.area.origin.col_index.as_usize(), 0);
+    }
+
+    #[test]
+    fn the_tree_paints_inside_the_blank_padding() {
+        let state = state_with_columns(&[Window::Report(1)], 120);
+        let panel = Panel::place(
+            state.pane_manager.visible(),
+            Some(Window::Report(1)),
+            vp_width(120) + vp_height(20),
+        );
+        let (origin, width, rows) = panel.content();
+        assert_eq!(origin.col_index.as_usize(), 2);
+        assert_eq!(origin.row_index.as_usize(), 1);
+        assert_eq!((width, rows), (116, 18));
     }
 
     fn key(key: SpecialKey) -> InputEvent {
@@ -1012,7 +992,7 @@ mod panel_tests {
         tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
         col: u16,
     ) -> Vec<Option<crate::tui::state::RowTarget>> {
-        (1..=3)
+        (2..=4)
             .map(|row| {
                 send(state, tree, press(col, row));
                 state.tree_view.selected.clone()
@@ -1024,14 +1004,14 @@ mod panel_tests {
     fn a_click_on_the_scrollbar_column_selects_no_row() {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1", "b1", "c1"]);
         let first = state.tree_view.selected.clone();
-        let on_bar = selections_pressing_down(&mut state, &mut tree, 19);
+        let on_bar = selections_pressing_down(&mut state, &mut tree, 17);
         assert!(on_bar.iter().all(|selected| *selected == first));
-        let on_rows = selections_pressing_down(&mut state, &mut tree, 2);
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 3);
         assert!(on_rows.iter().any(|selected| *selected != first));
     }
 
     #[test]
-    fn the_rule_and_the_scrollbar_of_a_right_hand_panel_select_no_row() {
+    fn the_padding_and_the_scrollbar_of_a_right_hand_panel_select_no_row() {
         let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
         let mut state = state_with_columns(&windows, 300);
         state.modal_origin = Some(Window::Report(2));
@@ -1045,16 +1025,16 @@ mod panel_tests {
         let area = state.modal_area.expect("the panel was painted");
         assert_eq!(area.origin.col_index.as_usize(), 0);
         assert!(area.width < 300);
-        let rule = area.width as u16 - 1;
+        let edge = area.width as u16 - 1;
         let first = state.tree_view.selected.clone();
-        for col in [rule, rule - 1] {
+        for col in [edge, edge - 1, edge - 2] {
             let pressed = selections_pressing_down(&mut state, &mut tree, col);
             assert!(
                 pressed.iter().all(|selected| *selected == first),
                 "col {col}"
             );
         }
-        let on_rows = selections_pressing_down(&mut state, &mut tree, 2);
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 3);
         assert!(on_rows.iter().any(|selected| *selected != first));
     }
 
@@ -1067,18 +1047,18 @@ mod panel_tests {
         assert!(max > state.tree_view.scroll.page_size);
         state.tree_view.scroll.scroll_to(max);
         assert!(state.tree_view.scroll.offset > 0);
-        send(&mut state, &mut tree, press(19, 1));
+        send(&mut state, &mut tree, press(17, 2));
         assert_eq!(
             state.tree_view.scroll.offset, 0,
             "a press on the top of the track jumps there"
         );
-        send(&mut state, &mut tree, press(19, 9));
+        send(&mut state, &mut tree, press(17, 8));
         assert_eq!(
             state.tree_view.scroll.offset,
             state.tree_view.scroll.max_offset()
         );
         let drag = InputEvent::Mouse(MouseInput {
-            pos: vp_col(0) + vp_row(1),
+            pos: vp_col(0) + vp_row(2),
             kind: MouseInputKind::MouseDrag(Button::Left),
             maybe_modifier_keys: None,
         });
@@ -1096,7 +1076,7 @@ mod panel_tests {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
         state.tree_view.armed_delete = Some(crate::conversation::NodeId::new("n1"));
-        send(&mut state, &mut tree, press(19, 9));
+        send(&mut state, &mut tree, press(17, 8));
         assert!(state.tree_view.armed_delete.is_none());
         assert_eq!(state.modal, Some(Modal::ConversationTree));
     }
@@ -1106,7 +1086,7 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        send(&mut state, &mut tree, press(19, 9));
+        send(&mut state, &mut tree, press(17, 8));
         let release = InputEvent::Mouse(MouseInput {
             pos: vp_col(30) + vp_row(5),
             kind: MouseInputKind::MouseUp(Button::Left),
@@ -1133,7 +1113,7 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        send(&mut state, &mut tree, press(19, 9));
+        send(&mut state, &mut tree, press(17, 8));
         assert_eq!(
             state.tree_view.scroll.offset,
             state.tree_view.scroll.max_offset()
@@ -1160,7 +1140,7 @@ mod panel_tests {
         state.tree_view.query.set_text("hello");
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         assert!(!state.tree_view.query.selecting());
-        send(&mut state, &mut tree, press(2, 0));
+        send(&mut state, &mut tree, press(3, 1));
         assert!(
             state.tree_view.query.selecting(),
             "the input took the press"
@@ -1179,7 +1159,7 @@ mod panel_tests {
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         let mouse = |col: u16, kind| {
             InputEvent::Mouse(MouseInput {
-                pos: vp_col(col) + vp_row(0),
+                pos: vp_col(col) + vp_row(1),
                 kind,
                 maybe_modifier_keys: None,
             })
@@ -1188,17 +1168,17 @@ mod panel_tests {
         send(
             &mut state,
             &mut tree,
-            mouse(2, MouseInputKind::MouseDown(Button::Left)),
+            mouse(3, MouseInputKind::MouseDown(Button::Left)),
         );
         send(
             &mut state,
             &mut tree,
-            mouse(8, MouseInputKind::MouseDrag(Button::Left)),
+            mouse(9, MouseInputKind::MouseDrag(Button::Left)),
         );
         send(
             &mut state,
             &mut tree,
-            mouse(8, MouseInputKind::MouseUp(Button::Left)),
+            mouse(9, MouseInputKind::MouseUp(Button::Left)),
         );
         assert!(!state.tree_view.query.selecting(), "the release ends it");
         assert!(
@@ -1210,7 +1190,7 @@ mod panel_tests {
     }
 
     #[test]
-    fn the_panel_fills_its_column_with_its_surface_and_draws_a_rule_on_the_inner_side() {
+    fn the_panel_fills_its_column_with_its_surface_and_draws_no_glyph_at_its_edge() {
         let windows = [Window::Report(1), Window::Report(2)];
         let mut state = state_with_columns(&windows, 200);
         state.modal_origin = Some(Window::Report(1));
@@ -1226,17 +1206,21 @@ mod panel_tests {
             &mut std::default::Default::default(),
         );
         let cell = |row: u16, col: usize| ofs_buf.get_row(vp_row(row)).unwrap()[col];
-        assert!(matches!(
-            cell(5, 100),
-            PixelChar::PlainText {
-                display_char: '│',
-                ..
-            }
-        ));
+        for (row, col) in [(5, 100), (0, 100), (19, 199), (5, 101)] {
+            let PixelChar::PlainText {
+                display_char,
+                style,
+            } = cell(row, col)
+            else {
+                panic!("the panel fills ({row}, {col})");
+            };
+            assert_eq!(display_char, ' ');
+            assert_eq!(style.color_bg, state.theme.ui.overlay.tui());
+        }
         let PixelChar::PlainText { style, .. } = cell(19, 150) else {
             panic!("the panel fills its last row");
         };
-        assert_eq!(style.color_bg, state.theme.ui.panel.tui());
+        assert_eq!(style.color_bg, state.theme.ui.overlay.tui());
         assert!(
             matches!(cell(5, 99), PixelChar::Spacer),
             "the first column is not covered"

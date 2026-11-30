@@ -28,7 +28,7 @@ pub enum Modal {
 }
 
 impl Modal {
-    /// What the modal's frame calls itself.
+    /// What the modal calls itself, for the status bar.
     pub fn title(&self) -> &'static str {
         match self {
             Modal::WindowPicker => "Windows",
@@ -147,7 +147,11 @@ pub struct ModalBox {
 const MARGIN: u16 = 4;
 /// The widest a modal grows: about one pane's worth of readable lines.
 const MAX_WIDTH: u16 = 80;
-/// The frame's top row, the query line, and the frame's bottom row.
+/// Blank columns between the box's edge and its content, on each side.
+pub(crate) const PAD_X: u16 = 2;
+/// Blank rows above and below the content of a panel.
+pub(crate) const PAD_Y: u16 = 1;
+/// The blank top row, the query line, and the blank bottom row.
 const CHROME_ROWS: usize = 3;
 
 impl ModalBox {
@@ -160,8 +164,8 @@ impl ModalBox {
             .clamp(1, MAX_WIDTH)
             .max(3)
             .min(cols);
-        // No `clamp`: its bounds cross on a terminal shorter than the frame, and it panics.
-        // A one-row screen gets its one row, with no frame above or below.
+        // No `clamp`: its bounds cross on a terminal shorter than the chrome, and it panics.
+        // A one-row screen gets its one row, with no blank rows above or below.
         let max_rows = (surface_rows / 2).max(CHROME_ROWS as u16).min(surface_rows) as usize;
         let rows = (results + CHROME_ROWS).min(max_rows).max(1);
         Self {
@@ -171,12 +175,11 @@ impl ModalBox {
         }
     }
 
-    /// The box the list paints in: under the query line, inside the frame on both sides and
-    /// its bottom, so nothing is painted over the border.
+    /// The box the list paints in: under the query line, inside the padding.
     pub fn list_box(&self) -> ModalBox {
         ModalBox {
-            origin: self.origin + vp_col(1) + vp_row(2),
-            width: self.width.saturating_sub(2),
+            origin: self.origin + vp_col(PAD_X) + vp_row(2),
+            width: self.width.saturating_sub(2 * PAD_X as usize),
             rows: self.rows.saturating_sub(CHROME_ROWS),
         }
     }
@@ -185,8 +188,8 @@ impl ModalBox {
     pub fn query_box(&self) -> FlexBox {
         FlexBox {
             style_adjusted_bounds: VPBoundingBox::new(
-                self.origin + vp_col(1) + vp_row(1),
-                vp_width(self.width.saturating_sub(2) as u16) + vp_height(1),
+                self.origin + vp_col(PAD_X) + vp_row(1),
+                vp_width(self.width.saturating_sub(2 * PAD_X as usize) as u16) + vp_height(1),
             ),
             ..FlexBox::default()
         }
@@ -201,58 +204,15 @@ impl ModalBox {
         col >= left && col < left + self.width && row >= top && row < top + self.rows
     }
 
-    /// The frame of the box: every row filled with `surface`, the outline drawn in
-    /// `border`, and `title` written on the top edge.
-    pub fn render_frame(
-        &self,
-        surface: crate::tui::theme::Color,
-        border: crate::tui::theme::Color,
-        title: &str,
-    ) -> RenderOpIRVec {
+    /// The box painted as one blank surface: the padding around the content is what sets
+    /// it apart from the panes, so no glyph is drawn.
+    pub fn render_frame(&self, surface: crate::tui::theme::Color) -> RenderOpIRVec {
         let mut ops = RenderOpIRVec::new();
         let fill = surface.on(surface);
-        let line = border.on(surface);
         for offset in 0..self.rows {
             ops += RenderOpCommon::MoveCursorPositionAbs(self.origin + vp_row(offset as u16));
             ops += RenderOpCommon::ApplyColors(Some(fill));
             ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(self.width).into(), Some(fill));
-        }
-
-        // A box too narrow for corners and an edge between them keeps its fill alone: a
-        // frame drawn around it would paint over the cells beside it.
-        if self.width < 3 || self.rows < 2 {
-            return ops;
-        }
-        let width = self.width;
-        let inner = width - 2;
-        let last_row = self.rows.saturating_sub(1) as u16;
-        for (offset, text) in [
-            (0u16, format!("╭{}╮", "─".repeat(inner))),
-            (last_row, format!("╰{}╯", "─".repeat(inner))),
-        ] {
-            ops += RenderOpCommon::MoveCursorPositionAbs(self.origin + vp_row(offset));
-            ops += RenderOpCommon::ApplyColors(Some(line));
-            ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(line));
-        }
-        for offset in 1..last_row {
-            for col in [0u16, (width - 1) as u16] {
-                ops += RenderOpCommon::MoveCursorPositionAbs(
-                    self.origin + vp_col(col) + vp_row(offset),
-                );
-                ops += RenderOpCommon::ApplyColors(Some(line));
-                ops += RenderOpIR::PaintTextWithAttributes("│".into(), Some(line));
-            }
-        }
-
-        // The title sits on the top edge with a cell of frame either side, so the corners
-        // stay the frame's own. A title too wide for the box is dropped rather than run over
-        // the corner.
-        let label = format!(" {title} ");
-        if crate::tui::widgets::text_layout::display_width(&label) <= inner.saturating_sub(1) {
-            let label_style = border.on(surface);
-            ops += RenderOpCommon::MoveCursorPositionAbs(self.origin + vp_col(1) + vp_row(0));
-            ops += RenderOpCommon::ApplyColors(Some(label_style));
-            ops += RenderOpIR::PaintTextWithAttributes(label.into(), Some(label_style));
         }
         ops
     }
@@ -285,11 +245,7 @@ pub fn render(
     let box_ = ModalBox::for_modal(surface, results.max(1));
     let list = box_.list_box();
     state.modal_area = Some(list);
-    let mut ops = box_.render_frame(
-        state.theme.ui.overlay,
-        state.theme.ui.overlay_border,
-        modal.title(),
-    );
+    let mut ops = box_.render_frame(state.theme.ui.overlay);
 
     let (input, prompt) = match &modal {
         Modal::WindowPicker => (&mut state.window_picker.query, ""),
@@ -364,11 +320,7 @@ mod tests {
         let mut pipeline = render_pipeline!();
         pipeline.push(
             ZOrder::High,
-            modal.render_frame(
-                crate::tui::theme::Color::from_u8(10, 10, 10),
-                crate::tui::theme::Color::from_u8(200, 200, 200),
-                "Themes",
-            ),
+            modal.render_frame(crate::tui::theme::Color::from_u8(10, 10, 10)),
         );
         pipeline
     }
@@ -378,13 +330,16 @@ mod tests {
         let wide = ModalBox::for_modal(size(200, 50), 4);
         assert_eq!(wide.width, MAX_WIDTH as usize);
         assert_eq!(wide.origin.col_index.as_u16(), (200 - MAX_WIDTH) / 2);
-        assert_eq!(wide.rows, 7, "four rows and the three of its frame");
+        assert_eq!(
+            wide.rows, 7,
+            "four rows and the three of its padding and query line"
+        );
         let narrow = ModalBox::for_modal(size(40, 24), 4);
         assert_eq!(narrow.width, 32);
         assert_eq!(narrow.origin.col_index.as_u16(), 4);
     }
 
-    /// A list longer than half the screen keeps its query line and its frame and gives way
+    /// A list longer than half the screen keeps its query line and its padding and gives way
     /// in the middle, so the box never covers the panes it sits over.
     #[test]
     fn a_long_list_stops_at_half_the_screen() {
@@ -393,14 +348,14 @@ mod tests {
         assert_eq!(modal.origin.row_index.as_u16(), 6);
         let list = modal.list_box();
         assert_eq!(list.rows, 9);
-        assert_eq!(list.width, modal.width - 2);
-        assert_eq!(list.origin, modal.origin + vp_col(1) + vp_row(2));
+        assert_eq!(list.width, modal.width - 4);
+        assert_eq!(list.origin, modal.origin + vp_col(2) + vp_row(2));
     }
 
     /// A terminal only a row or two tall still draws its modal: the height gives way, it
     /// never asks for bounds it cannot honour.
     #[test]
-    fn a_surface_shorter_than_the_frame_still_has_a_box() {
+    fn a_surface_shorter_than_the_chrome_still_has_a_box() {
         for rows in 1..=3u16 {
             let modal = ModalBox::for_modal(size(40, rows), 5);
             assert!(modal.rows <= rows as usize, "{rows} rows: {modal:?}");
@@ -412,7 +367,7 @@ mod tests {
     }
 
     /// A surface too small for the box still paints inside itself: the height gives way
-    /// first, and a width too narrow for a frame keeps the fill alone.
+    /// first, and a width too narrow for the padding keeps the fill alone.
     #[test]
     fn a_tiny_surface_never_paints_outside_itself() {
         let small = ModalBox::for_modal(size(3, 3), 10);
@@ -434,27 +389,27 @@ mod tests {
         assert!(!modal.contains(vp_col(0) + vp_row(top - 1)));
     }
 
-    /// The frame is a frame: corners and sides on the box itself, the surface under every
-    /// cell inside it, and nothing painted outside.
+    /// The box is a blank surface: a space under every cell inside it, no glyph anywhere,
+    /// and nothing painted outside.
     #[test]
-    fn the_frame_draws_the_outline_and_fills_the_inside() {
+    fn the_box_fills_its_cells_with_blanks_and_draws_no_glyph() {
         let modal = ModalBox::for_modal(size(60, 30), 2);
-        let (screen, (top, left)) = (
-            size(60, 30),
-            (
-                modal.origin.row_index.as_u16(),
-                modal.origin.col_index.as_u16(),
-            ),
+        let screen = size(60, 30);
+        let (top, left) = (
+            modal.origin.row_index.as_u16(),
+            modal.origin.col_index.as_u16(),
         );
-        let (right, bottom) = (left + modal.width as u16 - 1, top + modal.rows as u16 - 1);
-        assert_eq!(char_at(screen, frame(&modal), top, left), Some('╭'));
-        assert_eq!(char_at(screen, frame(&modal), top, right), Some('╮'));
-        assert_eq!(char_at(screen, frame(&modal), bottom, left), Some('╰'));
-        assert_eq!(char_at(screen, frame(&modal), bottom, right), Some('╯'));
-        assert_eq!(char_at(screen, frame(&modal), top + 1, left), Some('│'));
-        assert_eq!(char_at(screen, frame(&modal), bottom - 1, right), Some('│'));
-        assert_eq!(char_at(screen, frame(&modal), top + 1, left + 1), Some(' '));
-        assert_eq!(char_at(screen, frame(&modal), top, left + 1), Some(' '));
+        for row in top..top + modal.rows as u16 {
+            for col in left..left + modal.width as u16 {
+                assert_eq!(char_at(screen, frame(&modal), row, col), Some(' '));
+            }
+        }
+        assert_eq!(char_at(screen, frame(&modal), top, left - 1), None);
+        assert_eq!(char_at(screen, frame(&modal), top - 1, left), None);
+        assert_eq!(
+            char_at(screen, frame(&modal), top + modal.rows as u16, left),
+            None
+        );
         assert_eq!(char_at(screen, frame(&modal), 0, 0), None);
     }
 
@@ -477,22 +432,17 @@ mod tests {
         pipeline.push(ZOrder::Normal, pane_ops);
         pipeline.push(
             ZOrder::High,
-            modal.render_frame(
-                crate::tui::theme::Color::from_u8(10, 10, 10),
-                crate::tui::theme::Color::from_u8(200, 200, 200),
-                "Windows",
-            ),
+            modal.render_frame(crate::tui::theme::Color::from_u8(10, 10, 10)),
         );
 
         let (top, left) = (
             modal.origin.row_index.as_u16(),
             modal.origin.col_index.as_u16(),
         );
-        assert_eq!(char_at(screen, pipeline.clone(), top, left), Some('╭'));
         assert_eq!(
-            char_at(screen, pipeline.clone(), top + 1, left + 1),
+            char_at(screen, pipeline.clone(), top, left),
             Some(' '),
-            "inside the box is the modal"
+            "the corner of the box is the modal"
         );
         assert_eq!(
             char_at(screen, pipeline.clone(), top, left - 1),
@@ -507,7 +457,7 @@ mod tests {
     }
 
     /// A row longer than the list keeps its text inside: a long path in a narrow modal
-    /// would otherwise paint over the frame and past the box.
+    /// would otherwise paint over the padding and past the box.
     #[test]
     fn a_row_too_wide_for_the_list_stops_at_its_edge() {
         use crate::tui::widgets::fuzzy_picker::PickerColors;
@@ -530,28 +480,23 @@ mod tests {
         let mut pipeline = render_pipeline!();
         pipeline.push(
             ZOrder::High,
-            modal.render_frame(
-                crate::tui::theme::Color::default(),
-                crate::tui::theme::Color::from_u8(200, 200, 200),
-                "",
-            ),
+            modal.render_frame(crate::tui::theme::Color::default()),
         );
         pipeline.push(ZOrder::High, ops);
 
-        // Every cell of the box's edge column is the frame, and the cell just outside it is
-        // untouched: the row's text stopped at the edge.
+        // The row's text stops at the list's edge: the padding columns stay blank, and the
+        // cell just outside the box is untouched.
         let screen = size(20, 12);
         let (top, left) = (
             modal.origin.row_index.as_u16(),
             modal.origin.col_index.as_u16(),
         );
         let right = left + modal.width as u16 - 1;
-        for offset in 1..modal.rows as u16 - 1 {
+        for pad in [right, right - 1, left, left + 1] {
             assert_eq!(
-                char_at(screen, pipeline.clone(), top + offset, right),
-                Some('│'),
-                "row {} of the frame",
-                offset
+                char_at(screen, pipeline.clone(), top + 2, pad),
+                Some(' '),
+                "column {pad} is padding"
             );
         }
         assert_eq!(
@@ -561,27 +506,8 @@ mod tests {
         );
     }
 
-    /// A title too wide for the box is dropped, so it never runs over a corner.
-    #[test]
-    fn a_title_too_wide_for_the_box_is_not_painted() {
-        let narrow = ModalBox::for_modal(size(12, 10), 2);
-        let mut pipeline = render_pipeline!();
-        pipeline.push(
-            ZOrder::High,
-            narrow.render_frame(
-                crate::tui::theme::Color::from_u8(0, 0, 0),
-                crate::tui::theme::Color::from_u8(255, 255, 255),
-                "A very long title that cannot fit",
-            ),
-        );
-        let screen = size(12, 10);
-        let top = narrow.origin.row_index.as_u16();
-        let edge = narrow.origin.col_index.as_u16() + 1;
-        assert_eq!(char_at(screen, pipeline, top, edge), Some('─'));
-    }
-
     /// The whole modal, through the frame's own entry point: the theme picker over a state
-    /// that has one, its box painted over the pane's cells, its list inside its frame, and
+    /// that has one, its box painted over the pane's cells, its list inside its padding, and
     /// the page size the keys will page by kept for the events that follow.
     #[test]
     fn the_frame_paints_the_open_modal_over_the_panes() {
@@ -615,7 +541,7 @@ mod tests {
             modal.origin.row_index.as_u16(),
             modal.origin.col_index.as_u16(),
         );
-        assert_eq!(char_at(screen, pipeline.clone(), top, left), Some('╭'));
+        assert_eq!(char_at(screen, pipeline.clone(), top, left), Some(' '));
         assert_eq!(
             char_at(screen, pipeline.clone(), top, left - 1),
             Some('x'),
@@ -626,7 +552,7 @@ mod tests {
             .chars()
             .next();
         assert_eq!(
-            char_at(screen, pipeline, top + 2, left + 1),
+            char_at(screen, pipeline, top + 2, left + 2),
             scrolled_to,
             "the first row painted is the one the list scrolled to"
         );
