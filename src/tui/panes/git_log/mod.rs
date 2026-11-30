@@ -248,7 +248,7 @@ impl GitLogPaneComponent {
             win.selected = clamped;
             // The body is another commit's: its rows start again from the top, and a
             // selection over it names bytes that commit no longer has.
-            win.detail_scroll = 0;
+            win.detail.offset = 0;
             return true;
         }
         false
@@ -709,7 +709,19 @@ mod tests {
     /// selection: both read the pointer against the pane's own origin.
     #[tokio::test]
     async fn the_wheel_over_the_body_scrolls_the_description_not_the_list() {
-        let (mut global, mut component, _) = log_in_a_frame();
+        let (mut global, mut component, id) = log_in_a_frame();
+        // The wheel stops at the last page, so the description must be longer than one.
+        let body = (0..60)
+            .map(|i| format!("Line {i} of the description."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        global.state.commit_headers.finish(
+            id,
+            Ok(std::sync::Arc::new(header_with(
+                signature("Test", "test@example.com", (0, 0)),
+                &format!("feat: one\n\n{body}\n"),
+            ))),
+        );
         let origin = (100u16, 7u16);
         let mut has_focus = HasFocus::default();
         component
@@ -730,7 +742,8 @@ mod tests {
             .git_logs
             .get_mut(&0)
             .expect("the window")
-            .detail_scroll = 0;
+            .detail
+            .offset = 0;
         let wheel = InputEvent::Mouse(MouseInput {
             pos: vp_col(origin.0 + 2) + vp_row(origin.1 + body_row as u16),
             kind: MouseInputKind::ScrollDown,
@@ -741,7 +754,7 @@ mod tests {
             .unwrap();
         let win = &global.state.git_logs[&0];
         assert_eq!(
-            win.detail_scroll,
+            win.detail.offset,
             crate::tui::pane_manager::WHEEL_STEP,
             "the description moved"
         );

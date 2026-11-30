@@ -781,21 +781,17 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             );
             let line_count = doc.len();
             let max_scroll = line_count.saturating_sub(doc_rows);
-            let stored = state.pane_manager.window_scroll(&window);
-            let old_max = state
-                .pane_manager
-                .window_scroll_max(&window)
-                .saturating_sub(state.pane_manager.window_page_size(&window));
+            let previous = state.pane_manager.window_scroll_state(&window);
             // The view rides the bottom of the document across anything that changes how
-            // much of it fits, `old_max` being the bottom of the previous frame. A running
-            // turn rides it from its first frame, where the document still fits and its
-            // two ends are the same row; a finished one only while the user left it there,
-            // so a scroll away from the bottom holds.
-            let follow = (running || stored > 0) && stored >= old_max;
+            // much of it fits, `previous` being the previous frame's scroll and `at_end` its
+            // bottom. A running turn rides it from its first frame, where the document still
+            // fits and its two ends are the same row; a finished one only while the user left
+            // it there, so a scroll away from the bottom holds.
+            let follow = (running || previous.offset > 0) && previous.at_end();
             let scroll = if follow {
                 max_scroll
             } else {
-                stored.min(max_scroll)
+                previous.offset.min(max_scroll)
             };
 
             let mut render_ops = RenderOpIRVec::new();

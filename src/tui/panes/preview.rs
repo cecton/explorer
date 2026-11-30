@@ -2121,7 +2121,7 @@ mod tests {
         manager.scroll_for_input(&window, &end);
         (
             manager.window_scroll(&window),
-            manager.window_scroll_max(&window),
+            manager.window_scroll_state(&window).scroll_max,
         )
     }
 

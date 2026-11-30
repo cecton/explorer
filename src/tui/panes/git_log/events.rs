@@ -139,13 +139,15 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::PageUp),
             }) => {
-                win.detail_scroll = win.detail_scroll.saturating_sub(self.body_page().max(1));
+                win.detail
+                    .scroll_to(win.detail.offset.saturating_sub(self.body_page().max(1)));
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::PageDown),
             }) => {
-                win.detail_scroll = win.detail_scroll.saturating_add(self.body_page().max(1));
+                win.detail
+                    .scroll_to(win.detail.offset.saturating_add(self.body_page().max(1)));
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::WithModifiers {
@@ -157,7 +159,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         alt_key_state: KeyState::NotPressed,
                     },
             }) => {
-                win.detail_scroll = win.detail_scroll.saturating_sub(1);
+                win.detail.scroll_to(win.detail.offset.saturating_sub(1));
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::WithModifiers {
@@ -169,7 +171,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         alt_key_state: KeyState::NotPressed,
                     },
             }) => {
-                win.detail_scroll = win.detail_scroll.saturating_add(1);
+                win.detail.scroll_to(win.detail.offset.saturating_add(1));
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::Plain {
@@ -198,18 +200,22 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 kind: MouseInputKind::ScrollUp,
                 ..
             }) if pointer.is_some_and(|(row, col)| self.on_body(row, col)) => {
-                win.detail_scroll = win
-                    .detail_scroll
-                    .saturating_sub(crate::tui::pane_manager::WHEEL_STEP);
+                win.detail.scroll_to(
+                    win.detail
+                        .offset
+                        .saturating_sub(crate::tui::pane_manager::WHEEL_STEP),
+                );
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollDown,
                 ..
             }) if pointer.is_some_and(|(row, col)| self.on_body(row, col)) => {
-                win.detail_scroll = win
-                    .detail_scroll
-                    .saturating_add(crate::tui::pane_manager::WHEEL_STEP);
+                win.detail.scroll_to(
+                    win.detail
+                        .offset
+                        .saturating_add(crate::tui::pane_manager::WHEEL_STEP),
+                );
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Mouse(MouseInput {

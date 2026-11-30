@@ -40,12 +40,10 @@ pub struct GitLogWindowState {
     pub source: LogSource,
     /// Whether the detail area holds the shortcuts instead of the commit.
     pub help: bool,
-    /// First row of the selected commit's body that the detail area shows.
-    pub detail_scroll: usize,
-    /// How many rows of the body there are and how many of them the detail area painted in
-    /// the last frame: what the description's scrollbar measures itself against.
-    pub body_scroll_max: usize,
-    pub body_page_size: usize,
+    /// The selected commit's body under the header: its first shown row, and its row count
+    /// and the rows the detail area painted in the last frame, which the pane manager does
+    /// not track for it.
+    pub detail: crate::tui::widgets::scrollbar::Scroll,
     /// The markdown of a commit's body as last laid out, kept with the window rather than
     /// the pane slot, so a window moved to another slot is not laid out again.
     pub(crate) body_cache: Option<crate::tui::widgets::markdown::Rendered>,

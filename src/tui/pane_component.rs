@@ -178,8 +178,7 @@ fn scroll_span(
     let Some(win) = state.git_logs.get_mut(&id) else {
         return;
     };
-    let max = win.body_scroll_max.saturating_sub(win.body_page_size);
-    win.detail_scroll = target_scroll.min(max);
+    win.detail.scroll_to(target_scroll);
 }
 
 /// The scroll, content height and page size of what `target` names.
@@ -188,14 +187,8 @@ fn span_metrics(
     window: &crate::tui::pane_manager::Window,
     target: ScrollTarget,
 ) -> Option<crate::tui::widgets::scrollbar::Scroll> {
-    use crate::tui::widgets::scrollbar::Scroll;
     if let ScrollTarget::GitLogBody(id) = target {
-        let win = state.git_logs.get(&id)?;
-        return Some(Scroll {
-            offset: win.detail_scroll,
-            page_size: win.body_page_size,
-            scroll_max: win.body_scroll_max,
-        });
+        return Some(state.git_logs.get(&id)?.detail);
     }
     scroll_metrics(state, window)
 }
@@ -221,11 +214,7 @@ fn scroll_metrics(
             scroll_max: scrollback_len + buffer_height,
         });
     }
-    Some(Scroll {
-        offset: state.pane_manager.window_scroll(window),
-        page_size: state.pane_manager.window_page_size(window),
-        scroll_max: state.pane_manager.window_scroll_max(window),
-    })
+    Some(state.pane_manager.window_scroll_state(window))
 }
 
 impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneComponent {
@@ -681,7 +670,7 @@ mod tests {
     }
 
     impl GitLogFixture {
-        fn new(detail_scroll: usize) -> Self {
+        fn new(detail_offset: usize) -> Self {
             use crate::tui::pane_manager::Window;
             use crate::tui::state::AppState;
             use crate::tui::state::GitLogWindowState;
@@ -701,7 +690,10 @@ mod tests {
                     refs: std::collections::HashMap::new(),
                     head: Some(commit),
                 })),
-                detail_scroll,
+                detail: crate::tui::widgets::scrollbar::Scroll {
+                    offset: detail_offset,
+                    ..crate::tui::widgets::scrollbar::Scroll::default()
+                },
                 ..GitLogWindowState::default()
             };
             state.git_logs.insert(id, win);
@@ -767,7 +759,7 @@ mod tests {
     }
 
     /// The bar of a git log is the description's: it starts under the list, its rows are the
-    /// description's, and moving it moves `detail_scroll` — not the list's scroll.
+    /// description's, and moving it moves `detail` — not the list's scroll.
     #[test]
     fn the_git_log_scrollbar_moves_the_description_under_its_header() {
         use crate::tui::pane_manager::Window;
@@ -785,7 +777,7 @@ mod tests {
 
         let state = &fixture.global_data.state;
         assert!(
-            state.git_logs[&fixture.id].detail_scroll > 0,
+            state.git_logs[&fixture.id].detail.offset > 0,
             "the description moved"
         );
         let window = Window::GitLog(fixture.id);
@@ -804,7 +796,10 @@ mod tests {
         let top = fixture.origin_row;
         fixture.click_at(top);
         assert_eq!(
-            fixture.global_data.state.git_logs[&fixture.id].detail_scroll, 0,
+            fixture.global_data.state.git_logs[&fixture.id]
+                .detail
+                .offset,
+            0,
             "the click did not drag the description's track"
         );
     }

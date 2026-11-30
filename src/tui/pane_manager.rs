@@ -587,6 +587,14 @@ impl PaneManager {
             .unwrap_or(0)
     }
 
+    /// The whole scroll of `window`: offset, page size and content height.
+    pub fn window_scroll_state(&self, window: &Window) -> crate::tui::widgets::scrollbar::Scroll {
+        self.window_states
+            .get(window)
+            .map(|s| s.scroll)
+            .unwrap_or_default()
+    }
+
     /// Rendered page size for `window`.
     pub fn window_page_size(&self, window: &Window) -> usize {
         self.window_states
@@ -600,14 +608,6 @@ impl PaneManager {
         self.window_states
             .get(window)
             .map(|s| s.page_width)
-            .unwrap_or(0)
-    }
-
-    /// Total content height for `window`.
-    pub fn window_scroll_max(&self, window: &Window) -> usize {
-        self.window_states
-            .get(window)
-            .map(|s| s.scroll.scroll_max)
             .unwrap_or(0)
     }
 

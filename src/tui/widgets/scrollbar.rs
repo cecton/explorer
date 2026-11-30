@@ -38,14 +38,17 @@ impl Scroll {
         self.clamp();
     }
 
+    /// The furthest offset: the one that shows the last page.
+    pub fn max_offset(&self) -> usize {
+        self.scroll_max.saturating_sub(self.page_size)
+    }
+
     pub fn clamp(&mut self) {
-        self.offset = self
-            .offset
-            .min(self.scroll_max.saturating_sub(self.page_size));
+        self.offset = self.offset.min(self.max_offset());
     }
 
     pub fn at_end(&self) -> bool {
-        self.offset >= self.scroll_max.saturating_sub(self.page_size)
+        self.offset >= self.max_offset()
     }
 
     pub fn thumb_size(&self, rows: usize) -> usize {
@@ -56,7 +59,7 @@ impl Scroll {
         if self.scroll_max <= self.page_size {
             0
         } else {
-            (self.offset * (rows - thumb)) / (self.scroll_max - self.page_size)
+            (self.offset * (rows - thumb)) / self.max_offset()
         }
     }
 
@@ -64,7 +67,7 @@ impl Scroll {
         if self.scroll_max <= self.page_size || rows == 0 {
             return 0;
         }
-        (rel_y * (self.scroll_max - self.page_size)) / (rows.saturating_sub(1).max(1))
+        (rel_y * self.max_offset()) / (rows.saturating_sub(1).max(1))
     }
 }
 
@@ -149,7 +152,7 @@ impl Scrollbar {
                     Some((grab_scroll, grab_row)) => {
                         let thumb = scroll.thumb_size(rows);
                         let travel = (rows - thumb).max(1);
-                        let range = scroll.scroll_max - scroll.page_size;
+                        let range = scroll.max_offset();
                         let delta_row = (rel_y as isize) - (grab_row as isize);
                         let delta = delta_row * (range as isize) / (travel as isize);
                         ((grab_scroll as isize) + delta).max(0) as usize

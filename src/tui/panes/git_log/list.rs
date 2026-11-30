@@ -351,7 +351,7 @@ pub(crate) fn apply_filter(win: &mut crate::tui::state::GitLogWindowState, follo
     use crate::tui::state::CommitLoad;
     // A new ranking can point the list at another commit: the body scroll no longer fits,
     // and `move_selection` only resets it when the index itself moves.
-    win.detail_scroll = 0;
+    win.detail.offset = 0;
     // A row number names a different commit in a different list, and the filter exists to
     // reach one commit: the selection follows the commit it is on, not the row it was on.
     let kept = match follow {

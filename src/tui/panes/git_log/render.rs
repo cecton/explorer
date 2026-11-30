@@ -64,7 +64,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         win.error.clone(),
                         win.filtered.is_some(),
                         crate::tui::panes::git_log::list::index_pending(win),
-                        win.detail_scroll,
+                        win.detail.offset,
                         win.help,
                         win.copied,
                     ),
@@ -299,14 +299,14 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     if let Some(win) = state.git_logs.get_mut(&window_id) {
                         // What the pane's scrollbar reads for the description, which the
                         // pane manager does not track: its bar is under the list.
-                        win.body_scroll_max = body_len;
-                        win.body_page_size = painted.body_rows.max(1);
+                        win.detail.scroll_max = body_len;
+                        win.detail.page_size = painted.body_rows.max(1);
                     }
                 }
             }
             if let Some(win) = state.git_logs.get_mut(&window_id) {
                 win.body_cache = cache;
-                win.detail_scroll = detail_scroll;
+                win.detail.offset = detail_scroll;
             }
 
             global_data.pipeline.push(ZOrder::Normal, render_ops);
