@@ -1063,9 +1063,8 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        let page = state.tree_view.scroll.page_size;
         let max = state.tree_view.scroll.scroll_max;
-        assert!(max > page);
+        assert!(max > state.tree_view.scroll.page_size);
         state.tree_view.scroll.scroll_to(max);
         assert!(state.tree_view.scroll.offset > 0);
         send(&mut state, &mut tree, press(19, 1));
@@ -1074,7 +1073,10 @@ mod panel_tests {
             "a press on the top of the track jumps there"
         );
         send(&mut state, &mut tree, press(19, 9));
-        assert_eq!(state.tree_view.scroll.offset, max - page);
+        assert_eq!(
+            state.tree_view.scroll.offset,
+            state.tree_view.scroll.max_offset()
+        );
         let drag = InputEvent::Mouse(MouseInput {
             pos: vp_col(0) + vp_row(1),
             kind: MouseInputKind::MouseDrag(Button::Left),
@@ -1134,7 +1136,7 @@ mod panel_tests {
         send(&mut state, &mut tree, press(19, 9));
         assert_eq!(
             state.tree_view.scroll.offset,
-            state.tree_view.scroll.scroll_max - state.tree_view.scroll.page_size
+            state.tree_view.scroll.max_offset()
         );
         send(&mut state, &mut tree, key(SpecialKey::Tab));
         assert_eq!(state.modal, None);

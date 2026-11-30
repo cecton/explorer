@@ -516,7 +516,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             state.tree_view.scroll.offset = scroll;
             self.shown_selection = selected_target.clone();
         } else if was_at_scroll_max && total_rows > 0 {
-            scroll = lines.len().saturating_sub(total_rows);
+            scroll = state.tree_view.scroll.max_offset();
             state.tree_view.scroll.offset = scroll;
         }
 
