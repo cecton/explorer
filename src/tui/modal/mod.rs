@@ -315,15 +315,20 @@ pub fn render(
         Modal::BranchPicker(_) => (&mut state.branch_picker.query, "Branch: "),
         Modal::ThemePicker | Modal::ModelPicker(_) | Modal::ConversationTree => return None,
     };
-    crate::tui::widgets::title_row::render_input_title(
-        &mut ops,
-        &query,
-        input,
-        prompt,
-        true,
-        BarColors::in_overlay(&state.theme),
-        1,
-    );
+    // A box no wider than the prompt would paint the query past its edge.
+    if query.style_adjusted_bounds.bounds_size.col_width.as_usize()
+        > crate::tui::widgets::text_layout::display_width(prompt)
+    {
+        crate::tui::widgets::title_row::render_input_title(
+            &mut ops,
+            &query,
+            input,
+            prompt,
+            true,
+            BarColors::in_overlay(&state.theme),
+            1,
+        );
+    }
     Some(paint_list(state, components, &modal, &list, ops))
 }
 
@@ -589,7 +594,7 @@ mod tests {
             modal.origin.col_index.as_u16(),
         );
         let right = left + modal.width as u16 - 1;
-        for pad in [right, right - 1, left, left + 1] {
+        for pad in (left..left + PAD_X).chain(right + 1 - PAD_X..=right) {
             assert_eq!(
                 char_at(screen, pipeline.clone(), top + 3, pad),
                 Some(' '),
