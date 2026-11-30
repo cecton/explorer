@@ -10,4 +10,4 @@ refs: xtask/src/main.rs, xtask/src/check_imports.rs, xtask/src/update_themes.rs,
 
 `check-imports` lists files with `git ls-files --cached --others --exclude-standard -- src`, so untracked files count, and fails on what the import rules forbid: a module-level `use` that is not `std`/`core`/`alloc` or `use r3bl_tui::*;`, `super::`/`self::` outside a test module, a single-variant enum import, a full variant path inside a function body, and a widget naming anything but widgets, the theme and `util`. Test modules are exempt from the `use` rule. It parses the source as rustfmt writes it, so a module-level item is one that starts at column zero.
 
-`start` rebuilds and reruns the app with the `release-with-debug` profile under `xtask-watch`; `watch` only reruns `cargo check`.
+`start` rebuilds and reruns the app with the `release-with-debug` profile under `xtask-watch`; `watch` only reruns `cargo check --release`.

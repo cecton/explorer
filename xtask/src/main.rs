@@ -49,7 +49,7 @@ fn main() -> Result<()> {
             if watch.shell_commands.is_empty() && watch.cargo_commands.is_empty() {
                 watch.run({
                     let mut run_command = Command::new("cargo");
-                    run_command.arg("check");
+                    run_command.args(["check", "--release"]);
                     run_command
                 })
             } else {
