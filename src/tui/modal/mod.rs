@@ -45,7 +45,7 @@ impl Modal {
         match self {
             Modal::WindowPicker => "Esc:Close  Enter:Open  Ctrl+X:Close window",
             Modal::ThemePicker => "Esc:Cancel  Tab:Dark/Light  Enter:Save",
-            Modal::ModelPicker(_) => "Esc:Cancel  Enter:Choose",
+            Modal::ModelPicker(_) => "Esc:Cancel  Tab:Effort  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
             Modal::ConversationTree => {
                 "Esc,Tab:Close  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
@@ -59,10 +59,13 @@ impl Modal {
                 max_width: 48,
                 query_rows: crate::tui::widgets::input_box::HEIGHT,
             },
-            Modal::WindowPicker
-            | Modal::ModelPicker(_)
-            | Modal::BranchPicker(_)
-            | Modal::ConversationTree => ModalLayout::LINE,
+            Modal::ModelPicker(_) => ModalLayout {
+                query_rows: crate::tui::widgets::input_box::HEIGHT,
+                ..ModalLayout::LINE
+            },
+            Modal::WindowPicker | Modal::BranchPicker(_) | Modal::ConversationTree => {
+                ModalLayout::LINE
+            }
         }
     }
 
@@ -276,29 +279,41 @@ pub fn render(
     let mut ops = box_.render_frame(state.theme.ui.overlay);
 
     let query = box_.query_box(layout);
+    let boxed = match &modal {
+        Modal::ThemePicker => Some((
+            "Theme",
+            &mut state.theme_picker.query,
+            Some(crate::tui::modal::theme_picker::tag(
+                state.theme_picker_light,
+            )),
+        )),
+        Modal::ModelPicker(_) => Some((
+            "Model",
+            &mut state.model_picker.query,
+            crate::tui::modal::model_picker::tag(state.model_picker_effort),
+        )),
+        Modal::WindowPicker | Modal::BranchPicker(_) | Modal::ConversationTree => None,
+    };
+    if let Some((label, input, tag)) = boxed {
+        use crate::tui::widgets::input_box::BoxColors;
+        // A box with no room for its query would paint the query's rows past its edge.
+        if box_.rows >= PAD_Y as usize + layout.query_rows {
+            crate::tui::widgets::input_box::render(
+                &mut ops,
+                query.style_adjusted_bounds.origin_pos,
+                query.style_adjusted_bounds.bounds_size.col_width.as_usize(),
+                label,
+                input,
+                tag,
+                BoxColors::in_overlay(&state.theme),
+            );
+        }
+        return Some(paint_list(state, components, &modal, &list, ops));
+    }
     let (input, prompt) = match &modal {
         Modal::WindowPicker => (&mut state.window_picker.query, ""),
-        Modal::ThemePicker => {
-            use crate::tui::widgets::input_box::BoxColors;
-            // A box with no room for its query would paint the query's rows past its edge.
-            if box_.rows >= PAD_Y as usize + layout.query_rows {
-                crate::tui::widgets::input_box::render(
-                    &mut ops,
-                    query.style_adjusted_bounds.origin_pos,
-                    query.style_adjusted_bounds.bounds_size.col_width.as_usize(),
-                    "Theme",
-                    &mut state.theme_picker.query,
-                    Some(crate::tui::modal::theme_picker::tag(
-                        state.theme_picker_light,
-                    )),
-                    BoxColors::in_overlay(&state.theme),
-                );
-            }
-            return Some(paint_list(state, components, &modal, &list, ops));
-        }
-        Modal::ModelPicker(_) => (&mut state.model_picker.query, "Model: "),
         Modal::BranchPicker(_) => (&mut state.branch_picker.query, "Branch: "),
-        Modal::ConversationTree => return None,
+        Modal::ThemePicker | Modal::ModelPicker(_) | Modal::ConversationTree => return None,
     };
     crate::tui::widgets::title_row::render_input_title(
         &mut ops,

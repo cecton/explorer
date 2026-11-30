@@ -1,6 +1,27 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
+/// Cool to hot, so the level reads at a glance.
+pub fn tag(
+    effort: crate::model_spec::Effort,
+) -> Option<crate::tui::widgets::input_box::Tag<'static>> {
+    use crate::model_spec::Effort;
+    use crate::tui::theme::Color;
+    use crate::tui::widgets::input_box::Tag;
+    let color = match effort {
+        Effort::Default => return None,
+        Effort::Low => Color::from_u8(0x2a, 0x9d, 0x8f),
+        Effort::Medium => Color::from_u8(0x3a, 0x9a, 0x4a),
+        Effort::High => Color::from_u8(0xd4, 0xa0, 0x17),
+        Effort::XHigh => Color::from_u8(0xe0, 0x70, 0x20),
+        Effort::Max => Color::from_u8(0xc8, 0x32, 0x32),
+    };
+    Some(Tag {
+        text: effort.as_str(),
+        color,
+    })
+}
+
 /// Opens the model picker for `purpose`, preselecting the model in use, and retries the model
 /// lists that failed to load.
 pub fn open(
@@ -41,8 +62,14 @@ pub fn open(
             .node(node)
             .and_then(|node| node.meta.model_spec()),
     };
-    state.model_picker.selected =
-        current.and_then(|model| state.models.specs.iter().position(|spec| *spec == model));
+    state.model_picker_effort = current.as_ref().map(|spec| spec.effort).unwrap_or_default();
+    state.model_picker.selected = current.and_then(|current| {
+        state
+            .models
+            .specs
+            .iter()
+            .position(|spec| spec.endpoint == current.endpoint && spec.model == current.model)
+    });
     Modal::open(state, Modal::ModelPicker(purpose));
 }
 
@@ -71,9 +98,10 @@ pub fn handle(
                 .selected
                 .or_else(|| state.model_picker.results.first().copied())
                 .and_then(|index| state.models.specs.get(index).cloned());
-            let Some(spec) = picked else {
+            let Some(mut spec) = picked else {
                 return;
             };
+            spec.effort = state.model_picker_effort;
             Modal::close(state);
             match purpose {
                 ModelPickerPurpose::Window(id) => {
@@ -87,6 +115,18 @@ pub fn handle(
                     DiscussionComponent::duplicate(state, main_tx, &node, spec);
                 }
             }
+            return;
+        }
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(SpecialKey::Tab),
+        }) => {
+            state.model_picker_effort = state.model_picker_effort.next();
+            return;
+        }
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(SpecialKey::BackTab),
+        }) => {
+            state.model_picker_effort = state.model_picker_effort.prev();
             return;
         }
         _ => {}
@@ -141,7 +181,7 @@ pub fn run_model_match(text: &str, state: &crate::tui::state::AppState) -> Vec<u
         specs
             .iter()
             .enumerate()
-            .map(|(index, spec)| (index, spec.to_string())),
+            .map(|(index, spec)| (index, spec.short_label())),
     )
     .unwrap_or_else(|| (0..specs.len()).collect())
 }
@@ -162,7 +202,7 @@ pub fn render(
                     .models
                     .specs
                     .get(*index)
-                    .map(ToString::to_string)
+                    .map(crate::model_spec::ModelSpec::short_label)
                     .unwrap_or_default(),
             )
         })
@@ -194,4 +234,105 @@ pub fn render(
         selected,
         list,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_spec::Effort;
+    use crate::model_spec::ModelSpec;
+    use crate::tui::state::AppState;
+    use crate::tui::state::ModelPickerPurpose;
+
+    fn state_with_models() -> AppState {
+        use crate::agent::AgentConfig;
+        use crate::endpoint::Endpoint;
+        use crate::endpoint::EndpointKind;
+        use crate::tui::state::DiscussionState;
+        let mut state = AppState::blank_for_test();
+        let models = vec!["opus".to_string(), "sonnet".to_string()];
+        state.agent = std::sync::Arc::new(AgentConfig {
+            endpoints: vec![Endpoint {
+                name: "claude".to_string(),
+                kind: EndpointKind::ClaudeCode {
+                    models: models.clone(),
+                },
+            }],
+            ..Default::default()
+        });
+        let agent = std::sync::Arc::clone(&state.agent);
+        state.models.set_list(&agent, "claude", Ok(models));
+        state.discussions.insert(
+            1,
+            DiscussionState {
+                model: ModelSpec::parse("claude/sonnet/high"),
+                ..Default::default()
+            },
+        );
+        state
+    }
+
+    fn key(special: SpecialKey) -> InputEvent {
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(special),
+        })
+    }
+
+    fn send(state: &mut AppState, event: InputEvent) {
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        handle(state, &event, ModelPickerPurpose::Window(1), main_tx);
+    }
+
+    fn open_on_window(state: &mut AppState) {
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        open(state, main_tx, ModelPickerPurpose::Window(1));
+    }
+
+    #[test]
+    fn the_catalog_lists_each_model_once() {
+        let state = state_with_models();
+        let labels: Vec<String> = state
+            .models
+            .specs
+            .iter()
+            .map(ModelSpec::short_label)
+            .collect();
+        assert_eq!(labels, ["claude/opus", "claude/sonnet"]);
+    }
+
+    #[test]
+    fn the_picker_opens_on_the_current_model_and_effort() {
+        let mut state = state_with_models();
+        open_on_window(&mut state);
+        assert_eq!(state.model_picker.selected, Some(1));
+        assert_eq!(state.model_picker_effort, Effort::High);
+    }
+
+    #[test]
+    fn tab_and_shift_tab_cycle_the_effort() {
+        let mut state = state_with_models();
+        open_on_window(&mut state);
+        send(&mut state, key(SpecialKey::Tab));
+        assert_eq!(state.model_picker_effort, Effort::XHigh);
+        send(&mut state, key(SpecialKey::Tab));
+        send(&mut state, key(SpecialKey::Tab));
+        assert_eq!(state.model_picker_effort, Effort::Default);
+        assert_eq!(tag(state.model_picker_effort), None);
+        send(&mut state, key(SpecialKey::BackTab));
+        assert_eq!(state.model_picker_effort, Effort::Max);
+        assert_eq!(state.model_picker.query.text(), "");
+    }
+
+    #[test]
+    fn enter_picks_the_selected_model_with_the_tag_effort() {
+        let mut state = state_with_models();
+        open_on_window(&mut state);
+        send(&mut state, key(SpecialKey::BackTab));
+        send(&mut state, key(SpecialKey::Enter));
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.discussions[&1].model,
+            ModelSpec::parse("claude/sonnet/medium")
+        );
+    }
 }

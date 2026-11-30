@@ -83,6 +83,8 @@ fn chat_options(effort: crate::model_spec::Effort, session: &str) -> genai::chat
         Effort::Low => options.with_reasoning_effort(genai::chat::ReasoningEffort::Low),
         Effort::Medium => options.with_reasoning_effort(genai::chat::ReasoningEffort::Medium),
         Effort::High => options.with_reasoning_effort(genai::chat::ReasoningEffort::High),
+        Effort::XHigh => options.with_reasoning_effort(genai::chat::ReasoningEffort::XHigh),
+        Effort::Max => options.with_reasoning_effort(genai::chat::ReasoningEffort::Max),
     }
 }
 

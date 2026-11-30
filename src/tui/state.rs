@@ -317,7 +317,8 @@ pub enum ModelPickerPurpose {
 pub struct ModelCatalog {
     /// Result of the last `/models` fetch of each endpoint, by endpoint name.
     pub lists: HashMap<String, Result<Vec<String>, String>>,
-    /// Every `endpoint × model × effort` combination, in display order.
+    /// Every `endpoint × model`, in display order. No effort is listed: the picker's tag
+    /// chooses it.
     pub specs: Vec<crate::model_spec::ModelSpec>,
 }
 
@@ -328,7 +329,6 @@ impl ModelCatalog {
         endpoint: &str,
         result: Result<Vec<String>, String>,
     ) {
-        use crate::model_spec::Effort;
         use crate::model_spec::ModelSpec;
         self.lists.insert(endpoint.to_string(), result);
         self.specs.clear();
@@ -337,13 +337,7 @@ impl ModelCatalog {
                 continue;
             };
             for model in models {
-                for effort in Effort::ALL {
-                    self.specs.push(ModelSpec {
-                        endpoint: endpoint.name.clone(),
-                        model: model.clone(),
-                        effort,
-                    });
-                }
+                self.specs.push(ModelSpec::bare(&endpoint.name, model));
             }
         }
     }
@@ -562,6 +556,7 @@ pub struct AppState {
     pub last_picked_model: Option<crate::model_spec::ModelSpec>,
     /// Model Picker entries are indexes into `models.specs`.
     pub model_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<usize>,
+    pub model_picker_effort: crate::model_spec::Effort,
     /// Branch Picker rows: HEAD, or an index into `git_refs`.
     pub branch_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<
         crate::tui::modal::branch_picker::BranchRow,

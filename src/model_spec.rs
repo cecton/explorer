@@ -1,16 +1,26 @@
 use std::fmt;
 
 /// Reasoning effort offered for every model. `Default` sends no effort parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Effort {
+    #[default]
     Default,
     Low,
     Medium,
     High,
+    XHigh,
+    Max,
 }
 
 impl Effort {
-    pub const ALL: [Effort; 4] = [Effort::Default, Effort::Low, Effort::Medium, Effort::High];
+    pub const ALL: [Effort; 6] = [
+        Effort::Default,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -18,7 +28,24 @@ impl Effort {
             Effort::Low => "low",
             Effort::Medium => "medium",
             Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
         }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|effort| *effort == self)
+            .unwrap_or_default()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -108,6 +135,25 @@ mod tests {
         assert_eq!(spec.model, "anthropic/claude-opus");
         assert_eq!(spec.effort, Effort::High);
         assert_eq!(spec.to_string(), "openrouter/anthropic/claude-opus/high");
+    }
+
+    #[test]
+    fn the_new_efforts_parse_and_print_back() {
+        let spec = ModelSpec::parse("claude/opus/xhigh").unwrap();
+        assert_eq!(spec.effort, Effort::XHigh);
+        let spec = ModelSpec::parse("openrouter/openai/gpt-5/max").unwrap();
+        assert_eq!(spec.model, "openai/gpt-5");
+        assert_eq!(spec.effort, Effort::Max);
+        assert_eq!(spec.to_string(), "openrouter/openai/gpt-5/max");
+    }
+
+    #[test]
+    fn efforts_cycle_both_ways_and_wrap_around() {
+        assert_eq!(Effort::Default.next(), Effort::Low);
+        assert_eq!(Effort::High.next(), Effort::XHigh);
+        assert_eq!(Effort::Max.next(), Effort::Default);
+        assert_eq!(Effort::Default.prev(), Effort::Max);
+        assert_eq!(Effort::Medium.prev(), Effort::Low);
     }
 
     #[test]
