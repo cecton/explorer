@@ -748,9 +748,9 @@ mod panel_tests {
             vp_width(120) + vp_height(20),
         );
         let (origin, width, rows) = panel.content();
-        assert_eq!(origin.col_index.as_usize(), 2);
-        assert_eq!(origin.row_index.as_usize(), 1);
-        assert_eq!((width, rows), (116, 18));
+        assert_eq!(origin.col_index.as_usize(), 4);
+        assert_eq!(origin.row_index.as_usize(), 2);
+        assert_eq!((width, rows), (112, 16));
     }
 
     fn key(key: SpecialKey) -> InputEvent {
@@ -992,7 +992,7 @@ mod panel_tests {
         tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
         col: u16,
     ) -> Vec<Option<crate::tui::state::RowTarget>> {
-        (2..=4)
+        (3..=5)
             .map(|row| {
                 send(state, tree, press(col, row));
                 state.tree_view.selected.clone()
@@ -1004,9 +1004,9 @@ mod panel_tests {
     fn a_click_on_the_scrollbar_column_selects_no_row() {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1", "b1", "c1"]);
         let first = state.tree_view.selected.clone();
-        let on_bar = selections_pressing_down(&mut state, &mut tree, 17);
+        let on_bar = selections_pressing_down(&mut state, &mut tree, 15);
         assert!(on_bar.iter().all(|selected| *selected == first));
-        let on_rows = selections_pressing_down(&mut state, &mut tree, 3);
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 5);
         assert!(on_rows.iter().any(|selected| *selected != first));
     }
 
@@ -1027,14 +1027,14 @@ mod panel_tests {
         assert!(area.width < 300);
         let edge = area.width as u16 - 1;
         let first = state.tree_view.selected.clone();
-        for col in [edge, edge - 1, edge - 2] {
+        for col in [edge, edge - 1, edge - 2, edge - 3, edge - 4] {
             let pressed = selections_pressing_down(&mut state, &mut tree, col);
             assert!(
                 pressed.iter().all(|selected| *selected == first),
                 "col {col}"
             );
         }
-        let on_rows = selections_pressing_down(&mut state, &mut tree, 3);
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 5);
         assert!(on_rows.iter().any(|selected| *selected != first));
     }
 
@@ -1047,18 +1047,18 @@ mod panel_tests {
         assert!(max > state.tree_view.scroll.page_size);
         state.tree_view.scroll.scroll_to(max);
         assert!(state.tree_view.scroll.offset > 0);
-        send(&mut state, &mut tree, press(17, 2));
+        send(&mut state, &mut tree, press(15, 3));
         assert_eq!(
             state.tree_view.scroll.offset, 0,
             "a press on the top of the track jumps there"
         );
-        send(&mut state, &mut tree, press(17, 8));
+        send(&mut state, &mut tree, press(15, 7));
         assert_eq!(
             state.tree_view.scroll.offset,
             state.tree_view.scroll.max_offset()
         );
         let drag = InputEvent::Mouse(MouseInput {
-            pos: vp_col(0) + vp_row(2),
+            pos: vp_col(0) + vp_row(3),
             kind: MouseInputKind::MouseDrag(Button::Left),
             maybe_modifier_keys: None,
         });
@@ -1076,7 +1076,7 @@ mod panel_tests {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
         state.tree_view.armed_delete = Some(crate::conversation::NodeId::new("n1"));
-        send(&mut state, &mut tree, press(17, 8));
+        send(&mut state, &mut tree, press(15, 7));
         assert!(state.tree_view.armed_delete.is_none());
         assert_eq!(state.modal, Some(Modal::ConversationTree));
     }
@@ -1086,7 +1086,7 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        send(&mut state, &mut tree, press(17, 8));
+        send(&mut state, &mut tree, press(15, 7));
         let release = InputEvent::Mouse(MouseInput {
             pos: vp_col(30) + vp_row(5),
             kind: MouseInputKind::MouseUp(Button::Left),
@@ -1113,7 +1113,7 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        send(&mut state, &mut tree, press(17, 8));
+        send(&mut state, &mut tree, press(15, 7));
         assert_eq!(
             state.tree_view.scroll.offset,
             state.tree_view.scroll.max_offset()
@@ -1125,7 +1125,7 @@ mod panel_tests {
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         let scrolled = state.tree_view.scroll.offset;
         let before = state.tree_view.selected.clone();
-        send(&mut state, &mut tree, press(2, 5));
+        send(&mut state, &mut tree, press(5, 3));
         assert_eq!(
             state.tree_view.scroll.offset, scrolled,
             "the bar is not dragged"
@@ -1140,7 +1140,7 @@ mod panel_tests {
         state.tree_view.query.set_text("hello");
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         assert!(!state.tree_view.query.selecting());
-        send(&mut state, &mut tree, press(3, 1));
+        send(&mut state, &mut tree, press(5, 2));
         assert!(
             state.tree_view.query.selecting(),
             "the input took the press"
@@ -1156,10 +1156,10 @@ mod panel_tests {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1"]);
         state.tree_view.search_active = true;
         state.tree_view.query.set_text("hello world");
-        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        render(&mut state, &mut tree, vp_width(24) + vp_height(10));
         let mouse = |col: u16, kind| {
             InputEvent::Mouse(MouseInput {
-                pos: vp_col(col) + vp_row(1),
+                pos: vp_col(col) + vp_row(2),
                 kind,
                 maybe_modifier_keys: None,
             })
@@ -1168,7 +1168,7 @@ mod panel_tests {
         send(
             &mut state,
             &mut tree,
-            mouse(3, MouseInputKind::MouseDown(Button::Left)),
+            mouse(5, MouseInputKind::MouseDown(Button::Left)),
         );
         send(
             &mut state,

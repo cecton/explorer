@@ -180,9 +180,9 @@ impl ModalLayout {
 /// Horizontal margin of the box on each side, so the panes behind it stay visible.
 const MARGIN: u16 = 4;
 /// Blank columns between the box's edge and its content, on each side.
-pub(crate) const PAD_X: u16 = 2;
+pub(crate) const PAD_X: u16 = 4;
 /// Blank rows above and below the content of a panel.
-pub(crate) const PAD_Y: u16 = 1;
+pub(crate) const PAD_Y: u16 = 2;
 
 impl ModalBox {
     pub fn for_modal(surface: VPSize, results: usize, layout: ModalLayout) -> Self {
@@ -405,8 +405,8 @@ mod tests {
             (200 - ModalLayout::LINE.max_width) / 2
         );
         assert_eq!(
-            wide.rows, 7,
-            "four rows and the three of its padding and query line"
+            wide.rows, 9,
+            "four rows and the five of its padding and query line"
         );
         let narrow = ModalBox::for_modal(size(40, 24), 4, ModalLayout::LINE);
         assert_eq!(narrow.width, 32);
@@ -421,9 +421,9 @@ mod tests {
         assert_eq!(modal.rows, 12);
         assert_eq!(modal.origin.row_index.as_u16(), 6);
         let list = modal.list_box(ModalLayout::LINE);
-        assert_eq!(list.rows, 9);
-        assert_eq!(list.width, modal.width - 4);
-        assert_eq!(list.origin, modal.origin + vp_col(2) + vp_row(2));
+        assert_eq!(list.rows, 7);
+        assert_eq!(list.width, modal.width - 8);
+        assert_eq!(list.origin, modal.origin + vp_col(4) + vp_row(3));
     }
 
     /// A terminal only a row or two tall still draws its modal: the height gives way, it
@@ -591,13 +591,13 @@ mod tests {
         let right = left + modal.width as u16 - 1;
         for pad in [right, right - 1, left, left + 1] {
             assert_eq!(
-                char_at(screen, pipeline.clone(), top + 2, pad),
+                char_at(screen, pipeline.clone(), top + 3, pad),
                 Some(' '),
                 "column {pad} is padding"
             );
         }
         assert_eq!(
-            char_at(screen, pipeline.clone(), top + 2, right + 1),
+            char_at(screen, pipeline.clone(), top + 3, right + 1),
             None,
             "nothing is painted past the box"
         );
@@ -650,7 +650,7 @@ mod tests {
             .chars()
             .next();
         assert_eq!(
-            char_at(screen, pipeline, top + 4, left + 2),
+            char_at(screen, pipeline, top + 5, left + 4),
             scrolled_to,
             "the first row painted is the one the list scrolled to"
         );
