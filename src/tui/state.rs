@@ -516,6 +516,7 @@ pub struct AppState {
     pub window_picker:
         crate::tui::widgets::fuzzy_picker::FuzzyPickerState<crate::tui::pane_manager::Window>,
     pub theme_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<String>,
+    pub theme_picker_light: bool,
     pub theme: crate::tui::theme::HelixTheme,
     pub saved_theme: crate::tui::theme::HelixTheme,
     /// Terminal panes keyed by their unique ID.

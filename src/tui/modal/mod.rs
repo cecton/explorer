@@ -44,12 +44,25 @@ impl Modal {
     pub fn hint(&self) -> &'static str {
         match self {
             Modal::WindowPicker => "Esc:Close  Enter:Open  Ctrl+X:Close window",
-            Modal::ThemePicker => "Esc:Cancel  Enter:Save",
+            Modal::ThemePicker => "Esc:Cancel  Tab:Dark/Light  Enter:Save",
             Modal::ModelPicker(_) => "Esc:Cancel  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
             Modal::ConversationTree => {
                 "Esc,Tab:Close  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
             }
+        }
+    }
+
+    pub fn layout(&self) -> ModalLayout {
+        match self {
+            Modal::ThemePicker => ModalLayout {
+                max_width: 48,
+                query_rows: crate::tui::widgets::input_box::HEIGHT,
+            },
+            Modal::WindowPicker
+            | Modal::ModelPicker(_)
+            | Modal::BranchPicker(_)
+            | Modal::ConversationTree => ModalLayout::LINE,
         }
     }
 
@@ -143,31 +156,45 @@ pub struct ModalBox {
     pub rows: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModalLayout {
+    pub max_width: u16,
+    pub query_rows: usize,
+}
+
+impl ModalLayout {
+    /// A query on one line, in a box about one pane's worth of readable lines wide.
+    pub const LINE: Self = Self {
+        max_width: 80,
+        query_rows: 1,
+    };
+
+    fn chrome_rows(self) -> usize {
+        self.query_rows + 2 * PAD_Y as usize
+    }
+}
+
 /// Horizontal margin of the box on each side, so the panes behind it stay visible.
 const MARGIN: u16 = 4;
-/// The widest a modal grows: about one pane's worth of readable lines.
-const MAX_WIDTH: u16 = 80;
 /// Blank columns between the box's edge and its content, on each side.
 pub(crate) const PAD_X: u16 = 2;
 /// Blank rows above and below the content of a panel.
 pub(crate) const PAD_Y: u16 = 1;
-/// The blank top row, the query line, and the blank bottom row.
-const CHROME_ROWS: usize = 3;
 
 impl ModalBox {
-    /// The box of a modal listing `results` rows over a surface of `surface`.
-    pub fn for_modal(surface: VPSize, results: usize) -> Self {
+    pub fn for_modal(surface: VPSize, results: usize, layout: ModalLayout) -> Self {
         let cols = surface.col_width.as_u16().max(1);
         let surface_rows = surface.row_height.as_u16().max(1);
+        let chrome = layout.chrome_rows();
         let width = cols
             .saturating_sub(2 * MARGIN)
-            .clamp(1, MAX_WIDTH)
+            .clamp(1, layout.max_width)
             .max(3)
             .min(cols);
         // No `clamp`: its bounds cross on a terminal shorter than the chrome, and it panics.
         // A one-row screen gets its one row, with no blank rows above or below.
-        let max_rows = (surface_rows / 2).max(CHROME_ROWS as u16).min(surface_rows) as usize;
-        let rows = (results + CHROME_ROWS).min(max_rows).max(1);
+        let max_rows = (surface_rows / 2).max(chrome as u16).min(surface_rows) as usize;
+        let rows = (results + chrome).min(max_rows).max(1);
         Self {
             origin: vp_col((cols - width) / 2) + vp_row((surface_rows - rows as u16) / 2),
             width: width as usize,
@@ -175,21 +202,22 @@ impl ModalBox {
         }
     }
 
-    /// The box the list paints in: under the query line, inside the padding.
-    pub fn list_box(&self) -> ModalBox {
+    /// The box the list paints in: under the query, inside the padding.
+    pub fn list_box(&self, layout: ModalLayout) -> ModalBox {
         ModalBox {
-            origin: self.origin + vp_col(PAD_X) + vp_row(2),
+            origin: self.origin + vp_col(PAD_X) + vp_row(PAD_Y + layout.query_rows as u16),
             width: self.width.saturating_sub(2 * PAD_X as usize),
-            rows: self.rows.saturating_sub(CHROME_ROWS),
+            rows: self.rows.saturating_sub(layout.chrome_rows()),
         }
     }
 
-    /// The box the query line paints in.
-    pub fn query_box(&self) -> FlexBox {
+    /// The box the query paints in.
+    pub fn query_box(&self, layout: ModalLayout) -> FlexBox {
         FlexBox {
             style_adjusted_bounds: VPBoundingBox::new(
-                self.origin + vp_col(PAD_X) + vp_row(1),
-                vp_width(self.width.saturating_sub(2 * PAD_X as usize) as u16) + vp_height(1),
+                self.origin + vp_col(PAD_X) + vp_row(PAD_Y),
+                vp_width(self.width.saturating_sub(2 * PAD_X as usize) as u16)
+                    + vp_height(layout.query_rows as u16),
             ),
             ..FlexBox::default()
         }
@@ -218,7 +246,7 @@ impl ModalBox {
     }
 }
 
-/// Paints the open modal over the frame: its box, its query line and its list, `None` when
+/// Paints the open modal over the frame: its box, its query and its list, `None` when
 /// no modal is open. This is the one place modals are painted.
 pub fn render(
     state: &mut crate::tui::state::AppState,
@@ -226,7 +254,6 @@ pub fn render(
     surface: VPSize,
 ) -> Option<RenderOpIRVec> {
     use crate::tui::widgets::title_row::BarColors;
-    use crate::util::fuzzy::Kind;
     let modal = state.modal.clone()?;
     let results = match modal {
         Modal::WindowPicker => state.window_picker.results.len(),
@@ -241,46 +268,75 @@ pub fn render(
             ));
         }
     };
+    let layout = modal.layout();
     // An empty list keeps one row, where "No results" or the reason for it is painted.
-    let box_ = ModalBox::for_modal(surface, results.max(1));
-    let list = box_.list_box();
+    let box_ = ModalBox::for_modal(surface, results.max(1), layout);
+    let list = box_.list_box(layout);
     state.modal_area = Some(list);
     let mut ops = box_.render_frame(state.theme.ui.overlay);
 
+    let query = box_.query_box(layout);
     let (input, prompt) = match &modal {
         Modal::WindowPicker => (&mut state.window_picker.query, ""),
-        Modal::ThemePicker => (&mut state.theme_picker.query, ""),
+        Modal::ThemePicker => {
+            use crate::tui::widgets::input_box::BoxColors;
+            // A box with no room for its query would paint the query's rows past its edge.
+            if box_.rows >= PAD_Y as usize + layout.query_rows {
+                crate::tui::widgets::input_box::render(
+                    &mut ops,
+                    query.style_adjusted_bounds.origin_pos,
+                    query.style_adjusted_bounds.bounds_size.col_width.as_usize(),
+                    "Theme",
+                    &mut state.theme_picker.query,
+                    Some(crate::tui::modal::theme_picker::tag(
+                        state.theme_picker_light,
+                    )),
+                    BoxColors::in_overlay(&state.theme),
+                );
+            }
+            return Some(paint_list(state, components, &modal, &list, ops));
+        }
         Modal::ModelPicker(_) => (&mut state.model_picker.query, "Model: "),
         Modal::BranchPicker(_) => (&mut state.branch_picker.query, "Branch: "),
         Modal::ConversationTree => return None,
     };
     crate::tui::widgets::title_row::render_input_title(
         &mut ops,
-        &box_.query_box(),
+        &query,
         input,
         prompt,
         true,
         BarColors::in_overlay(&state.theme),
         1,
     );
+    Some(paint_list(state, components, &modal, &list, ops))
+}
 
-    let rows = match &modal {
+fn paint_list(
+    state: &mut crate::tui::state::AppState,
+    components: &mut crate::tui::modal::list::ModalComponents,
+    modal: &Modal,
+    list: &ModalBox,
+    mut ops: RenderOpIRVec,
+) -> RenderOpIRVec {
+    use crate::util::fuzzy::Kind;
+    let rows = match modal {
         Modal::WindowPicker => {
-            crate::tui::modal::window_picker::render(state, components.of(Kind::Paths), &list)
+            crate::tui::modal::window_picker::render(state, components.of(Kind::Paths), list)
         }
         Modal::ThemePicker => {
-            crate::tui::modal::theme_picker::render(state, components.of(Kind::Plain), &list)
+            crate::tui::modal::theme_picker::render(state, components.of(Kind::Plain), list)
         }
         Modal::ModelPicker(_) => {
-            crate::tui::modal::model_picker::render(state, components.of(Kind::Plain), &list)
+            crate::tui::modal::model_picker::render(state, components.of(Kind::Plain), list)
         }
         Modal::BranchPicker(_) => {
-            crate::tui::modal::branch_picker::render(state, components.of(Kind::Plain), &list)
+            crate::tui::modal::branch_picker::render(state, components.of(Kind::Plain), list)
         }
-        Modal::ConversationTree => return None,
+        Modal::ConversationTree => return ops,
     };
     ops.list.extend(rows.list);
-    Some(ops)
+    ops
 }
 
 #[cfg(test)]
@@ -327,14 +383,17 @@ mod tests {
 
     #[test]
     fn a_modal_centres_itself_and_keeps_its_margins() {
-        let wide = ModalBox::for_modal(size(200, 50), 4);
-        assert_eq!(wide.width, MAX_WIDTH as usize);
-        assert_eq!(wide.origin.col_index.as_u16(), (200 - MAX_WIDTH) / 2);
+        let wide = ModalBox::for_modal(size(200, 50), 4, ModalLayout::LINE);
+        assert_eq!(wide.width, ModalLayout::LINE.max_width as usize);
+        assert_eq!(
+            wide.origin.col_index.as_u16(),
+            (200 - ModalLayout::LINE.max_width) / 2
+        );
         assert_eq!(
             wide.rows, 7,
             "four rows and the three of its padding and query line"
         );
-        let narrow = ModalBox::for_modal(size(40, 24), 4);
+        let narrow = ModalBox::for_modal(size(40, 24), 4, ModalLayout::LINE);
         assert_eq!(narrow.width, 32);
         assert_eq!(narrow.origin.col_index.as_u16(), 4);
     }
@@ -343,10 +402,10 @@ mod tests {
     /// in the middle, so the box never covers the panes it sits over.
     #[test]
     fn a_long_list_stops_at_half_the_screen() {
-        let modal = ModalBox::for_modal(size(80, 24), 500);
+        let modal = ModalBox::for_modal(size(80, 24), 500, ModalLayout::LINE);
         assert_eq!(modal.rows, 12);
         assert_eq!(modal.origin.row_index.as_u16(), 6);
-        let list = modal.list_box();
+        let list = modal.list_box(ModalLayout::LINE);
         assert_eq!(list.rows, 9);
         assert_eq!(list.width, modal.width - 4);
         assert_eq!(list.origin, modal.origin + vp_col(2) + vp_row(2));
@@ -357,7 +416,7 @@ mod tests {
     #[test]
     fn a_surface_shorter_than_the_chrome_still_has_a_box() {
         for rows in 1..=3u16 {
-            let modal = ModalBox::for_modal(size(40, rows), 5);
+            let modal = ModalBox::for_modal(size(40, rows), 5, ModalLayout::LINE);
             assert!(modal.rows <= rows as usize, "{rows} rows: {modal:?}");
             assert!(
                 modal.origin.row_index.as_u16() + modal.rows as u16 <= rows,
@@ -366,22 +425,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_theme_picker_too_short_for_its_query_draws_no_query_box() {
+        use crate::tui::modal::list::ModalComponents;
+        use crate::tui::modal::theme_picker;
+        let mut state = AppState::blank_for_test();
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
+        theme_picker::open(&mut state);
+        for rows in 1..=3u16 {
+            let screen = size(40, rows);
+            let ops = render(&mut state, &mut ModalComponents::new(), screen).expect("paints");
+            let mut pipeline = render_pipeline!();
+            pipeline.push(ZOrder::High, ops);
+            for row in 0..rows {
+                for col in 0..40 {
+                    assert!(
+                        !matches!(char_at(screen, pipeline.clone(), row, col), Some('╭' | '╰')),
+                        "{rows} rows: a box corner at {row},{col}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A surface too small for the box still paints inside itself: the height gives way
     /// first, and a width too narrow for the padding keeps the fill alone.
     #[test]
     fn a_tiny_surface_never_paints_outside_itself() {
-        let small = ModalBox::for_modal(size(3, 3), 10);
+        let small = ModalBox::for_modal(size(3, 3), 10, ModalLayout::LINE);
         assert_eq!(small.width, 3);
         assert!(small.rows <= 3);
         assert!(small.origin.row_index.as_u16() + small.rows as u16 <= 3);
-        let short = ModalBox::for_modal(size(80, 4), 100);
+        let short = ModalBox::for_modal(size(80, 4), 100, ModalLayout::LINE);
         assert!(short.rows <= 4);
         assert_eq!(short.origin.row_index.as_u16(), 0);
     }
 
     #[test]
     fn the_box_knows_what_it_covers() {
-        let modal = ModalBox::for_modal(size(100, 40), 5);
+        let modal = ModalBox::for_modal(size(100, 40), 5, ModalLayout::LINE);
         assert!(modal.contains(modal.origin));
         assert!(modal.contains(modal.origin + vp_col(modal.width as u16 - 1)));
         assert!(!modal.contains(modal.origin + vp_col(modal.width as u16)));
@@ -393,7 +475,7 @@ mod tests {
     /// and nothing painted outside.
     #[test]
     fn the_box_fills_its_cells_with_blanks_and_draws_no_glyph() {
-        let modal = ModalBox::for_modal(size(60, 30), 2);
+        let modal = ModalBox::for_modal(size(60, 30), 2, ModalLayout::LINE);
         let screen = size(60, 30);
         let (top, left) = (
             modal.origin.row_index.as_u16(),
@@ -427,7 +509,7 @@ mod tests {
             pane_ops +=
                 RenderOpIR::PaintTextWithAttributes("x".repeat(60).into(), Some(pane_style));
         }
-        let modal = ModalBox::for_modal(screen, 3);
+        let modal = ModalBox::for_modal(screen, 3, ModalLayout::LINE);
         let mut pipeline = render_pipeline!();
         pipeline.push(ZOrder::Normal, pane_ops);
         pipeline.push(
@@ -462,8 +544,8 @@ mod tests {
     fn a_row_too_wide_for_the_list_stops_at_its_edge() {
         use crate::tui::widgets::fuzzy_picker::PickerColors;
         use crate::tui::widgets::fuzzy_picker::PickerRow;
-        let modal = ModalBox::for_modal(size(20, 12), 3);
-        let list = modal.list_box();
+        let modal = ModalBox::for_modal(size(20, 12), 3, ModalLayout::LINE);
+        let list = modal.list_box(ModalLayout::LINE);
         let rows = vec![PickerRow::plain("a/very/long/path/that/does/not/fit.rs")];
         use crate::util::fuzzy::Kind;
         let mut painter = crate::tui::widgets::fuzzy_picker::FuzzyPicker::new(Kind::Plain);
@@ -521,8 +603,9 @@ mod tests {
         assert_eq!(state.modal, Some(Modal::ThemePicker));
         let ops =
             render(&mut state, &mut ModalComponents::new(), screen).expect("the modal paints");
-        let modal = ModalBox::for_modal(screen, state.theme_picker.results.len());
-        assert_eq!(state.modal_area, Some(modal.list_box()));
+        let layout = Modal::ThemePicker.layout();
+        let modal = ModalBox::for_modal(screen, state.theme_picker.results.len(), layout);
+        assert_eq!(state.modal_area, Some(modal.list_box(layout)));
 
         let pane_style = crate::tui::theme::Color::from_u8(255, 255, 255)
             .on(crate::tui::theme::Color::from_u8(0, 0, 0));
@@ -547,12 +630,12 @@ mod tests {
             Some('x'),
             "the panes are still there beside the box"
         );
-        // The list starts under the query line, at the row its selection scrolled to.
+        // The list starts under the query box, at the row its selection scrolled to.
         let scrolled_to = state.theme_picker.results[state.theme_picker.scroll_offset]
             .chars()
             .next();
         assert_eq!(
-            char_at(screen, pipeline, top + 2, left + 2),
+            char_at(screen, pipeline, top + 4, left + 2),
             scrolled_to,
             "the first row painted is the one the list scrolled to"
         );
@@ -611,7 +694,8 @@ mod tests {
             selected: Some(12_345),
             ..Default::default()
         };
-        let list = ModalBox::for_modal(size(80, 24), picker.results.len()).list_box();
+        let list = ModalBox::for_modal(size(80, 24), picker.results.len(), ModalLayout::LINE)
+            .list_box(ModalLayout::LINE);
         let view = crate::tui::modal::list::visible(&mut picker, list.rows);
         assert_eq!(view.range.len(), list.rows);
         assert!(view.range.contains(&12_345));

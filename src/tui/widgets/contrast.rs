@@ -9,7 +9,7 @@ use r3bl_tui::*;
 
 /// Perceived brightness on a 0-255 scale (standard luma weights). Good enough for
 /// picking readable terminal text; not meant to be WCAG-certified color science.
-fn luminance(c: RgbValue) -> f32 {
+pub(crate) fn luminance(c: RgbValue) -> f32 {
     0.299 * c.red as f32 + 0.587 * c.green as f32 + 0.114 * c.blue as f32
 }
 

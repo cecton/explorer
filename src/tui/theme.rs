@@ -191,6 +191,39 @@ impl HelixTheme {
         &self.name
     }
 
+    /// Names do not tell light from dark, so the paint decides; a theme that leaves both
+    /// colors to the terminal has no brightness to read.
+    pub fn is_light(&self) -> Option<bool> {
+        if let Some(background) = self.ui.background.rgb() {
+            return Some(crate::tui::widgets::contrast::luminance(background) > 127.0);
+        }
+        self.ui
+            .text
+            .rgb()
+            .map(|text| crate::tui::widgets::contrast::luminance(text) <= 127.0)
+    }
+
+    /// A theme of the terminal's colors looks right in whichever mode the terminal is in,
+    /// so it is listed on both sides.
+    pub fn theme_names_of(light: bool) -> &'static [&'static str] {
+        use std::sync::OnceLock;
+        static SIDES: OnceLock<[Vec<&'static str>; 2]> = OnceLock::new();
+        let [dark, light_side] = SIDES.get_or_init(|| {
+            let mut sides: [Vec<&'static str>; 2] = [Vec::new(), Vec::new()];
+            for &(name, toml_str) in THEMES {
+                match Self::build(name, toml_str).is_light() {
+                    Some(is_light) => sides[usize::from(is_light)].push(name),
+                    None => {
+                        sides[0].push(name);
+                        sides[1].push(name);
+                    }
+                }
+            }
+            sides
+        });
+        if light { light_side } else { dark }
+    }
+
     fn build(name: &str, toml_str: &str) -> Self {
         let chain = collect_chain(name, toml_str);
 
@@ -461,6 +494,26 @@ mod tests {
 
     fn theme(name: &str) -> HelixTheme {
         HelixTheme::from_name(name).expect("bundled theme")
+    }
+
+    /// Light themes without "light" in their name are told apart by their background.
+    #[test]
+    fn themes_split_into_dark_and_light_by_their_background() {
+        let light = HelixTheme::theme_names_of(true);
+        let dark = HelixTheme::theme_names_of(false);
+        for name in ["catppuccin_latte", "acme", "emacs"] {
+            assert!(light.contains(&name), "{name} is light");
+            assert!(!dark.contains(&name), "{name} is not dark");
+        }
+        assert!(dark.contains(&"catppuccin_mocha"));
+        assert!(!light.contains(&"catppuccin_mocha"));
+    }
+
+    #[test]
+    fn a_theme_of_terminal_colors_is_on_both_sides() {
+        assert_eq!(theme("term16_dark").is_light(), None);
+        assert!(HelixTheme::theme_names_of(true).contains(&"term16_dark"));
+        assert!(HelixTheme::theme_names_of(false).contains(&"term16_dark"));
     }
 
     /// A theme keeps what it was built with, so the copy the cache hands out is the same
