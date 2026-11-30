@@ -23,7 +23,7 @@ pub(crate) fn filter_nodes(
         .nodes()
         .filter_map(|(id, node)| {
             let title = node.display_title();
-            let text = match crate::tui::panes::conversation_tree::layout::shown_summary(node) {
+            let text = match crate::tui::modal::conversation_tree::layout::shown_summary(node) {
                 Some(summary) => format!("{title}\n{summary}"),
                 None => title.to_string(),
             };
@@ -101,7 +101,7 @@ fn matched_ranges(text: &str, title_len: usize, indices: &[u32]) -> (Ranges, Ran
 mod tests {
     use super::*;
     use crate::conversation::NodeId;
-    use crate::tui::panes::conversation_tree::test_support::described_tree;
+    use crate::tui::modal::conversation_tree::test_support::described_tree;
 
     fn matched_ids(matches: &[FilterMatch]) -> Vec<&str> {
         matches.iter().map(|found| found.node.as_str()).collect()

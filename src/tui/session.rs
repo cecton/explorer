@@ -16,10 +16,10 @@ pub struct Session {
     /// Selected UI theme name for this project.
     #[serde(default)]
     pub theme: Option<String>,
-    /// Forks and threads expanded in the Conversation Tree window.
+    /// Forks and threads expanded in the Conversation Tree panel.
     #[serde(default)]
     pub conversation_expanded: Vec<String>,
-    /// Filter of the Conversation Tree window.
+    /// Filter of the Conversation Tree panel.
     #[serde(default)]
     pub conversation_query: String,
     /// Highlights in the prompts and replies of conversation nodes, by node id.
@@ -131,9 +131,6 @@ pub enum PaneEntry {
 
     #[serde(rename = "commit_diff")]
     CommitDiff { hash: String },
-
-    #[serde(rename = "conversation_tree")]
-    ConversationTree,
 
     #[serde(rename = "discussion")]
     Discussion {
@@ -291,7 +288,7 @@ impl Session {
                     snapshot_after[key.0]
                         .needs_full_load
                         .store(true, Ordering::Relaxed);
-                    window_state.scroll = scroll;
+                    window_state.scroll.offset = scroll;
                     Window::FilePreview(key)
                 }
 
@@ -328,7 +325,7 @@ impl Session {
                         crate::tui::panes::git_log::list::apply_filter(&mut win, Follow::Commit);
                     }
                     state.git_logs.insert(id, win);
-                    window_state.scroll = scroll;
+                    window_state.scroll.offset = scroll;
                     Window::GitLog(id)
                 }
 
@@ -341,8 +338,6 @@ impl Session {
                     };
                     Window::CommitDiff(id)
                 }
-
-                PaneEntry::ConversationTree => Window::ConversationTree,
 
                 PaneEntry::Discussion { node, draft } => {
                     let id = state.next_id();
@@ -473,7 +468,7 @@ fn pane_entry_from_window(
             let rel = path.strip_prefix(root).ok()?;
             PaneEntry::FilePreview {
                 path: rel.to_string(),
-                scroll: window_state.scroll,
+                scroll: window_state.scroll.offset,
             }
         }
         // A report is read and gone: it is never part of the session.
@@ -485,13 +480,12 @@ fn pane_entry_from_window(
             PaneEntry::GitLog {
                 source: win.source.clone(),
                 query: win.query.text().to_string(),
-                scroll: window_state.scroll,
+                scroll: window_state.scroll.offset,
             }
         }
         Window::CommitDiff(id) => PaneEntry::CommitDiff {
             hash: hex::encode(id),
         },
-        Window::ConversationTree => PaneEntry::ConversationTree,
         Window::Discussion(id) => {
             let discussion = state.discussions.get(id)?;
             PaneEntry::Discussion {
@@ -720,7 +714,10 @@ mod tests {
         state.pane_manager.window_states.insert(
             Window::FilePreview(FileKey(0)),
             WindowState {
-                scroll: 3,
+                scroll: crate::tui::widgets::scrollbar::Scroll {
+                    offset: 3,
+                    ..Default::default()
+                },
                 pane_size: PaneSize::Half,
                 ..Default::default()
             },
@@ -749,7 +746,6 @@ mod tests {
                 PaneEntry::Terminal { .. } => "terminal",
                 PaneEntry::GitLog { .. } => "git_log",
                 PaneEntry::CommitDiff { .. } => "commit_diff",
-                PaneEntry::ConversationTree => "conversation_tree",
                 PaneEntry::Discussion { .. } => "discussion",
             })
             .collect();
@@ -884,10 +880,6 @@ mod tests {
         let mut state = AppState::for_test(root.join("nowhere"));
         let session = Session {
             panes: vec![
-                PaneRecord {
-                    pane_size: PaneSize::Full,
-                    entry: PaneEntry::ConversationTree,
-                },
                 PaneRecord {
                     pane_size: PaneSize::Full,
                     entry: PaneEntry::FilePreview {
@@ -1111,7 +1103,6 @@ mod tests {
         use crate::tui::state::AppState;
         let (_dir, root) = temp_root();
         let mut state = AppState::for_test(root.clone());
-        state.pane_manager.window_stack = vec![Window::ConversationTree];
         state
             .tree_view
             .expanded
@@ -1124,10 +1115,6 @@ mod tests {
 
         let mut fresh = AppState::for_test(root);
         restored.apply(&mut fresh);
-        assert_eq!(
-            fresh.pane_manager.window_stack,
-            vec![Window::ConversationTree]
-        );
         assert!(
             fresh
                 .tree_view
@@ -1266,10 +1253,7 @@ mod tests {
         session.apply(&mut state);
 
         assert!(state.trusted, "the trust flag survives the skipped record");
-        assert_eq!(
-            state.pane_manager.window_stack,
-            vec![Window::ConversationTree]
-        );
+        assert!(state.pane_manager.window_stack.is_empty());
         assert_eq!(
             state.pane_manager.view_start(),
             0,
@@ -1289,7 +1273,10 @@ mod tests {
         state.pane_manager.window_states.insert(
             Window::GitLog(7),
             WindowState {
-                scroll: 4,
+                scroll: crate::tui::widgets::scrollbar::Scroll {
+                    offset: 4,
+                    ..Default::default()
+                },
                 pane_size: PaneSize::Third,
                 ..Default::default()
             },

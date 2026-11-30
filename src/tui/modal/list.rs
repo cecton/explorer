@@ -1,18 +1,22 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
-/// The painters of the modal lists, kept across frames: a `FuzzyPicker` owns a matcher
-/// (a zeroed allocation of about 135 KB) and the parsed query, so a frame must not make one.
-pub struct ModalPainters {
+/// What the modals keep across frames: a `FuzzyPicker` owns a matcher (a zeroed allocation
+/// of about 135 KB) and the parsed query, so a frame must not make one; the conversation
+/// panel keeps its hit-test caches.
+pub struct ModalComponents {
+    /// The conversation panel's layout caches: what its last frame showed, for the clicks.
+    pub tree: crate::tui::modal::conversation_tree::ConversationTreeComponent,
     paths: crate::tui::widgets::fuzzy_picker::FuzzyPicker,
     plain: crate::tui::widgets::fuzzy_picker::FuzzyPicker,
 }
 
-impl ModalPainters {
+impl ModalComponents {
     pub fn new() -> Self {
         use crate::tui::widgets::fuzzy_picker::FuzzyPicker;
         use crate::util::fuzzy::Kind;
         Self {
+            tree: crate::tui::modal::conversation_tree::ConversationTreeComponent::new(),
             paths: FuzzyPicker::new(Kind::Paths),
             plain: FuzzyPicker::new(Kind::Plain),
         }
@@ -80,10 +84,10 @@ pub(crate) fn paint_rows(
 /// A wheel outside the modal's list moves nothing: the panes behind it are out of reach.
 pub(crate) fn wheel_outside(state: &crate::tui::state::AppState, input_event: &InputEvent) -> bool {
     matches!(input_event, InputEvent::Mouse(mouse)
-        if !state.modal_list.is_some_and(|list| list.contains(mouse.pos)))
+        if !state.modal_area.is_some_and(|list| list.contains(mouse.pos)))
 }
 
 /// The rows the open modal's list shows at once: the page a PageUp/PageDown moves by.
 pub(crate) fn page_size(state: &crate::tui::state::AppState) -> usize {
-    state.modal_list.map_or(0, |list| list.rows)
+    state.modal_area.map_or(0, |list| list.rows)
 }

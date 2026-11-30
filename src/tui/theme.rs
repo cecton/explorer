@@ -129,6 +129,9 @@ pub struct Ui {
     pub overlay_selected_fg: Color,
     /// The modal's frame: `ui.window` fg, then `dim`, else a constant.
     pub overlay_border: Color,
+    /// The surface of the conversation panel, which has no frame to mark it out: `overlay`,
+    /// then `statusline_bg`, then `prompt`, taking the first that is not `background`.
+    pub panel: Color,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -267,6 +270,9 @@ impl HelixTheme {
         // `ui.window` is the border of Helix's own popups. Twenty-four bundled themes paint
         // it the popup's color, and ten give the popup the background color, where the frame
         // is the only thing that tells the modal apart from the panes: it always has a color.
+        let prompt = bg("ui.cursorline")
+            .or_else(|| bg("ui.cursorline.primary"))
+            .unwrap_or(statusline_bg);
         let mut overlay_border = fg("ui.window").unwrap_or(dim);
         if overlay_border == overlay {
             overlay_border = dim;
@@ -274,6 +280,10 @@ impl HelixTheme {
         if overlay_border == overlay {
             overlay_border = DEFAULT_OVERLAY_BORDER;
         }
+        let panel = [overlay, statusline_bg, prompt]
+            .into_iter()
+            .find(|color| *color != background)
+            .unwrap_or(DEFAULT_STATUSLINE_BG);
         Ui {
             background,
             text,
@@ -289,9 +299,7 @@ impl HelixTheme {
             warning: fg("warning").unwrap_or(DEFAULT_WARNING_FG),
             statusline_fg: fg("ui.statusline").unwrap_or(DEFAULT_STATUSLINE_FG),
             statusline_bg,
-            prompt: bg("ui.cursorline")
-                .or_else(|| bg("ui.cursorline.primary"))
-                .unwrap_or(statusline_bg),
+            prompt,
             input: bg("ui.help").unwrap_or(background),
             ruler,
             scroll_track,
@@ -301,6 +309,7 @@ impl HelixTheme {
             overlay_selected,
             overlay_selected_fg: fg("ui.menu.selected").unwrap_or(text),
             overlay_border,
+            panel,
         }
     }
 
@@ -635,5 +644,16 @@ mod tests {
             assert_ne!(ui.overlay_selected, ui.overlay, "{name}: selection bar");
             assert_ne!(ui.overlay_border, ui.overlay, "{name}: frame");
         }
+    }
+
+    /// The conversation panel has no frame, so its surface alone tells it from the panes.
+    #[test]
+    fn every_bundled_theme_paints_a_visible_panel() {
+        for name in HelixTheme::theme_names() {
+            let theme = theme(name);
+            assert_ne!(theme.ui.panel, theme.ui.background, "{name}: panel surface");
+        }
+        let unstyled = HelixTheme::build("test", "");
+        assert_ne!(unstyled.ui.panel, unstyled.ui.background);
     }
 }

@@ -159,7 +159,6 @@ pub(crate) fn open_windows_results(
             | Window::GitLog(_)
             | Window::CommitDiff(_)
             | Window::Report(_)
-            | Window::ConversationTree
             | Window::Discussion(_) => true,
         };
         if listed && seen.insert(*window) {
@@ -263,7 +262,6 @@ fn row_text(
 ) -> crate::tui::widgets::fuzzy_picker::PickerRow {
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
-    use crate::tui::panes::conversation_tree::ConversationTreeComponent;
     use crate::tui::panes::discussion::DiscussionComponent;
     use crate::tui::panes::git_log::GitLogPaneComponent;
     use crate::tui::panes::report_pane::ReportComponent;
@@ -292,9 +290,6 @@ fn row_text(
         ),
         Window::CommitDiff(id) => {
             PickerRow::accented(CommitDiffPaneComponent::title(state, *id), accents.git)
-        }
-        Window::ConversationTree => {
-            PickerRow::accented(ConversationTreeComponent::title(state), accents.agent)
         }
         Window::Discussion(id) => {
             PickerRow::accented(DiscussionComponent::title(state, *id), accents.agent)
@@ -325,7 +320,6 @@ mod tests {
             Window::Discussion(2),
             Window::FilePreview(FileKey(0)),
             Window::Terminal(3),
-            Window::ConversationTree,
             Window::GitLog(1),
             Window::Report(5),
             Window::FilePreview(FileKey(1)), // removed -> excluded
@@ -339,7 +333,6 @@ mod tests {
                 Window::Discussion(2),
                 Window::FilePreview(FileKey(0)),
                 Window::Terminal(3),
-                Window::ConversationTree,
                 Window::GitLog(1),
                 Window::Report(5),
             ],
@@ -367,11 +360,11 @@ mod tests {
     fn an_empty_query_lists_the_open_windows() {
         use crate::tui::pane_manager::Window;
         let files = vec![live_file("src/main.rs")];
-        let stack = vec![Window::ConversationTree];
+        let stack = vec![Window::Report(1)];
         let root = camino::Utf8PathBuf::from("/repo");
         assert_eq!(
             run_file_name_match("", &files, &root, &stack),
-            vec![Window::ConversationTree]
+            vec![Window::Report(1)]
         );
     }
 }

@@ -133,7 +133,7 @@ pub(super) fn handle(
                 crate::tui::panes::git_log::list::prune_commit_caches(state);
             }
             AppSignal::ConversationsLoaded => {
-                crate::tui::panes::conversation_tree::conversations_loaded(
+                crate::tui::modal::conversation_tree::conversations_loaded(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                 );
@@ -168,8 +168,9 @@ pub(super) fn handle(
             AppSignal::TurnTick => {
                 state.spinner_tick =
                     (state.spinner_tick + 1) % crate::agent::turn::SPINNER.len() as u8;
+                let tree_open = state.modal == Some(Modal::ConversationTree);
                 let visible = state.pane_manager.visible();
-                if !tick_repaints(!state.running_turns.is_empty(), visible) {
+                if !tick_repaints(!state.running_turns.is_empty(), tree_open, visible) {
                     propagation = EventPropagation::Consumed;
                 }
             }
@@ -270,16 +271,18 @@ pub(super) fn handle(
 }
 
 /// Whether a `TurnTick` changes anything on screen: only a running turn animates, and
-/// only the conversation tree and a Discussion show it.
-fn tick_repaints(turn_running: bool, visible: &[crate::tui::pane_manager::PaneSlot]) -> bool {
+/// only the conversation tree panel and a Discussion show it.
+fn tick_repaints(
+    turn_running: bool,
+    tree_open: bool,
+    visible: &[crate::tui::pane_manager::PaneSlot],
+) -> bool {
     use crate::tui::pane_manager::Window;
     turn_running
-        && visible.iter().any(|slot| {
-            matches!(
-                slot.window,
-                Window::ConversationTree | Window::Discussion(_)
-            )
-        })
+        && (tree_open
+            || visible
+                .iter()
+                .any(|slot| matches!(slot.window, Window::Discussion(_))))
 }
 
 #[cfg(test)]
@@ -297,16 +300,15 @@ mod tests {
 
     #[test]
     fn a_tick_repaints_only_for_a_running_turn_shown_by_the_tree_or_a_discussion() {
-        assert!(tick_repaints(true, &[slot(Window::Discussion(1))]));
-        assert!(tick_repaints(
-            true,
-            &[slot(Window::GitLog(1)), slot(Window::ConversationTree)]
-        ));
+        assert!(tick_repaints(true, false, &[slot(Window::Discussion(1))]));
+        assert!(tick_repaints(true, true, &[slot(Window::GitLog(1))]));
         assert!(!tick_repaints(
             true,
+            false,
             &[slot(Window::GitLog(1)), slot(Window::Terminal(2))]
         ));
-        assert!(!tick_repaints(true, &[]));
-        assert!(!tick_repaints(false, &[slot(Window::Discussion(1))]));
+        assert!(!tick_repaints(true, false, &[]));
+        assert!(!tick_repaints(false, true, &[]));
+        assert!(!tick_repaints(false, false, &[slot(Window::Discussion(1))]));
     }
 }

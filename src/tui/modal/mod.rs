@@ -2,6 +2,7 @@
 use r3bl_tui::*;
 
 pub(crate) mod branch_picker;
+pub(crate) mod conversation_tree;
 pub(crate) mod list;
 pub(crate) mod model_picker;
 pub(crate) mod theme_picker;
@@ -13,7 +14,6 @@ pub(crate) mod window_picker;
 /// window stack. It paints at [`ZOrder::High`], above the frame the panes and the status bar
 /// already painted, and while it is open no pane sees an event at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)] // each variant names the picker it shows
 pub enum Modal {
     /// The fuzzy picker of open windows and, once a query is typed, of files by name.
     WindowPicker,
@@ -23,6 +23,8 @@ pub enum Modal {
     ModelPicker(crate::tui::state::ModelPickerPurpose),
     /// The branch picker of the git log window with this id: HEAD, then every branch and tag.
     BranchPicker(usize),
+    /// The conversation tree: a frameless panel over one column rather than a centred box.
+    ConversationTree,
 }
 
 impl Modal {
@@ -33,6 +35,7 @@ impl Modal {
             Modal::ThemePicker => "Themes",
             Modal::ModelPicker(_) => "Model",
             Modal::BranchPicker(_) => "Branches",
+            Modal::ConversationTree => "Conversations",
         }
     }
 
@@ -44,6 +47,9 @@ impl Modal {
             Modal::ThemePicker => "Esc:Cancel  Enter:Save",
             Modal::ModelPicker(_) => "Esc:Cancel  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
+            Modal::ConversationTree => {
+                "Esc,Tab:Close  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
+            }
         }
     }
 
@@ -79,7 +85,7 @@ impl Modal {
     pub fn close(state: &mut crate::tui::state::AppState) {
         Self::revert_previewed_theme(state);
         state.modal = None;
-        state.modal_list = None;
+        state.modal_area = None;
         state.window_picker.reset();
         state.theme_picker.reset();
         state.model_picker.reset();
@@ -103,6 +109,7 @@ pub fn dispatch(
     state: &mut crate::tui::state::AppState,
     input_event: InputEvent,
     window_picker_senders: crate::tui::modal::window_picker::Senders<'_>,
+    tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
     main_tx: crate::signal::MainTx,
 ) {
     use crate::tui::modal::branch_picker;
@@ -119,6 +126,9 @@ pub fn dispatch(
         }
         Some(Modal::BranchPicker(window_id)) => {
             branch_picker::handle(state, &input_event, window_id, main_tx)
+        }
+        Some(Modal::ConversationTree) => {
+            crate::tui::modal::conversation_tree::handle(state, tree, input_event, main_tx)
         }
         None => {}
     }
@@ -252,7 +262,7 @@ impl ModalBox {
 /// no modal is open. This is the one place modals are painted.
 pub fn render(
     state: &mut crate::tui::state::AppState,
-    painters: &mut crate::tui::modal::list::ModalPainters,
+    components: &mut crate::tui::modal::list::ModalComponents,
     surface: VPSize,
 ) -> Option<RenderOpIRVec> {
     use crate::tui::widgets::title_row::BarColors;
@@ -263,11 +273,18 @@ pub fn render(
         Modal::ThemePicker => state.theme_picker.results.len(),
         Modal::ModelPicker(_) => state.model_picker.results.len(),
         Modal::BranchPicker(_) => state.branch_picker.results.len(),
+        Modal::ConversationTree => {
+            return Some(crate::tui::modal::conversation_tree::render(
+                state,
+                &mut components.tree,
+                surface,
+            ));
+        }
     };
     // An empty list keeps one row, where "No results" or the reason for it is painted.
     let box_ = ModalBox::for_modal(surface, results.max(1));
     let list = box_.list_box();
-    state.modal_list = Some(list);
+    state.modal_area = Some(list);
     let mut ops = box_.render_frame(
         state.theme.ui.overlay,
         state.theme.ui.overlay_border,
@@ -279,6 +296,7 @@ pub fn render(
         Modal::ThemePicker => (&mut state.theme_picker.query, ""),
         Modal::ModelPicker(_) => (&mut state.model_picker.query, "Model: "),
         Modal::BranchPicker(_) => (&mut state.branch_picker.query, "Branch: "),
+        Modal::ConversationTree => return None,
     };
     crate::tui::widgets::title_row::render_input_title(
         &mut ops,
@@ -292,17 +310,18 @@ pub fn render(
 
     let rows = match &modal {
         Modal::WindowPicker => {
-            crate::tui::modal::window_picker::render(state, painters.of(Kind::Paths), &list)
+            crate::tui::modal::window_picker::render(state, components.of(Kind::Paths), &list)
         }
         Modal::ThemePicker => {
-            crate::tui::modal::theme_picker::render(state, painters.of(Kind::Plain), &list)
+            crate::tui::modal::theme_picker::render(state, components.of(Kind::Plain), &list)
         }
         Modal::ModelPicker(_) => {
-            crate::tui::modal::model_picker::render(state, painters.of(Kind::Plain), &list)
+            crate::tui::modal::model_picker::render(state, components.of(Kind::Plain), &list)
         }
         Modal::BranchPicker(_) => {
-            crate::tui::modal::branch_picker::render(state, painters.of(Kind::Plain), &list)
+            crate::tui::modal::branch_picker::render(state, components.of(Kind::Plain), &list)
         }
+        Modal::ConversationTree => return None,
     };
     ops.list.extend(rows.list);
     Some(ops)
@@ -566,17 +585,18 @@ mod tests {
     /// the page size the keys will page by kept for the events that follow.
     #[test]
     fn the_frame_paints_the_open_modal_over_the_panes() {
-        use crate::tui::modal::list::ModalPainters;
+        use crate::tui::modal::list::ModalComponents;
         use crate::tui::modal::theme_picker;
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         theme_picker::open(&mut state);
 
         let screen = size(60, 30);
         assert_eq!(state.modal, Some(Modal::ThemePicker));
-        let ops = render(&mut state, &mut ModalPainters::new(), screen).expect("the modal paints");
+        let ops =
+            render(&mut state, &mut ModalComponents::new(), screen).expect("the modal paints");
         let modal = ModalBox::for_modal(screen, state.theme_picker.results.len());
-        assert_eq!(state.modal_list, Some(modal.list_box()));
+        assert_eq!(state.modal_area, Some(modal.list_box()));
 
         let pane_style = crate::tui::theme::Color::from_u8(255, 255, 255)
             .on(crate::tui::theme::Color::from_u8(0, 0, 0));
@@ -614,7 +634,7 @@ mod tests {
 
     /// The first row of the list, read back as text.
     fn list_row_text(state: &AppState, screen: VPSize, ops: RenderOpIRVec) -> String {
-        let list = state.modal_list.expect("the list was painted");
+        let list = state.modal_area.expect("the list was painted");
         let mut pipeline = render_pipeline!();
         pipeline.push(ZOrder::High, ops);
         let top = list.origin.row_index.as_u16();
@@ -626,14 +646,14 @@ mod tests {
 
     #[test]
     fn a_modal_with_no_result_says_so() {
-        use crate::tui::modal::list::ModalPainters;
+        use crate::tui::modal::list::ModalComponents;
         use crate::tui::modal::theme_picker;
         let mut state = AppState::blank_for_test();
         theme_picker::open(&mut state);
         state.theme_picker.results.clear();
         state.theme_picker.selected = None;
         let screen = size(60, 30);
-        let ops = render(&mut state, &mut ModalPainters::new(), screen).expect("paints");
+        let ops = render(&mut state, &mut ModalComponents::new(), screen).expect("paints");
         assert!(
             list_row_text(&state, screen, ops).contains("No results"),
             "the list keeps one row for the message"
@@ -642,7 +662,7 @@ mod tests {
 
     #[test]
     fn the_model_picker_with_nothing_to_offer_says_why() {
-        use crate::tui::modal::list::ModalPainters;
+        use crate::tui::modal::list::ModalComponents;
         let mut state = AppState::blank_for_test();
         Modal::open(
             &mut state,
@@ -650,7 +670,7 @@ mod tests {
         );
         state.model_picker.results.clear();
         let screen = size(100, 30);
-        let ops = render(&mut state, &mut ModalPainters::new(), screen).expect("paints");
+        let ops = render(&mut state, &mut ModalComponents::new(), screen).expect("paints");
         assert!(
             list_row_text(&state, screen, ops).contains("No endpoint"),
             "the explanation is painted, not a list of zero rows"
@@ -679,7 +699,7 @@ mod tests {
     fn a_dispatch_keeps_the_event_inside_the_modal() {
         use crate::tui::modal::theme_picker;
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         theme_picker::open(&mut state);
         let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
         let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -692,6 +712,7 @@ mod tests {
                     generation: &generation,
                     results_tx: &results_tx,
                 },
+                &mut crate::tui::modal::conversation_tree::ConversationTreeComponent::new(),
                 main_tx.clone(),
             );
         };
@@ -707,7 +728,7 @@ mod tests {
         assert_eq!(state.modal, Some(Modal::ThemePicker));
         assert_eq!(
             state.pane_manager.focused_window,
-            Some(Window::ConversationTree),
+            Some(Window::Report(0)),
             "a pane key never reaches the panes"
         );
 
@@ -720,7 +741,7 @@ mod tests {
         assert!(state.modal.is_none(), "Esc is the only way out");
         assert_eq!(
             state.pane_manager.focused_window,
-            Some(Window::ConversationTree),
+            Some(Window::Report(0)),
             "the keyboard goes back to the window it came from"
         );
     }
@@ -728,10 +749,10 @@ mod tests {
     #[test]
     fn opening_a_modal_releases_the_keyboard_and_a_selection() {
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         state.terminal_grabbed = true;
         state.mouse_drag_active = true;
-        state.input_drag = Some(Window::ConversationTree);
+        state.input_drag = Some(Window::Report(0));
         state.leader_active = true;
 
         Modal::open(&mut state, Modal::ThemePicker);
@@ -741,7 +762,7 @@ mod tests {
         assert!(!state.mouse_drag_active);
         assert!(state.input_drag.is_none());
         assert!(!state.leader_active);
-        assert_eq!(state.modal_origin, Some(Window::ConversationTree));
+        assert_eq!(state.modal_origin, Some(Window::Report(0)));
     }
 
     fn previewing_another_theme(state: &mut AppState) -> String {
@@ -774,17 +795,14 @@ mod tests {
     #[test]
     fn closing_a_modal_returns_the_keyboard_to_the_window_it_opened_over() {
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         Modal::open(&mut state, Modal::WindowPicker);
         Modal::close(&mut state);
 
         assert!(state.modal.is_none());
-        assert_eq!(
-            state.pane_manager.focused_window,
-            Some(Window::ConversationTree)
-        );
+        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
         assert!(state.modal_origin.is_none());
-        assert!(state.modal_list.is_none());
+        assert!(state.modal_area.is_none());
     }
 
     /// The window the modal opened over can be closed from behind it: the keyboard is not
@@ -792,7 +810,7 @@ mod tests {
     #[test]
     fn closing_a_modal_over_a_closed_window_leaves_the_focus_alone() {
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         crate::tui::focus::focus_window(&mut state, Window::Report(0));
         Modal::open(&mut state, Modal::WindowPicker);
         state.pane_manager.remove_window(&Window::Report(0));
@@ -805,7 +823,7 @@ mod tests {
     #[test]
     fn a_modal_opened_twice_keeps_the_origin_of_the_first_one() {
         let mut state = AppState::blank_for_test();
-        crate::tui::focus::focus_window(&mut state, Window::ConversationTree);
+        crate::tui::focus::focus_window(&mut state, Window::Report(0));
         Modal::open(&mut state, Modal::ThemePicker);
         Modal::open(
             &mut state,
@@ -815,6 +833,6 @@ mod tests {
             state.modal,
             Some(Modal::ModelPicker(ModelPickerPurpose::Window(1)))
         );
-        assert_eq!(state.modal_origin, Some(Window::ConversationTree));
+        assert_eq!(state.modal_origin, Some(Window::Report(0)));
     }
 }

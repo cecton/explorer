@@ -1,7 +1,7 @@
 ---
 title: Fuzzy matching: one matcher, three kinds
 summary: The one fuzzy matcher: the three kinds and why they read bytes or chars, why `Utf32Str::new` is avoided, and the query reused across calls.
-refs: src/util/fuzzy.rs, Kind, Query, ranked, match_indices, score_and_occurrences, haystack, src/tui/panes/conversation_tree/filter.rs, src/tui/modal/window_picker.rs
+refs: src/util/fuzzy.rs, Kind, Query, ranked, match_indices, score_and_occurrences, haystack, src/tui/modal/conversation_tree/filter.rs, src/tui/modal/window_picker.rs
 ---
 
 `src/util/fuzzy.rs` is the one fuzzy matcher, and its `Kind` says how a query reads its candidates — not cosmetically, but because nucleo scores the same text differently over bytes and over chars, so each kind keeps the ranking its callers always had.

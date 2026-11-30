@@ -1,0 +1,1244 @@
+//! The conversation tree as a modal: a frameless panel over one whole column of panes.
+//!
+//! Which column it covers follows where the keyboard was: opened from the first visible
+//! column it stands over the last one, so the pane being worked in stays in view, and from
+//! any other column it stands over the first. The panel is told apart from the panes by
+//! `Ui::panel` and by a rule on the side facing them, not by a frame.
+#[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
+use r3bl_tui::*;
+use std::collections::HashSet;
+use std::time::Instant;
+
+pub(crate) mod filter;
+pub(crate) mod input;
+pub(crate) mod layout;
+pub(crate) mod render;
+
+#[cfg(test)]
+pub(crate) mod test_support;
+
+#[derive(Default)]
+pub struct ConversationTreeComponent {
+    content_origin_row: usize,
+    content_origin_col: usize,
+    /// Columns the rows were painted in: the panel's scrollbar and rule are not rows.
+    content_width: usize,
+    /// Row index shown on each visible content line, for mouse hit-testing.
+    line_rows: Vec<usize>,
+    /// Clickable commit label of each visible line as `(start column, width)`:
+    /// `Some` only on a head line whose node has commits.
+    label_zones: Vec<Option<(usize, usize)>>,
+    /// Selection as of the last render; a change re-anchors the scroll onto it.
+    shown_selection: Option<crate::tui::state::RowTarget>,
+    /// Time and row of the last click, to recognize a double click.
+    last_click: Option<(Instant, usize)>,
+    /// The filter's last answer, so a frame that changes neither the query nor the tree
+    /// does not run it again.
+    filter_cache: filter::FilterCache,
+    pub(crate) scrollbar: crate::tui::widgets::scrollbar::Scrollbar,
+}
+
+impl ConversationTreeComponent {
+    const TITLE: &str = "Conversations";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn title(state: &crate::tui::state::AppState) -> String {
+        // The tree is where a conversation starts, so it is where the repository says
+        // whether one can: its title carries that instead of a status-bar segment.
+        let name = if state.trusted {
+            Self::TITLE.to_string()
+        } else {
+            format!("{} (untrusted)", Self::TITLE)
+        };
+        if state.tree_view.filtering() {
+            format!("{name} — {}", state.tree_view.query.text().trim())
+        } else {
+            name
+        }
+    }
+
+    /// The rows the panel shows, and what matched in them while a filter holds a word.
+    pub(crate) fn rows(
+        &mut self,
+        state: &crate::tui::state::AppState,
+    ) -> (Vec<layout::TreeRow>, std::sync::Arc<[filter::FilterMatch]>) {
+        let tree = state.conversations.read();
+        layout::rows(state, &tree, &mut self.filter_cache)
+    }
+
+    /// Asks the summary model again for an untitled node the cursor just landed on.
+    fn retitle_selected(
+        state: &mut crate::tui::state::AppState,
+        main_tx: crate::signal::MainTx,
+        id: crate::conversation::NodeId,
+    ) {
+        use crate::signal::AppSignal;
+        let Some(backend) = state
+            .agent
+            .summary_model
+            .as_ref()
+            .and_then(|summary| state.agent.backend(summary))
+        else {
+            return;
+        };
+        let (node_dir, session, meta) = {
+            let tree = state.conversations.read();
+            let Some(node) = tree.node(&id) else { return };
+            let Some(node_dir) = tree.node_dir(&id) else {
+                return;
+            };
+            let has_reply = || {
+                crate::conversation::files::has_content(&crate::conversation::files::read_reply(
+                    &node_dir,
+                ))
+            };
+            if !needs_retitle(&id, node, has_reply, &state.tree_view.retitling) {
+                return;
+            }
+            let session = tree
+                .lineage(&id)
+                .first()
+                .unwrap_or(&id)
+                .as_str()
+                .to_string();
+            (node_dir, session, node.meta.clone())
+        };
+        state.tree_view.retitling.insert(id.clone());
+        let root = state.root.clone();
+        tokio::spawn(async move {
+            crate::agent::turn::title::retitle(
+                &id,
+                &node_dir,
+                &session,
+                &root,
+                meta.head_before,
+                meta.head_after,
+                &backend,
+                &main_tx,
+            )
+            .await;
+            crate::signal::send(&main_tx, AppSignal::NodeRetitleEnded { node: id });
+        });
+    }
+
+    pub(crate) fn render_title_row(
+        &self,
+        ops: &mut RenderOpIRVec,
+        pane_box: &FlexBox,
+        focused: bool,
+        state: &mut crate::tui::state::AppState,
+    ) -> usize {
+        if !state.tree_view.search_active {
+            let title = Self::title(state);
+            crate::tui::widgets::title_row::render_pane_title(
+                ops,
+                pane_box,
+                &title,
+                false,
+                &state.theme,
+                focused,
+            );
+            return 1;
+        }
+        let colors = crate::tui::widgets::title_row::BarColors::in_pane(focused, &state.theme);
+        crate::tui::widgets::title_row::render_input_title(
+            ops,
+            pane_box,
+            &mut state.tree_view.query,
+            "/",
+            focused,
+            colors,
+            1,
+        )
+    }
+
+    /// Handles one event of the open panel, and asks again for the title of a node the
+    /// event moved the selection onto.
+    pub(crate) fn handle(
+        &mut self,
+        state: &mut crate::tui::state::AppState,
+        main_tx: crate::signal::MainTx,
+        input_event: InputEvent,
+    ) {
+        use crate::tui::state::RowTarget;
+        let before = state.tree_view.selected.clone();
+        self.handle_input(state, main_tx.clone(), input_event);
+        if state.tree_view.selected != before
+            && let Some(RowTarget::Node(id)) = state.tree_view.selected.clone()
+        {
+            Self::retitle_selected(state, main_tx, id);
+        }
+    }
+}
+
+/// Whether an untitled finished node has something to describe and no retitle is running.
+/// `has_reply` is asked last, and only when neither the status nor the commits have
+/// already answered: asking costs a read of the node's reply.
+fn needs_retitle(
+    id: &crate::conversation::NodeId,
+    node: &crate::conversation::Node,
+    has_reply: impl FnOnce() -> bool,
+    retitling: &HashSet<crate::conversation::NodeId>,
+) -> bool {
+    use crate::conversation::NodeStatus;
+    node.title.is_none()
+        && node.meta.status != Some(NodeStatus::Running)
+        && !retitling.contains(id)
+        && (node.meta.status == Some(NodeStatus::Done)
+            || !node.meta.commits.is_empty()
+            || has_reply())
+}
+
+/// Drops the state of vanished nodes; each restored Discussion loads or closes.
+pub(crate) fn conversations_loaded(
+    state: &mut crate::tui::state::AppState,
+    main_tx: crate::signal::MainTx,
+) {
+    use crate::tui::pane_manager::Window;
+    use crate::tui::panes::discussion::DiscussionComponent;
+    state.tree_view.loaded = true;
+    let tree = std::sync::Arc::clone(&state.conversations);
+    let tree = tree.read();
+    state
+        .tree_view
+        .expanded
+        .retain(|id| tree.node(id).is_some());
+    state
+        .discussion_highlights
+        .retain(|id, _| tree.node(id).is_some());
+    let restored: Vec<(usize, bool)> = state
+        .discussions
+        .iter()
+        .filter_map(|(id, discussion)| {
+            let node = discussion.node.as_ref()?;
+            Some((*id, tree.node(node).is_some()))
+        })
+        .collect();
+    for (id, exists) in restored {
+        if exists {
+            DiscussionComponent::load_content(state, main_tx.clone(), id);
+        } else {
+            crate::tui::focus::close_window(state, Window::Discussion(id));
+        }
+    }
+}
+
+/// The side of the panel its rule is drawn on: the one facing the columns left uncovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Left,
+    Right,
+}
+
+/// Where the panel stands: the whole column it covers, and the side of it that has a rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Panel {
+    pub area: crate::tui::modal::ModalBox,
+    pub edge: Option<Edge>,
+}
+
+impl Panel {
+    /// The panel for a frame: over the last visible column when `origin` is in the first
+    /// one, over the first column otherwise. With one visible column, or none, it covers
+    /// all of `surface`.
+    pub(crate) fn place(
+        visible: &[crate::tui::pane_manager::PaneSlot],
+        origin: Option<crate::tui::pane_manager::Window>,
+        surface: VPSize,
+    ) -> Self {
+        let column_of = |slot: &crate::tui::pane_manager::PaneSlot| {
+            slot.box_
+                .style_adjusted_bounds
+                .origin_pos
+                .col_index
+                .as_usize()
+        };
+        let width_of = |slot: &crate::tui::pane_manager::PaneSlot| {
+            slot.box_
+                .style_adjusted_bounds
+                .bounds_size
+                .col_width
+                .as_usize()
+        };
+        let rows = surface.row_height.as_usize();
+        let whole = Self {
+            area: crate::tui::modal::ModalBox {
+                origin: vp_col(0) + vp_row(0),
+                width: surface.col_width.as_usize(),
+                rows,
+            },
+            edge: None,
+        };
+        let (Some(first), Some(last)) = (
+            visible.iter().map(column_of).min(),
+            visible.iter().map(column_of).max(),
+        ) else {
+            return whole;
+        };
+        if first == last {
+            return whole;
+        }
+        let from_first = visible
+            .iter()
+            .any(|slot| Some(slot.window) == origin && column_of(slot) == first);
+        let (column, edge) = if from_first {
+            (last, Edge::Left)
+        } else {
+            (first, Edge::Right)
+        };
+        let width = visible
+            .iter()
+            .filter(|slot| column_of(slot) == column)
+            .map(width_of)
+            .max()
+            .unwrap_or(0);
+        Self {
+            area: crate::tui::modal::ModalBox {
+                origin: vp_col(column as u16) + vp_row(0),
+                width,
+                rows,
+            },
+            edge: Some(edge),
+        }
+    }
+
+    /// The column of the panel the rule leaves free for the tree: its origin and width.
+    fn content(&self) -> (VPPos, usize) {
+        let area = self.area;
+        match self.edge {
+            Some(Edge::Left) => (area.origin + vp_col(1), area.width.saturating_sub(1)),
+            Some(Edge::Right) => (area.origin, area.width.saturating_sub(1)),
+            None => (area.origin, area.width),
+        }
+    }
+}
+
+/// Opens the panel unarmed: Tab and Esc close it without the tree's keys, so a `d` armed
+/// before a close must not survive into the next opening.
+pub(crate) fn open(state: &mut crate::tui::state::AppState) {
+    use crate::tui::modal::Modal;
+    state.tree_view.armed_delete = None;
+    state.tree_view.notice = None;
+    Modal::open(state, Modal::ConversationTree);
+}
+
+/// Closes the panel, ending the `/` filter as Enter does: the query stays applied, and the
+/// next opening shows the tree rather than the half-typed line. The bar of the panel is in
+/// [`crate::tui::modal::list::ModalComponents`], out of reach of the state, and it drops a
+/// drag of its own accord on the press that follows a lost release.
+pub(crate) fn close(state: &mut crate::tui::state::AppState) {
+    use crate::tui::modal::Modal;
+    state.tree_view.search_active = false;
+    state.tree_view.before_search = None;
+    Modal::close(state);
+}
+
+/// What `leader_chord` found: whether `key` is part of a leader chord at all, and whether it
+/// is the chord that opens the panel — the leader and then the key bound to
+/// [`crate::tui::keymap::Action::OpenConversations`], so the key that opened it closes it.
+/// A leader press arms the wait, and every key of the chord is the chord's: nothing behind
+/// the panel acts on a chord aimed past it.
+fn leader_chord(state: &mut crate::tui::state::AppState, key: &KeyPress) -> (bool, bool) {
+    use crate::tui::keymap::Action;
+    let keymap = &state.keymap;
+    if !state.leader_active {
+        if *key == keymap.leader_key {
+            state.leader_active = true;
+            return (true, false);
+        }
+        return (false, false);
+    }
+    // While armed, every key is the chord's — the leader key too: pressed twice it is the
+    // chord the panes read as GrabTerminal, and re-arming it here would swallow the key
+    // after the chord as well.
+    state.leader_active = false;
+    let closes = keymap.leader_action(key) == Some(Action::OpenConversations);
+    (true, closes)
+}
+
+/// Closes the panel on Tab, on Esc once no filter is left to clear, on the leader chord that
+/// opened it, and on a press outside it. The bar takes the pointer over its column, and every
+/// event of a drag wherever it lands; every other event is the tree's. The open search input
+/// takes the pointer first, so a selection dragged out of the panel still ends. A press outside
+/// only closes: passing it on would focus a pane while the panel is still up.
+pub(crate) fn handle(
+    state: &mut crate::tui::state::AppState,
+    tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
+    input_event: InputEvent,
+    main_tx: crate::signal::MainTx,
+) {
+    let outside = |state: &crate::tui::state::AppState, pos| {
+        !state.modal_area.is_some_and(|area| area.contains(pos))
+    };
+    if let InputEvent::Keyboard(key) = &input_event
+        && let (chord, closes) = leader_chord(state, key)
+        && chord
+    {
+        if closes {
+            close(state);
+        }
+        return;
+    }
+    // Anything but a chord ends the wait, as it does in the panes: the leader armed for one
+    // key, and this event is not one of its keys.
+    state.leader_active = false;
+    match &input_event {
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(SpecialKey::Tab),
+        }) => close(state),
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(SpecialKey::Esc),
+        }) if !state.tree_view.search_active && !state.tree_view.filtering() => close(state),
+        InputEvent::Mouse(mouse)
+            if state.tree_view.search_active && state.tree_view.query.handle_mouse(mouse) => {}
+        // A press on the bar disarms what the tree would have disarmed, as the tree takes every
+        // press.
+        InputEvent::Mouse(mouse) if tree.scrollbar.takes(mouse) => {
+            if matches!(mouse.kind, MouseInputKind::MouseDown(_)) {
+                state.tree_view.notice = None;
+                state.tree_view.armed_delete = None;
+            }
+            let scroll = state.tree_view.scroll;
+            let wheel = crate::tui::pane_manager::WHEEL_STEP;
+            if let Some(target) = tree.scrollbar.handle(mouse, scroll, wheel) {
+                state.tree_view.scroll.scroll_to(target);
+            }
+        }
+        InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::MouseDown(_),
+            pos,
+            ..
+        }) if outside(state, *pos) => close(state),
+        InputEvent::Mouse(mouse) if outside(state, mouse.pos) => {}
+        _ => tree.handle(state, main_tx, input_event),
+    }
+}
+
+/// Paints the panel: its column filled with `Ui::panel`, the title row, the tree and its
+/// scrollbar, then the rule on the side facing the panes.
+pub(crate) fn render(
+    state: &mut crate::tui::state::AppState,
+    tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
+    surface: VPSize,
+) -> RenderOpIRVec {
+    let panel = Panel::place(state.pane_manager.visible(), state.modal_origin, surface);
+    state.modal_area = Some(panel.area);
+    let surface_color = state.theme.ui.panel;
+    let rule_color = if state.theme.ui.dim == surface_color {
+        state.theme.ui.overlay_border
+    } else {
+        state.theme.ui.dim
+    };
+    let area = panel.area;
+    let mut ops = RenderOpIRVec::new();
+    let fill = surface_color.on(surface_color);
+    for offset in 0..area.rows {
+        ops += RenderOpCommon::MoveCursorPositionAbs(area.origin + vp_row(offset as u16));
+        ops += RenderOpCommon::ApplyColors(Some(fill));
+        ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(area.width).into(), Some(fill));
+    }
+
+    let (origin, width) = panel.content();
+    let title_box = FlexBox {
+        style_adjusted_bounds: VPBoundingBox::new(
+            origin,
+            vp_width(width as u16) + vp_height(1.min(area.rows) as u16),
+        ),
+        ..FlexBox::default()
+    };
+    let title_rows = tree.render_title_row(&mut ops, &title_box, true, state);
+    let body_rows = area.rows.saturating_sub(title_rows);
+    if width >= 2 && body_rows > 0 {
+        let body_origin = origin + vp_row(title_rows as u16);
+        ops.list.extend(
+            tree.render_pane(
+                state,
+                body_origin,
+                vp_width(width as u16 - 1) + vp_height(body_rows as u16),
+                surface_color,
+            )
+            .list,
+        );
+        let scroll = state.tree_view.scroll;
+        tree.scrollbar
+            .set_track(crate::tui::widgets::scrollbar::Track {
+                origin_row: body_origin.row_index.as_usize(),
+                origin_col: body_origin.col_index.as_usize(),
+                cols: width,
+                first_row: 0,
+                rows: body_rows,
+            });
+        tree.scrollbar.render(&mut ops, scroll, &state.theme);
+    } else {
+        tree.scrollbar
+            .set_track(crate::tui::widgets::scrollbar::Track::default());
+    }
+
+    if let Some(edge) = panel.edge {
+        let column = match edge {
+            Edge::Left => 0,
+            Edge::Right => area.width.saturating_sub(1),
+        };
+        let rule = rule_color.on(surface_color);
+        for offset in 0..area.rows {
+            ops += RenderOpCommon::MoveCursorPositionAbs(
+                area.origin + vp_col(column as u16) + vp_row(offset as u16),
+            );
+            ops += RenderOpCommon::ApplyColors(Some(rule));
+            ops += RenderOpIR::PaintTextWithAttributes("│".into(), Some(rule));
+        }
+    }
+    ops
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_up_and_down_scroll_the_tree_by_one_row_without_moving_the_selection() {
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (_tmp, tree) = tree_with(&["a1", "a2"]);
+        let mut state = crate::tui::state::AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
+        *state.conversations.write() = tree;
+        state.tree_view.scroll.scroll_max = 100;
+        state.tree_view.scroll.page_size = 10;
+        let mut component = ConversationTreeComponent::new();
+        let selected = state.tree_view.selected.clone();
+        let shift = |key| {
+            InputEvent::Keyboard(KeyPress::WithModifiers {
+                key: Key::SpecialKey(key),
+                mask: ModifierKeysMask::new().with_shift(),
+            })
+        };
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(8);
+        let mut send = |state: &mut crate::tui::state::AppState, key| {
+            component.handle(state, main_tx.clone(), shift(key));
+        };
+
+        send(&mut state, SpecialKey::Down);
+        send(&mut state, SpecialKey::Down);
+        send(&mut state, SpecialKey::Up);
+        assert_eq!(state.tree_view.scroll.offset, 1);
+        send(&mut state, SpecialKey::Up);
+        send(&mut state, SpecialKey::Up);
+        assert_eq!(state.tree_view.scroll.offset, 0);
+        assert_eq!(state.tree_view.selected, selected);
+    }
+
+    #[test]
+    fn the_title_says_the_repository_is_untrusted() {
+        use crate::tui::state::AppState;
+        let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
+        assert_eq!(
+            ConversationTreeComponent::title(&state),
+            "Conversations (untrusted)"
+        );
+        state.trusted = true;
+        assert_eq!(ConversationTreeComponent::title(&state), "Conversations");
+        state.tree_view.query.set_text("queue");
+        state.tree_view.search_active = true;
+        assert_eq!(
+            ConversationTreeComponent::title(&state),
+            "Conversations — queue"
+        );
+    }
+
+    #[test]
+    fn only_finished_untitled_nodes_with_something_to_describe_are_retitled() {
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeStatus;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (_tmp, tree) = tree_with(&["a1"]);
+        let id = NodeId::new("a1");
+        let mut node = tree.node(&id).unwrap().clone();
+        let none = HashSet::new();
+        node.meta.status = Some(NodeStatus::Failed);
+        assert!(!needs_retitle(&id, &node, || false, &none));
+        assert!(needs_retitle(&id, &node, || true, &none));
+        node.meta.commits = vec!["abc".to_string()];
+        assert!(needs_retitle(&id, &node, || false, &none));
+        node.meta.commits.clear();
+        node.meta.status = Some(NodeStatus::Done);
+        assert!(needs_retitle(&id, &node, || false, &none));
+        assert!(!needs_retitle(
+            &id,
+            &node,
+            || false,
+            &HashSet::from([id.clone()])
+        ));
+        node.meta.status = Some(NodeStatus::Running);
+        assert!(!needs_retitle(&id, &node, || true, &none));
+        node.meta.status = Some(NodeStatus::Done);
+        node.title = Some("Titled".to_string());
+        assert!(!needs_retitle(&id, &node, || true, &none));
+    }
+
+    /// The reply is only read when neither the status nor the commits already say the
+    /// node has something to describe, and the common case is a finished turn.
+    #[test]
+    fn a_node_whose_status_already_answers_is_not_asked_for_its_reply() {
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeStatus;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (_tmp, tree) = tree_with(&["a1"]);
+        let id = NodeId::new("a1");
+        let mut node = tree.node(&id).unwrap().clone();
+        let none = HashSet::new();
+        let asked = std::cell::Cell::new(0);
+        let has_reply = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+
+        node.meta.status = Some(NodeStatus::Done);
+        assert!(needs_retitle(&id, &node, has_reply, &none));
+        assert_eq!(asked.get(), 0, "a done turn needs no reply to decide");
+
+        node.meta.status = Some(NodeStatus::Running);
+        assert!(!needs_retitle(&id, &node, has_reply, &none));
+        assert_eq!(asked.get(), 0, "a running turn is never retitled");
+
+        node.meta.status = Some(NodeStatus::Failed);
+        node.meta.commits = vec!["abc".to_string()];
+        assert!(needs_retitle(&id, &node, has_reply, &none));
+        assert_eq!(asked.get(), 0, "commits answer it on their own");
+
+        node.meta.commits.clear();
+        assert!(needs_retitle(&id, &node, has_reply, &none));
+        assert_eq!(
+            asked.get(),
+            1,
+            "a failed turn without commits is asked once"
+        );
+
+        node.title = Some("Titled".to_string());
+        assert!(!needs_retitle(&id, &node, has_reply, &none));
+        assert_eq!(asked.get(), 1, "a titled node is not asked either");
+
+        // A node whose retitle is under way is refused before its reply is looked for:
+        // unlike the title and the status, nothing else in the rule knows about it.
+        node.title = None;
+        node.meta.status = Some(NodeStatus::Failed);
+        assert!(!needs_retitle(
+            &id,
+            &node,
+            has_reply,
+            &HashSet::from([id.clone()])
+        ));
+        assert_eq!(asked.get(), 1, "a node being retitled is not asked");
+    }
+
+    #[tokio::test]
+    async fn a_loaded_tree_prunes_what_vanished_and_closes_its_discussions() {
+        use crate::conversation::NodeId;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        use crate::tui::state::DiscussionState;
+        let (_tmp, tree) = tree_with(&["a1"]);
+        let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
+        *state.conversations.write() = tree;
+        let (kept, gone) = (NodeId::new("a1"), NodeId::new("gone"));
+        state.tree_view.expanded = HashSet::from([kept.clone(), gone.clone()]);
+        for node in [&kept, &gone] {
+            state
+                .discussion_highlights
+                .insert(node.clone(), Default::default());
+        }
+        for (id, node) in [(0, &kept), (1, &gone)] {
+            state.discussions.insert(
+                id,
+                DiscussionState {
+                    node: Some(node.clone()),
+                    ..Default::default()
+                },
+            );
+            state.pane_manager.push_window(Window::Discussion(id));
+        }
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(8);
+
+        conversations_loaded(&mut state, main_tx);
+
+        assert!(state.tree_view.loaded);
+        assert_eq!(state.tree_view.expanded, HashSet::from([kept.clone()]));
+        assert_eq!(
+            state.discussion_highlights.keys().collect::<Vec<_>>(),
+            vec![&kept]
+        );
+        assert!(state.discussions.contains_key(&0));
+        assert!(!state.discussions.contains_key(&1));
+        assert!(
+            !state
+                .pane_manager
+                .window_stack
+                .contains(&Window::Discussion(1))
+        );
+        assert!(
+            state
+                .pane_manager
+                .window_stack
+                .contains(&Window::Discussion(0))
+        );
+    }
+
+    #[test]
+    fn thread_end_is_the_last_reply_before_a_leaf_or_a_fork() {
+        use crate::conversation::NodeId;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (_tmp, tree) = tree_with(&["a1/a2/a3", "b1/b2/b3/c4", "b1/b2/b3/d4", "e1"]);
+        let end = |head: &str| tree.thread_end(&NodeId::new(head));
+        assert_eq!(end("a1"), Some(NodeId::new("a3")));
+        assert_eq!(end("b1"), Some(NodeId::new("b2")));
+        assert_eq!(end("b3"), None);
+        assert_eq!(end("e1"), None);
+    }
+
+    #[test]
+    fn folds_on_the_way_are_the_forks_and_thread_heads() {
+        use crate::conversation::NodeId;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (_tmp, tree) = tree_with(&["a1/a2/a3/b4/b5", "a1/a2/a3/c4"]);
+        let folds = tree.folds_on_the_way(&NodeId::new("b5"));
+        let names: Vec<&str> = folds.iter().map(NodeId::as_str).collect();
+        assert_eq!(names, ["a1", "a3", "b4"]);
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    use crate::tui::modal::Modal;
+    use crate::tui::pane_manager::Window;
+    use crate::tui::state::AppState;
+
+    fn state_with_columns(windows: &[Window], cols: u16) -> AppState {
+        let mut state = AppState::blank_for_test();
+        for window in windows.iter().rev() {
+            state.pane_manager.push_window(*window);
+        }
+        state.pane_manager.relayout(vp_width(cols) + vp_height(20));
+        state
+    }
+
+    fn place(state: &AppState, origin: Window) -> Panel {
+        Panel::place(
+            state.pane_manager.visible(),
+            Some(origin),
+            vp_width(200) + vp_height(20),
+        )
+    }
+
+    #[test]
+    fn the_panel_covers_the_last_column_when_opened_from_the_first() {
+        let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
+        let state = state_with_columns(&windows, 300);
+        let panel = place(&state, Window::Report(1));
+        assert_eq!(panel.edge, Some(Edge::Left));
+        assert_eq!(panel.area.origin.col_index.as_usize(), 200);
+        assert_eq!(panel.area.width, 100);
+        assert_eq!(panel.area.rows, 20);
+    }
+
+    #[test]
+    fn the_panel_covers_the_first_column_from_any_other() {
+        let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
+        let state = state_with_columns(&windows, 300);
+        for origin in [Window::Report(2), Window::Report(3)] {
+            let panel = place(&state, origin);
+            assert_eq!(panel.edge, Some(Edge::Right));
+            assert_eq!(panel.area.origin.col_index.as_usize(), 0);
+        }
+        let none = Panel::place(
+            state.pane_manager.visible(),
+            None,
+            vp_width(300) + vp_height(20),
+        );
+        assert_eq!(none.area.origin.col_index.as_usize(), 0);
+    }
+
+    #[test]
+    fn a_single_column_is_covered_whole_without_a_rule() {
+        let state = state_with_columns(&[Window::Report(1)], 120);
+        let panel = Panel::place(
+            state.pane_manager.visible(),
+            Some(Window::Report(1)),
+            vp_width(120) + vp_height(20),
+        );
+        assert_eq!(panel.edge, None);
+        assert_eq!(panel.area.width, 120);
+        assert_eq!(panel.area.origin.col_index.as_usize(), 0);
+    }
+
+    fn key(key: SpecialKey) -> InputEvent {
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::SpecialKey(key),
+        })
+    }
+
+    fn open_panel() -> (
+        AppState,
+        crate::tui::modal::conversation_tree::ConversationTreeComponent,
+    ) {
+        let mut state = AppState::blank_for_test();
+        crate::tui::focus::focus_window(&mut state, Window::Report(1));
+        open(&mut state);
+        (
+            state,
+            crate::tui::modal::conversation_tree::ConversationTreeComponent::new(),
+        )
+    }
+
+    fn send(
+        state: &mut AppState,
+        tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
+        event: InputEvent,
+    ) {
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(8);
+        handle(state, tree, event, main_tx);
+    }
+
+    #[test]
+    fn tab_closes_the_panel_and_gives_focus_back() {
+        let (mut state, mut tree) = open_panel();
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        crate::tui::focus::focus_window(&mut state, Window::Report(2));
+        state.modal_origin = Some(Window::Report(1));
+        send(&mut state, &mut tree, key(SpecialKey::Tab));
+        assert_eq!(state.modal, None);
+        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(1)));
+    }
+
+    #[test]
+    fn esc_clears_a_filter_before_it_closes_the_panel() {
+        let (mut state, mut tree) = open_panel();
+        state.tree_view.query.set_text("queue");
+        send(&mut state, &mut tree, key(SpecialKey::Esc));
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        assert!(!state.tree_view.filtering());
+        send(&mut state, &mut tree, key(SpecialKey::Esc));
+        assert_eq!(state.modal, None);
+    }
+
+    #[test]
+    fn closing_the_panel_ends_an_open_search_input_and_keeps_its_query() {
+        let (mut state, mut tree, _tmp) = rendered_panel(&["a1", "b1"]);
+        send(&mut state, &mut tree, key(SpecialKey::Down));
+        send(
+            &mut state,
+            &mut tree,
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('/'),
+            }),
+        );
+        state.tree_view.query.set_text("a");
+        assert!(
+            state.tree_view.before_search.is_some(),
+            "`/` remembered a row"
+        );
+
+        send(&mut state, &mut tree, key(SpecialKey::Tab));
+
+        assert_eq!(state.modal, None);
+        assert!(!state.tree_view.search_active);
+        assert!(state.tree_view.filtering(), "the query stays applied");
+        assert!(
+            state.tree_view.before_search.is_none(),
+            "the row `before_search` held is left behind as well"
+        );
+    }
+
+    /// The leader is swallowed by the panel: without a chord of its own, the `c` after it
+    /// reached the tree's own `c` and opened a node's commits.
+    #[test]
+    fn the_leader_chord_that_opened_the_panel_closes_it() {
+        use crate::tui::keymap::Action;
+        let (mut state, mut tree) = open_panel();
+        let leader = state.keymap.leader_key;
+        let c = match state.keymap.leader_key_for(Action::OpenConversations) {
+            Some(key) => key,
+            None => panic!("the leader binds opening the panel"),
+        };
+        send(&mut state, &mut tree, InputEvent::Keyboard(leader));
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        send(&mut state, &mut tree, InputEvent::Keyboard(c));
+        assert_eq!(state.modal, None);
+        assert!(state.git_logs.is_empty(), "no node's commits were opened");
+        assert!(!state.leader_active);
+    }
+
+    /// Every other key of a leader chord is the chord's: the tree does not act on it.
+    #[test]
+    fn a_leader_chord_with_another_action_is_swallowed() {
+        let (mut state, mut tree) = open_panel();
+        let leader = state.keymap.leader_key;
+        let d = InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::Character('d'),
+        });
+        send(&mut state, &mut tree, InputEvent::Keyboard(leader));
+        send(&mut state, &mut tree, d);
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        assert!(state.tree_view.armed_delete.is_none(), "no delete armed");
+        assert!(!state.leader_active);
+    }
+
+    /// The leader pressed twice is one chord, as it is in the panes, where the second press
+    /// is `GrabTerminal`. It must not re-arm the wait and eat the key after the chord.
+    #[test]
+    fn the_leader_pressed_twice_ends_the_chord_and_the_next_key_is_the_trees() {
+        let (mut state, mut tree) = open_panel();
+        let leader = state.keymap.leader_key;
+        send(&mut state, &mut tree, InputEvent::Keyboard(leader));
+        send(&mut state, &mut tree, InputEvent::Keyboard(leader));
+        assert!(!state.leader_active, "the second press resolved the chord");
+
+        send(
+            &mut state,
+            &mut tree,
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('/'),
+            }),
+        );
+        assert!(
+            state.tree_view.search_active,
+            "the key after the chord reached the tree"
+        );
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    #[test]
+    fn a_closed_panel_reopens_with_no_delete_armed() {
+        let (mut state, mut tree) = open_panel();
+        state.tree_view.armed_delete = Some(crate::conversation::NodeId::new("a1"));
+        send(&mut state, &mut tree, key(SpecialKey::Esc));
+        assert_eq!(state.modal, None);
+        open(&mut state);
+        assert!(state.tree_view.armed_delete.is_none());
+    }
+
+    #[test]
+    fn esc_in_the_open_search_input_leaves_the_panel_open() {
+        let (mut state, mut tree) = open_panel();
+        state.tree_view.search_active = true;
+        send(&mut state, &mut tree, key(SpecialKey::Esc));
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        assert!(!state.tree_view.search_active);
+    }
+
+    #[test]
+    fn a_pointer_outside_the_panel_is_ignored() {
+        let (mut state, mut tree) = open_panel();
+        state.modal_area = Some(crate::tui::modal::ModalBox {
+            origin: vp_col(10) + vp_row(0),
+            width: 10,
+            rows: 5,
+        });
+        let wheel = InputEvent::Mouse(MouseInput {
+            pos: vp_col(0) + vp_row(1),
+            kind: MouseInputKind::ScrollDown,
+            maybe_modifier_keys: None,
+        });
+        state.tree_view.scroll.scroll_max = 100;
+        state.tree_view.scroll.page_size = 5;
+        send(&mut state, &mut tree, wheel);
+        assert_eq!(state.tree_view.scroll.offset, 0);
+        let inside = InputEvent::Mouse(MouseInput {
+            pos: vp_col(12) + vp_row(1),
+            kind: MouseInputKind::ScrollDown,
+            maybe_modifier_keys: None,
+        });
+        send(&mut state, &mut tree, inside);
+        assert_eq!(
+            state.tree_view.scroll.offset,
+            crate::tui::pane_manager::WHEEL_STEP
+        );
+    }
+
+    fn press(col: u16, row: u16) -> InputEvent {
+        InputEvent::Mouse(MouseInput {
+            pos: vp_col(col) + vp_row(row),
+            kind: MouseInputKind::MouseDown(Button::Left),
+            maybe_modifier_keys: None,
+        })
+    }
+
+    fn mouse_at(col: u16, row: u16) -> MouseInput {
+        MouseInput {
+            pos: vp_col(col) + vp_row(row),
+            kind: MouseInputKind::MouseDrag(Button::Left),
+            maybe_modifier_keys: None,
+        }
+    }
+
+    #[test]
+    fn a_press_outside_the_panel_closes_it_without_reaching_the_tree() {
+        let (mut state, mut tree) = open_panel();
+        state.modal_area = Some(crate::tui::modal::ModalBox {
+            origin: vp_col(10) + vp_row(0),
+            width: 10,
+            rows: 5,
+        });
+        send(&mut state, &mut tree, press(12, 1));
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+        send(&mut state, &mut tree, press(0, 1));
+        assert_eq!(state.modal, None);
+        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(1)));
+    }
+
+    /// A panel of `names` over a 20x10 surface, rendered once so the tree knows where its
+    /// rows are, with the first row selected.
+    fn rendered_panel(
+        names: &[&str],
+    ) -> (
+        AppState,
+        crate::tui::modal::conversation_tree::ConversationTreeComponent,
+        tempfile::TempDir,
+    ) {
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        let (tmp, conversations) = tree_with(names);
+        let (mut state, mut tree) = open_panel();
+        *state.conversations.write() = conversations;
+        state.tree_view.loaded = true;
+        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        (state, tree, tmp)
+    }
+
+    /// What the selection is after pressing each of the first rows of `col`.
+    fn selections_pressing_down(
+        state: &mut AppState,
+        tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
+        col: u16,
+    ) -> Vec<Option<crate::tui::state::RowTarget>> {
+        (1..=3)
+            .map(|row| {
+                send(state, tree, press(col, row));
+                state.tree_view.selected.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_click_on_the_scrollbar_column_selects_no_row() {
+        let (mut state, mut tree, _tmp) = rendered_panel(&["a1", "b1", "c1"]);
+        let first = state.tree_view.selected.clone();
+        let on_bar = selections_pressing_down(&mut state, &mut tree, 19);
+        assert!(on_bar.iter().all(|selected| *selected == first));
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 2);
+        assert!(on_rows.iter().any(|selected| *selected != first));
+    }
+
+    #[test]
+    fn the_rule_and_the_scrollbar_of_a_right_hand_panel_select_no_row() {
+        let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
+        let mut state = state_with_columns(&windows, 300);
+        state.modal_origin = Some(Window::Report(2));
+        let mut tree = crate::tui::modal::conversation_tree::ConversationTreeComponent::new();
+        let (_tmp, conversations) =
+            crate::tui::modal::conversation_tree::test_support::tree_with(&["a1", "b1", "c1"]);
+        *state.conversations.write() = conversations;
+        state.tree_view.loaded = true;
+        state.modal = Some(Modal::ConversationTree);
+        render(&mut state, &mut tree, vp_width(300) + vp_height(10));
+        let area = state.modal_area.expect("the panel was painted");
+        assert_eq!(area.origin.col_index.as_usize(), 0);
+        assert!(area.width < 300);
+        let rule = area.width as u16 - 1;
+        let first = state.tree_view.selected.clone();
+        for col in [rule, rule - 1] {
+            let pressed = selections_pressing_down(&mut state, &mut tree, col);
+            assert!(
+                pressed.iter().all(|selected| *selected == first),
+                "col {col}"
+            );
+        }
+        let on_rows = selections_pressing_down(&mut state, &mut tree, 2);
+        assert!(on_rows.iter().any(|selected| *selected != first));
+    }
+
+    #[test]
+    fn the_scrollbar_of_the_panel_is_clicked_and_dragged_over_the_tree_scroll() {
+        let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut state, mut tree, _tmp) = rendered_panel(&names);
+        let page = state.tree_view.scroll.page_size;
+        let max = state.tree_view.scroll.scroll_max;
+        assert!(max > page);
+        state.tree_view.scroll.scroll_to(max);
+        assert!(state.tree_view.scroll.offset > 0);
+        send(&mut state, &mut tree, press(19, 1));
+        assert_eq!(
+            state.tree_view.scroll.offset, 0,
+            "a press on the top of the track jumps there"
+        );
+        send(&mut state, &mut tree, press(19, 9));
+        assert_eq!(state.tree_view.scroll.offset, max - page);
+        let drag = InputEvent::Mouse(MouseInput {
+            pos: vp_col(0) + vp_row(1),
+            kind: MouseInputKind::MouseDrag(Button::Left),
+            maybe_modifier_keys: None,
+        });
+        send(&mut state, &mut tree, drag);
+        assert_eq!(
+            state.tree_view.scroll.offset, 0,
+            "a drag follows the pointer"
+        );
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    #[test]
+    fn a_press_on_the_bar_disarms_a_pending_delete() {
+        let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut state, mut tree, _tmp) = rendered_panel(&names);
+        state.tree_view.armed_delete = Some(crate::conversation::NodeId::new("n1"));
+        send(&mut state, &mut tree, press(19, 9));
+        assert!(state.tree_view.armed_delete.is_none());
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    #[test]
+    fn a_drag_released_outside_the_panel_ends_on_the_bar() {
+        let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut state, mut tree, _tmp) = rendered_panel(&names);
+        send(&mut state, &mut tree, press(19, 9));
+        let release = InputEvent::Mouse(MouseInput {
+            pos: vp_col(30) + vp_row(5),
+            kind: MouseInputKind::MouseUp(Button::Left),
+            maybe_modifier_keys: None,
+        });
+        send(&mut state, &mut tree, release);
+        let drag = InputEvent::Mouse(MouseInput {
+            pos: vp_col(2) + vp_row(5),
+            kind: MouseInputKind::MouseDrag(Button::Left),
+            maybe_modifier_keys: None,
+        });
+        send(&mut state, &mut tree, drag);
+        assert!(
+            !tree.scrollbar.takes(&mouse_at(2, 5)),
+            "the release ended the drag"
+        );
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    /// A panel closed mid-drag never sees the release. The next press must select the row
+    /// under it rather than go on dragging the bar it left behind.
+    #[test]
+    fn a_press_after_the_panel_closed_mid_drag_selects_a_row() {
+        let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut state, mut tree, _tmp) = rendered_panel(&names);
+        send(&mut state, &mut tree, press(19, 9));
+        assert_eq!(
+            state.tree_view.scroll.offset,
+            state.tree_view.scroll.scroll_max - state.tree_view.scroll.page_size
+        );
+        send(&mut state, &mut tree, key(SpecialKey::Tab));
+        assert_eq!(state.modal, None);
+
+        open(&mut state);
+        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        let scrolled = state.tree_view.scroll.offset;
+        let before = state.tree_view.selected.clone();
+        send(&mut state, &mut tree, press(2, 5));
+        assert_eq!(
+            state.tree_view.scroll.offset, scrolled,
+            "the bar is not dragged"
+        );
+        assert_ne!(state.tree_view.selected, before, "the press picked a row");
+    }
+
+    #[test]
+    fn a_click_on_the_title_row_goes_to_the_open_search_input() {
+        let (mut state, mut tree, _tmp) = rendered_panel(&["a1"]);
+        state.tree_view.search_active = true;
+        state.tree_view.query.set_text("hello");
+        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        assert!(!state.tree_view.query.selecting());
+        send(&mut state, &mut tree, press(2, 0));
+        assert!(
+            state.tree_view.query.selecting(),
+            "the input took the press"
+        );
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    /// The input of the title row keeps its selection to itself: the panel hands it every
+    /// mouse event while it is open, and the drag and the release are the input's, not a
+    /// scrollbar's or a click on a row.
+    #[test]
+    fn a_drag_across_the_open_search_input_selects_its_text() {
+        let (mut state, mut tree, _tmp) = rendered_panel(&["a1"]);
+        state.tree_view.search_active = true;
+        state.tree_view.query.set_text("hello world");
+        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        let mouse = |col: u16, kind| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(col) + vp_row(0),
+                kind,
+                maybe_modifier_keys: None,
+            })
+        };
+        let selected = state.tree_view.selected.clone();
+        send(
+            &mut state,
+            &mut tree,
+            mouse(2, MouseInputKind::MouseDown(Button::Left)),
+        );
+        send(
+            &mut state,
+            &mut tree,
+            mouse(8, MouseInputKind::MouseDrag(Button::Left)),
+        );
+        send(
+            &mut state,
+            &mut tree,
+            mouse(8, MouseInputKind::MouseUp(Button::Left)),
+        );
+        assert!(!state.tree_view.query.selecting(), "the release ends it");
+        assert!(
+            crate::util::clipboard::last().is_some_and(|text| !text.is_empty()),
+            "the selection was copied"
+        );
+        assert_eq!(state.tree_view.selected, selected);
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    #[test]
+    fn the_panel_fills_its_column_with_its_surface_and_draws_a_rule_on_the_inner_side() {
+        let windows = [Window::Report(1), Window::Report(2)];
+        let mut state = state_with_columns(&windows, 200);
+        state.modal_origin = Some(Window::Report(1));
+        let surface = vp_width(200) + vp_height(20);
+        let mut tree = crate::tui::modal::conversation_tree::ConversationTreeComponent::new();
+        let ops = render(&mut state, &mut tree, surface);
+        let mut pipeline = render_pipeline!();
+        pipeline.push(ZOrder::High, ops);
+        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(surface, PixelChar::Spacer));
+        pipeline.compose_render_ops_into_ofs_buf(
+            surface,
+            &mut ofs_buf,
+            &mut std::default::Default::default(),
+        );
+        let cell = |row: u16, col: usize| ofs_buf.get_row(vp_row(row)).unwrap()[col];
+        assert!(matches!(
+            cell(5, 100),
+            PixelChar::PlainText {
+                display_char: '│',
+                ..
+            }
+        ));
+        let PixelChar::PlainText { style, .. } = cell(19, 150) else {
+            panic!("the panel fills its last row");
+        };
+        assert_eq!(style.color_bg, state.theme.ui.panel.tui());
+        assert!(
+            matches!(cell(5, 99), PixelChar::Spacer),
+            "the first column is not covered"
+        );
+        assert_eq!(state.modal_area.map(|area| area.width), Some(100));
+    }
+}

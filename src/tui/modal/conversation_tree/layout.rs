@@ -43,14 +43,14 @@ impl TreeRow {
     }
 }
 
-/// The rows the window shows, or the flat matches of a filter; `cache` keeps its last answer.
+/// The rows the panel shows, or the flat matches of a filter; `cache` keeps its last answer.
 pub(crate) fn rows(
     state: &crate::tui::state::AppState,
     tree: &crate::conversation::ConversationTree,
-    cache: &mut crate::tui::panes::conversation_tree::filter::FilterCache,
+    cache: &mut crate::tui::modal::conversation_tree::filter::FilterCache,
 ) -> (
     Vec<TreeRow>,
-    std::sync::Arc<[crate::tui::panes::conversation_tree::filter::FilterMatch]>,
+    std::sync::Arc<[crate::tui::modal::conversation_tree::filter::FilterMatch]>,
 ) {
     if !state.tree_view.filtering() {
         let rows = with_queued(
@@ -179,9 +179,9 @@ fn push_branches(
     }
 }
 
-/// The rows of a filtered window: its matches, flat.
+/// The rows of a filtered tree: its matches, flat.
 fn flat_rows(
-    matches: &[crate::tui::panes::conversation_tree::filter::FilterMatch],
+    matches: &[crate::tui::modal::conversation_tree::filter::FilterMatch],
 ) -> Vec<TreeRow> {
     matches
         .iter()
@@ -229,9 +229,9 @@ fn with_queued(rows: Vec<TreeRow>, queue: &[crate::tui::state::PendingTurn]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::panes::conversation_tree::test_support::described_tree;
-    use crate::tui::panes::conversation_tree::test_support::ids;
-    use crate::tui::panes::conversation_tree::test_support::tree_with;
+    use crate::tui::modal::conversation_tree::test_support::described_tree;
+    use crate::tui::modal::conversation_tree::test_support::ids;
+    use crate::tui::modal::conversation_tree::test_support::tree_with;
 
     fn shape(rows: &[TreeRow]) -> Vec<(&str, Vec<bool>, Fold)> {
         rows.iter()
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn a_filter_selects_its_best_match_when_nothing_is_selected() {
         let (_tmp, tree) = described_tree(&[("a1", "Wrap", ""), ("b1", "Wrap", "")]);
-        let matches = crate::tui::panes::conversation_tree::filter::filter_nodes(&tree, "wrap");
+        let matches = crate::tui::modal::conversation_tree::filter::filter_nodes(&tree, "wrap");
         let rows = flat_rows(&matches);
         assert_eq!(selected_index(&rows, None, true), 0);
         assert_eq!(

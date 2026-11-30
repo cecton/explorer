@@ -18,7 +18,6 @@ pub(super) fn handle(
     use crate::tui::state::GitLogWindowState;
     use crate::tui::state::LogSource;
     use crate::tui::state::ModelPickerPurpose;
-    use crate::tui::state::RowTarget;
     let surface_size = crate::tui::app::surface_size(global_data.window_size);
     global_data.state.pane_manager.relayout(surface_size);
     // After the layout, which can move the view: the focused window's slot is read from it.
@@ -35,7 +34,13 @@ pub(super) fn handle(
             results_tx: &app.picker_results_tx,
         };
         let main_tx = global_data.main_thread_channel_sender.clone();
-        crate::tui::modal::dispatch(&mut global_data.state, input_event, senders, main_tx);
+        crate::tui::modal::dispatch(
+            &mut global_data.state,
+            input_event,
+            senders,
+            &mut app.modal_components.tree,
+            main_tx,
+        );
         return Ok(EventPropagation::ConsumedRender);
     }
 
@@ -133,38 +138,21 @@ pub(super) fn handle(
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenConversations) => {
-                let state = &mut global_data.state;
-                crate::tui::focus::focus_window(state, Window::ConversationTree);
-                state.mark_session_dirty();
+                crate::tui::modal::conversation_tree::open(&mut global_data.state);
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::ToggleFavorite) => {
                 let state = &mut global_data.state;
-                let node = match state.pane_manager.focused_window {
-                    Some(Window::Discussion(id)) => state
+                if let Some(Window::Discussion(id)) = state.pane_manager.focused_window
+                    && let Some(node) = state
                         .discussions
                         .get(&id)
-                        .and_then(|discussion| discussion.node.clone()),
-                    Some(Window::ConversationTree) => state
-                        .tree_view
-                        .selected
-                        .as_ref()
-                        .and_then(RowTarget::node)
-                        .cloned(),
-                    _ => None,
-                };
-                if let Some(node) = node
+                        .and_then(|discussion| discussion.node.clone())
                     && let Err(e) = state.conversations.write().toggle_favorite(&node)
                 {
                     tracing::warn!("failed to save favorite: {e}");
-                    let notice = Some(format!("favorite not saved: {e}"));
-                    match state.pane_manager.focused_window {
-                        Some(Window::Discussion(id)) => {
-                            if let Some(discussion) = state.discussions.get_mut(&id) {
-                                discussion.notice = notice;
-                            }
-                        }
-                        _ => state.tree_view.notice = notice,
+                    if let Some(discussion) = state.discussions.get_mut(&id) {
+                        discussion.notice = Some(format!("favorite not saved: {e}"));
                     }
                 }
                 return Ok(EventPropagation::ConsumedRender);

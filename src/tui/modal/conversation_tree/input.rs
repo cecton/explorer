@@ -8,12 +8,12 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// a page covers.
 #[derive(Clone, Copy)]
 struct Shown<'a> {
-    rows: &'a [crate::tui::panes::conversation_tree::layout::TreeRow],
+    rows: &'a [crate::tui::modal::conversation_tree::layout::TreeRow],
     index: usize,
     page: usize,
 }
 
-impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
+impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     /// Routes one event to navigation, the open filter, the tree's keys or a click.
     pub(crate) fn handle_input(
         &mut self,
@@ -21,19 +21,14 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         main_tx: crate::signal::MainTx,
         input_event: InputEvent,
     ) -> EventPropagation {
-        use crate::tui::pane_manager::Window;
-        use crate::tui::panes::conversation_tree::layout::selected_index;
+        use crate::tui::modal::conversation_tree::layout::selected_index;
         let (rows, _) = self.rows(state);
         let index = selected_index(
             &rows,
             state.tree_view.selected.as_ref(),
             state.tree_view.filtering(),
         );
-        let page = state
-            .pane_manager
-            .window_page_size(&Window::ConversationTree)
-            .saturating_sub(1)
-            .max(1);
+        let page = state.tree_view.scroll.page_size.saturating_sub(1).max(1);
         let shown = Shown {
             rows: &rows,
             index,
@@ -55,7 +50,15 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         if Self::navigate(state, shown, &input_event) {
             return EventPropagation::ConsumedRender;
         }
-        if state.tree_view.search_active && matches!(input_event, InputEvent::Keyboard(_)) {
+        let clears_filter = matches!(
+            input_event,
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::SpecialKey(SpecialKey::Esc),
+            })
+        ) && state.tree_view.filtering();
+        if (state.tree_view.search_active || clears_filter)
+            && matches!(input_event, InputEvent::Keyboard(_))
+        {
             self.handle_search_key(state, &input_event, &rows, index);
             return EventPropagation::ConsumedRender;
         }
@@ -99,7 +102,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         &mut self,
         state: &mut crate::tui::state::AppState,
         input_event: &InputEvent,
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
         index: usize,
     ) {
         match input_event {
@@ -151,14 +154,12 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         shown: Shown<'_>,
         input_event: &InputEvent,
     ) -> EventPropagation {
+        use crate::tui::modal::conversation_tree::layout::Fold;
         use crate::tui::modal::model_picker;
-        use crate::tui::pane_manager::Window;
-        use crate::tui::panes::conversation_tree::layout::Fold;
         use crate::tui::panes::discussion::DiscussionComponent;
         use crate::tui::state::ModelPickerPurpose;
         use crate::tui::state::RowTarget;
         let Shown { rows, index, .. } = shown;
-        let window = Window::ConversationTree;
         match input_event {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('/'),
@@ -213,7 +214,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::SpecialKey(SpecialKey::Esc),
+                key: Key::Character('u'),
             }) => match rows.get(index).map(|row| &row.target) {
                 Some(RowTarget::Queued { window, .. }) => {
                     crate::tui::panes::discussion::queue::take_back_window(state, main_tx, *window);
@@ -224,12 +225,6 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                 None => {}
             },
             InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::SpecialKey(SpecialKey::Backspace),
-            }) => {
-                state.pane_manager.send_to_back(&window);
-                state.mark_session_dirty();
-            }
-            InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => {
                 if let Some(row) = rows.get(index) {
@@ -238,12 +233,16 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('n'),
-            }) => DiscussionComponent::open_new_root(state),
+            }) => {
+                crate::tui::modal::conversation_tree::close(state);
+                DiscussionComponent::open_new_root(state);
+            }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('m'),
             }) => {
                 if let Some(id) = rows.get(index).and_then(|row| row.target.node()) {
                     let purpose = ModelPickerPurpose::Duplicate(id.clone());
+                    crate::tui::modal::conversation_tree::close(state);
                     model_picker::open(state, main_tx, purpose);
                 }
             }
@@ -251,6 +250,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                 key: Key::Character('e'),
             }) => {
                 if let Some(id) = rows.get(index).and_then(|row| row.target.node()) {
+                    crate::tui::modal::conversation_tree::close(state);
                     DiscussionComponent::open_edit(state, main_tx, id);
                 }
             }
@@ -291,21 +291,21 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::ScrollUp,
                 ..
             }) => {
-                let scroll = state.pane_manager.window_scroll(&window);
-                state.pane_manager.set_window_scroll(
-                    &window,
-                    scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP),
-                );
+                let scroll = state.tree_view.scroll.offset;
+                state
+                    .tree_view
+                    .scroll
+                    .scroll_to(scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP));
             }
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollDown,
                 ..
             }) => {
-                let scroll = state.pane_manager.window_scroll(&window);
+                let scroll = state.tree_view.scroll.offset;
                 state
-                    .pane_manager
-                    .set_window_scroll(&window, scroll + crate::tui::pane_manager::WHEEL_STEP);
-                state.pane_manager.clamp_scroll(&window);
+                    .tree_view
+                    .scroll
+                    .scroll_to(scroll + crate::tui::pane_manager::WHEEL_STEP);
             }
             InputEvent::Keyboard(KeyPress::WithModifiers {
                 key: Key::SpecialKey(key @ (SpecialKey::Up | SpecialKey::Down)),
@@ -316,13 +316,12 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                         alt_key_state: KeyState::NotPressed,
                     },
             }) => {
-                let scroll = state.pane_manager.window_scroll(&window);
+                let scroll = state.tree_view.scroll.offset;
                 let target = match key {
                     SpecialKey::Up => scroll.saturating_sub(1),
                     _ => scroll + 1,
                 };
-                state.pane_manager.set_window_scroll(&window, target);
-                state.pane_manager.clamp_scroll(&window);
+                state.tree_view.scroll.scroll_to(target);
             }
             _ => return EventPropagation::Propagate,
         }
@@ -336,7 +335,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
         pos: VPPos,
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
     ) -> EventPropagation {
         use crate::tui::panes::git_log::GitLogPaneComponent;
         let line = pos
@@ -347,6 +346,9 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
             .col_index
             .as_usize()
             .saturating_sub(self.content_origin_col);
+        if column >= self.content_width || pos.col_index.as_usize() < self.content_origin_col {
+            return EventPropagation::ConsumedRender;
+        }
         let Some(row) = line.and_then(|line| self.line_rows.get(line)).copied() else {
             return EventPropagation::ConsumedRender;
         };
@@ -365,6 +367,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
                 .node(id)
                 .and_then(|node| node.meta.commits.last().cloned());
             if let Some(hash) = hash {
+                crate::tui::modal::conversation_tree::close(state);
                 GitLogPaneComponent::open_log_at_commit(state, main_tx, hash);
             }
             return EventPropagation::ConsumedRender;
@@ -388,6 +391,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
     ) {
         use crate::tui::panes::discussion::DiscussionComponent;
         use crate::tui::state::RowTarget;
+        crate::tui::modal::conversation_tree::close(state);
         match target {
             RowTarget::Queued { window, .. } => DiscussionComponent::show(state, *window),
             RowTarget::Node(id) => DiscussionComponent::open(state, main_tx, id.clone()),
@@ -408,7 +412,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
 
     fn select(
         state: &mut crate::tui::state::AppState,
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
         index: usize,
     ) {
         if let Some(row) = rows.get(index.min(rows.len().saturating_sub(1))) {
@@ -419,7 +423,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
     /// Moves the selection `delta` rows from `index`, stopping at either end of the tree.
     fn move_selection(
         state: &mut crate::tui::state::AppState,
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
         index: usize,
         delta: isize,
     ) {
@@ -433,11 +437,11 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
 
     /// Nearest ancestor that can be folded: the fork or root a branch hangs from.
     fn foldable_ancestor(
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
         tree: &crate::conversation::ConversationTree,
         id: &crate::conversation::NodeId,
     ) -> Option<usize> {
-        use crate::tui::panes::conversation_tree::layout::Fold;
+        use crate::tui::modal::conversation_tree::layout::Fold;
         let mut current = tree.node(id)?.parent.clone();
         while let Some(ancestor) = current {
             let found = rows
@@ -454,7 +458,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
     fn delete_selected(
         &mut self,
         state: &mut crate::tui::state::AppState,
-        rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+        rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
         index: usize,
     ) {
         use crate::tui::pane_manager::Window;
@@ -518,6 +522,7 @@ impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
             .node(id)
             .and_then(|node| node.meta.commits.last().cloned());
         if let Some(hash) = hash {
+            crate::tui::modal::conversation_tree::close(state);
             GitLogPaneComponent::open_log_at_commit(state, main_tx, hash);
         }
     }

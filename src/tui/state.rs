@@ -79,7 +79,7 @@ impl GitLogWindowState {
     }
 }
 
-/// View state of the Conversation Tree window.
+/// View state of the conversation tree panel.
 #[derive(Clone, Default)]
 pub struct TreeViewState {
     pub selected: Option<RowTarget>,
@@ -101,6 +101,7 @@ pub struct TreeViewState {
     pub announced_starts: HashSet<String>,
     /// Nodes whose title and summary are being asked again after the cursor landed on them.
     pub retitling: HashSet<crate::conversation::NodeId>,
+    pub scroll: crate::tui::widgets::scrollbar::Scroll,
 }
 
 impl TreeViewState {
@@ -510,8 +511,10 @@ pub struct AppState {
     /// The window that had the keyboard before the modal opened, and gets it back when the
     /// modal closes.
     pub modal_origin: Option<crate::tui::pane_manager::Window>,
-    /// The box the open modal's list was painted in: a wheel moves it, its rows are the page.
-    pub modal_list: Option<crate::tui::modal::ModalBox>,
+    /// The box the open modal was last painted in: its list for a picker, the whole column for
+    /// the conversation panel. A wheel moves it, a pointer outside it is out of reach, and its
+    /// rows are the page.
+    pub modal_area: Option<crate::tui::modal::ModalBox>,
     pub window_picker:
         crate::tui::widgets::fuzzy_picker::FuzzyPickerState<crate::tui::pane_manager::Window>,
     pub theme_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<String>,
@@ -608,6 +611,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Whether key presses reach the panes: they do not while a modal or the command line is
+    /// up, both of which paint over the panes and take every key themselves.
+    pub fn panes_have_keyboard(&self) -> bool {
+        self.modal.is_none() && self.command_line.is_none()
+    }
+
     /// A fresh id for a terminal, git log, discussion or report window. Windows are
     /// keyed by their `Window` variant, so the kinds share one counter.
     pub fn next_id(&mut self) -> usize {
@@ -697,18 +706,12 @@ impl AppState {
                     None
                 }
             }
-            Window::ConversationTree if self.tree_view.search_active => {
-                Some(&mut self.tree_view.query)
-            }
             Window::FilePreview(key) => self
                 .previews
                 .get_mut(key)
                 .and_then(|preview| preview.input.as_mut())
                 .map(PreviewInput::line_mut),
-            Window::ConversationTree
-            | Window::Terminal(_)
-            | Window::Report(_)
-            | Window::CommitDiff(_) => None,
+            Window::Terminal(_) | Window::Report(_) | Window::CommitDiff(_) => None,
         }
     }
 

@@ -2137,14 +2137,16 @@ mod tests {
 
     #[test]
     fn the_thumb_reaches_the_bottom_of_the_track_at_the_last_line() {
-        use crate::tui::pane_component::{thumb_position, thumb_size};
+        use crate::tui::widgets::scrollbar::Scroll;
         let (scroll, scroll_max) = scroll_to_end(40, 11);
         let track = 11;
-        let thumb = thumb_size(track, 11, scroll_max);
-        assert_eq!(
-            thumb_position(scroll, track, thumb, scroll_max, 11) + thumb,
-            track
-        );
+        let scroll = Scroll {
+            offset: scroll,
+            page_size: 11,
+            scroll_max,
+        };
+        let thumb = scroll.thumb_size(track);
+        assert_eq!(scroll.thumb_position(track, thumb) + thumb, track);
     }
 }
 

@@ -862,7 +862,7 @@ mod tests {
         };
         state.pane_manager.push_window(Window::GitLog(7));
         state.pane_manager.push_window(Window::GitLog(3));
-        state.pane_manager.push_window(Window::ConversationTree);
+        state.pane_manager.push_window(Window::Report(0));
         state.pane_manager.push_window(Window::Discussion(5));
         let named: Vec<Option<usize>> = (0..4)
             .map(|slot| GitLogPaneComponent::new(pane_id(slot)).window_id(&state))
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(named, vec![None, None, Some(3), Some(7)]);
         // A pane draws whatever its slot holds, not the window it was created for.
         let second = GitLogPaneComponent::new(pane_id(2));
-        state.pane_manager.send_to_back(&Window::ConversationTree);
+        state.pane_manager.send_to_back(&Window::Report(0));
         assert_eq!(
             second.window_id(&state),
             Some(7),

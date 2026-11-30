@@ -112,45 +112,54 @@ pub(super) fn render_status_bar(
     pipeline.push(ZOrder::Normal, render_ops);
 }
 
+/// Hints come from the live keymap, so a rebinding in config.kdl shows in them rather than
+/// the letter this code was written with.
+fn leader_label(state: &crate::tui::state::AppState, action: crate::tui::keymap::Action) -> String {
+    state
+        .keymap
+        .leader_key_for(action)
+        .map(|k| crate::tui::keymap::hint(&k))
+        .unwrap_or_default()
+}
+
 /// What the bar says on its left: the title of the segment in front, then the hints.
 fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
     use crate::tui::keymap::Action;
+    use crate::tui::modal::Modal;
     use crate::tui::pane_manager::Window;
-    // Status-bar shortcut hints are derived from the live keymap so they reflect any
-    // rebindings from config.kdl, rather than hardcoded key letters.
-    let leader_lbl = |a: Action| {
-        state
-            .keymap
-            .leader_key_for(a)
-            .map(|k| crate::tui::keymap::hint(&k))
-            .unwrap_or_default()
-    };
     // Two global keys sharing a modifier read as one chord: `Ctrl+↑/↓`, not `Ctrl+↑/Ctrl+↓`.
     let global_pair = |a: Action, b: Action| state.keymap.global_pair(a, b);
 
     if let Some(modal) = state.modal.as_ref() {
         // A modal takes every key there is: the bar says what it takes, and nothing else.
-        (format!(" {} ", modal.title()), Cow::Borrowed(modal.hint()))
+        let hint = match modal {
+            Modal::ConversationTree => conversation_tree_alert(state).map(Cow::Owned),
+            _ => None,
+        };
+        (
+            format!(" {} ", modal.title()),
+            hint.unwrap_or(Cow::Borrowed(modal.hint())),
+        )
     } else if state.leader_active {
         (
             " Leader ".to_string(),
             Cow::Owned(format!(
                 "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Quit  {}:Next/Prev  {}:Cancel",
-                leader_lbl(Action::OpenWindowPicker),
-                leader_lbl(Action::OpenTerminal),
-                leader_lbl(Action::OpenCommandLine),
-                leader_lbl(Action::OpenThemePicker),
-                leader_lbl(Action::OpenGitLog),
-                leader_lbl(Action::OpenConversations),
-                leader_lbl(Action::ToggleFavorite),
-                leader_lbl(Action::OpenModelPicker),
-                leader_lbl(Action::SendToBack),
-                leader_lbl(Action::ClosePane),
-                leader_lbl(Action::Quit),
+                leader_label(state, Action::OpenWindowPicker),
+                leader_label(state, Action::OpenTerminal),
+                leader_label(state, Action::OpenCommandLine),
+                leader_label(state, Action::OpenThemePicker),
+                leader_label(state, Action::OpenGitLog),
+                leader_label(state, Action::OpenConversations),
+                leader_label(state, Action::ToggleFavorite),
+                leader_label(state, Action::OpenModelPicker),
+                leader_label(state, Action::SendToBack),
+                leader_label(state, Action::ClosePane),
+                leader_label(state, Action::Quit),
                 state
                     .keymap
                     .leader_pair(Action::FocusNext, Action::FocusPrev),
-                leader_lbl(Action::DismissLeader),
+                leader_label(state, Action::DismissLeader),
             )),
         )
     } else {
@@ -163,9 +172,6 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 Some(Window::CommitDiff(_)) => {
                     "Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
                 }
-                Some(Window::ConversationTree) => {
-                    "Bksp:Send to back  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  Esc:Clear search"
-                }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
                 Some(Window::Report(_)) => "Bksp:Send to back  Esc:Close",
                 Some(Window::Terminal(_)) if !state.terminal_grabbed => {
@@ -173,14 +179,8 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 }
                 Some(Window::Terminal(_)) | None => "",
             };
-            let alert = match state.pane_manager.focused_window {
-                Some(Window::ConversationTree) => conversation_tree_alert(state),
-                _ => None,
-            };
             // Global shortcuts.
-            if let Some(alert) = alert {
-                Cow::Owned(alert)
-            } else if (!matches!(state.pane_manager.focused_window, Some(Window::Terminal(_)))
+            if (!matches!(state.pane_manager.focused_window, Some(Window::Terminal(_)))
                 || !state.terminal_grabbed)
                 && !state.mouse_drag_active
             {
@@ -227,12 +227,14 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
             .or_else(|| picker.results.first().copied())?;
         return Some(state.models.specs.get(selected)?.endpoint.clone());
     }
-    match state.pane_manager.focused_window.as_ref()? {
-        Window::Discussion(id) => window_endpoint(id),
-        Window::ConversationTree => match state.tree_view.selected.as_ref()? {
+    if let Some(Modal::ConversationTree) = state.modal {
+        return match state.tree_view.selected.as_ref()? {
             RowTarget::Node(node) => state.conversations.read().node(node)?.meta.endpoint.clone(),
             RowTarget::Queued { window, .. } => window_endpoint(window),
-        },
+        };
+    }
+    match state.pane_manager.focused_window.as_ref()? {
+        Window::Discussion(id) => window_endpoint(id),
         _ => None,
     }
 }
@@ -273,9 +275,14 @@ pub(super) fn poll_openrouter_usage(
     }
 }
 
-/// A message that must not be cut off by the regular hints: a failure, or a pending
-/// delete confirmation.
+/// A message that must not be cut off by the regular hints: the leader armed in the panel,
+/// a failure, or a pending delete confirmation.
 fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String> {
+    if state.leader_active {
+        use crate::tui::keymap::Action;
+        let key = leader_label(state, Action::OpenConversations);
+        return Some(format!("{key}:Close  any other key:Cancel"));
+    }
     if let Some(notice) = &state.tree_view.notice {
         return Some(notice.clone());
     }
@@ -288,7 +295,7 @@ fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::clock_text;
+    use super::{clock_text, conversation_tree_alert};
 
     #[test]
     fn clock_text_is_local_24h() {
@@ -296,5 +303,16 @@ mod tests {
         assert_eq!(clock_text(86_399, 0), "│ 23:59 ");
         assert_eq!(clock_text(0, 7_200), "│ 02:00 ");
         assert_eq!(clock_text(0, -3_600), "│ 23:00 ");
+    }
+
+    #[test]
+    fn an_armed_leader_in_the_panel_says_what_the_next_key_does() {
+        let mut state = crate::tui::state::AppState::default();
+        assert_eq!(conversation_tree_alert(&state), None);
+        state.leader_active = true;
+        assert_eq!(
+            conversation_tree_alert(&state),
+            Some("c:Close  any other key:Cancel".to_string())
+        );
     }
 }

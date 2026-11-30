@@ -1,6 +1,6 @@
 ---
 title: The app loop, file by file
-summary: The frame loop by file, and which signals repaint: the spinner only over a running turn the tree or a Discussion shows.
+summary: The frame loop by file, and which signals repaint: the spinner only over a running turn the conversation panel or a Discussion shows.
 refs: src/tui/app/mod.rs, src/tui/app/init.rs, src/tui/app/input.rs, src/tui/app/signals.rs, tick_repaints, src/tui/app/render.rs, src/tui/app/status_bar.rs, src/tui/app/tick.rs, AppMain
 ---
 
@@ -12,6 +12,6 @@ The frame loop by file, and which signals repaint.
 
 The two flags come from git: `detached` and `dirty` are gix's answer, refreshed by a background `git::repo_status` check that `Housekeeping` runs and that the detach keys run themselves.
 
-Which signals repaint is a rule, not an accident. `Tick` (1 s) repaints for the countdown, a changed clock minute, or a terminal with unannounced output; `TurnTick` (100 ms) advances the spinner but repaints only while a turn runs **and** the tree or a Discussion is visible; `Housekeeping` (5 s) never repaints — its results arrive as their own signals. A short-lived visual state ends on a task that sends `AppSignal::Redraw` when its moment passes, rather than waiting for the next `Tick`.
+Which signals repaint is a rule, not an accident. `Tick` (1 s) repaints for the countdown, a changed clock minute, or a terminal with unannounced output; `TurnTick` (100 ms) advances the spinner but repaints only while a turn runs **and** the conversation panel or a Discussion is visible; `Housekeeping` (5 s) never repaints — its results arrive as their own signals. A short-lived visual state ends on a task that sends `AppSignal::Redraw` when its moment passes, rather than waiting for the next `Tick`.
 
-`AppMain` owns what is not UI state: the file `ArcSwap`, the picker channels, the LSP and watcher guards and the cached modal painters.
+`AppMain` owns what is not UI state: the file `ArcSwap`, the picker channels, the LSP and watcher guards and the cached modal components.

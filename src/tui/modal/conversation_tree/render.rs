@@ -14,7 +14,7 @@ fn queue_glyph(position: usize) -> char {
 /// What a provisional row shows: the first line of the prompt its window holds.
 fn queued_text(
     state: &crate::tui::state::AppState,
-    row: &crate::tui::panes::conversation_tree::layout::TreeRow,
+    row: &crate::tui::modal::conversation_tree::layout::TreeRow,
 ) -> String {
     use crate::tui::state::RowTarget;
     let RowTarget::Queued { window, .. } = &row.target else {
@@ -48,10 +48,10 @@ fn state_marker(meta: &crate::conversation::metadata::Metadata, spinner_tick: u8
 /// and arm (gutter color) and the fold column (`+`/`-` in the row's type color,
 /// but a leaf's `─` stays gutter color as part of the arm).
 fn row_prefix_parts(
-    row: &crate::tui::panes::conversation_tree::layout::TreeRow,
+    row: &crate::tui::modal::conversation_tree::layout::TreeRow,
 ) -> (String, &'static str) {
-    use crate::tui::panes::conversation_tree::layout::Branch;
-    use crate::tui::panes::conversation_tree::layout::Fold;
+    use crate::tui::modal::conversation_tree::layout::Branch;
+    use crate::tui::modal::conversation_tree::layout::Fold;
     let mut prefix = String::new();
     let (own, above) = match row.rails.split_last() {
         Some((own, above)) => (Some(*own), above),
@@ -76,7 +76,7 @@ fn row_prefix_parts(
     (prefix, fold)
 }
 
-fn row_prefix(row: &crate::tui::panes::conversation_tree::layout::TreeRow) -> String {
+fn row_prefix(row: &crate::tui::modal::conversation_tree::layout::TreeRow) -> String {
     let (mut prefix, fold) = row_prefix_parts(row);
     prefix.push_str(fold);
     prefix
@@ -86,7 +86,7 @@ fn row_prefix(row: &crate::tui::panes::conversation_tree::layout::TreeRow) -> St
 /// rails only, plus a `│` in the fold column when rows hang from it (`hangs`: the next
 /// row is one level deeper), so the drop connects to them.
 fn row_continuation_prefix(
-    row: &crate::tui::panes::conversation_tree::layout::TreeRow,
+    row: &crate::tui::modal::conversation_tree::layout::TreeRow,
     hangs: bool,
 ) -> String {
     let mut prefix = String::new();
@@ -163,10 +163,20 @@ struct TreeColors {
 }
 
 impl TreeColors {
-    fn of(theme: &crate::tui::theme::HelixTheme) -> Self {
+    /// The colors over `surface`, a selection bar being the first of the theme's that
+    /// is not the surface itself.
+    fn of(theme: &crate::tui::theme::HelixTheme, surface: crate::tui::theme::Color) -> Self {
+        let selected_bg = [
+            theme.ui.selection,
+            theme.ui.overlay_selected,
+            theme.ui.cursor,
+        ]
+        .into_iter()
+        .find(|color| *color != surface)
+        .unwrap_or(theme.ui.selection);
         Self {
-            pane_bg: theme.ui.background,
-            selected_bg: theme.ui.selection,
+            pane_bg: surface,
+            selected_bg,
             text: theme.ui.text,
             dim: theme.ui.dim,
             gutter: theme.ui.line_number,
@@ -215,12 +225,12 @@ fn paint_message(
 fn build_lines(
     state: &crate::tui::state::AppState,
     tree: &crate::conversation::ConversationTree,
-    rows: &[crate::tui::panes::conversation_tree::layout::TreeRow],
+    rows: &[crate::tui::modal::conversation_tree::layout::TreeRow],
     selected: usize,
     gutter_width: usize,
     pane_width: usize,
 ) -> (Vec<Line>, (usize, usize)) {
-    use crate::tui::panes::conversation_tree::layout;
+    use crate::tui::modal::conversation_tree::layout;
     let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 8);
     let mut selected_span = (0, 0);
     for (row_idx, row) in rows.iter().enumerate() {
@@ -295,8 +305,8 @@ fn build_lines(
 /// What painting the lines of one frame reads.
 struct LinePainter<'a> {
     tree: &'a crate::conversation::ConversationTree,
-    rows: &'a [crate::tui::panes::conversation_tree::layout::TreeRow],
-    matches: &'a [crate::tui::panes::conversation_tree::filter::FilterMatch],
+    rows: &'a [crate::tui::modal::conversation_tree::layout::TreeRow],
+    matches: &'a [crate::tui::modal::conversation_tree::filter::FilterMatch],
     colors: &'a TreeColors,
     armed_delete: Option<&'a crate::conversation::NodeId>,
     spinner_tick: u8,
@@ -317,7 +327,7 @@ impl LinePainter<'_> {
     ) -> Option<(usize, usize)> {
         use crate::conversation::NodeStatus;
         use crate::conversation::NodeType;
-        use crate::tui::panes::conversation_tree::layout;
+        use crate::tui::modal::conversation_tree::layout;
         use crate::tui::state::RowTarget;
         use crate::tui::theme::Color;
         let colors = self.colors;
@@ -426,145 +436,139 @@ impl LinePainter<'_> {
     }
 }
 
-impl crate::tui::panes::conversation_tree::ConversationTreeComponent {
+impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
+    /// The rows of the tree in the `size` area at `origin`, on `surface`. Records the
+    /// scroll bounds and where each row landed, for the paging keys and the clicks.
     pub(crate) fn render_pane(
         &mut self,
-        global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
-        current_box: FlexBox,
-    ) -> CommonResult {
-        use crate::tui::pane_manager::Window;
-        use crate::tui::panes::conversation_tree::layout;
-        throws!({
-            let origin = current_box.style_adjusted_bounds.origin_pos;
-            let bounds = current_box.style_adjusted_bounds.bounds_size;
-            let total_rows = bounds.row_height.as_usize();
-            let pane_width = bounds.col_width.as_usize();
-            self.content_origin_row = origin.row_index.as_usize();
-            self.content_origin_col = origin.col_index.as_usize();
-            self.line_rows.clear();
-            self.label_zones.clear();
+        state: &mut crate::tui::state::AppState,
+        origin: VPPos,
+        size: VPSize,
+        surface: crate::tui::theme::Color,
+    ) -> RenderOpIRVec {
+        use crate::tui::modal::conversation_tree::layout;
+        let total_rows = size.row_height.as_usize();
+        let pane_width = size.col_width.as_usize();
+        self.content_origin_row = origin.row_index.as_usize();
+        self.content_origin_col = origin.col_index.as_usize();
+        self.content_width = pane_width;
+        self.line_rows.clear();
+        self.label_zones.clear();
 
-            let window = Window::ConversationTree;
-            let state = &mut global_data.state;
-            let was_at_scroll_max = state.pane_manager.window_at_scroll_max(&window);
-            state.pane_manager.set_window_page_size(&window, total_rows);
+        let was_at_scroll_max = state.tree_view.scroll.at_end();
+        state.tree_view.scroll.page_size = total_rows;
 
-            let tree_handle = std::sync::Arc::clone(&state.conversations);
-            let tree = tree_handle.read();
-            let filtering = state.tree_view.filtering();
-            let (rows, matches) = layout::rows(state, &tree, &mut self.filter_cache);
-            let selected =
-                layout::selected_index(&rows, state.tree_view.selected.as_ref(), filtering);
-            let selected_target = rows.get(selected).map(|row| row.target.clone());
-            state.tree_view.selected = selected_target.clone();
+        let tree_handle = std::sync::Arc::clone(&state.conversations);
+        let tree = tree_handle.read();
+        let filtering = state.tree_view.filtering();
+        let (rows, matches) = layout::rows(state, &tree, &mut self.filter_cache);
+        let selected = layout::selected_index(&rows, state.tree_view.selected.as_ref(), filtering);
+        let selected_target = rows.get(selected).map(|row| row.target.clone());
+        state.tree_view.selected = selected_target.clone();
 
-            let colors = TreeColors::of(&state.theme);
-            let mut render_ops = RenderOpIRVec::new();
+        let colors = TreeColors::of(&state.theme, surface);
+        let mut render_ops = RenderOpIRVec::new();
 
-            if rows.is_empty() {
-                let message = if !state.tree_view.loaded {
-                    "Loading conversations…"
-                } else if filtering {
-                    "No matches"
-                } else {
-                    "(no conversations)"
-                };
-                let style = colors.text.on(colors.pane_bg);
-                paint_message(
-                    &mut render_ops,
-                    origin,
-                    (pane_width, total_rows),
-                    message,
-                    style,
-                );
-                state.pane_manager.set_window_scroll_max(&window, 0);
-                global_data.pipeline.push(ZOrder::Normal, render_ops);
-                return Ok(());
-            }
-
-            let gutter_width = rows
-                .iter()
-                .filter_map(|row| row.target.node())
-                .filter_map(|id| tree.node(id))
-                .map(|node| crate::tui::widgets::text_layout::display_width(&node.created_display))
-                .max()
-                .unwrap_or(0)
-                + GUTTER_GAP.len();
-
-            let (lines, selected_span) =
-                build_lines(state, &tree, &rows, selected, gutter_width, pane_width);
-
-            state
-                .pane_manager
-                .set_window_scroll_max(&window, lines.len());
-            state.pane_manager.clamp_scroll(&window);
-            let mut scroll = state.pane_manager.window_scroll(&window);
-            if self.shown_selection != selected_target && total_rows > 0 {
-                let (start, end) = selected_span;
-                if end > scroll + total_rows {
-                    scroll = end - total_rows;
-                }
-                if start < scroll {
-                    scroll = start;
-                }
-                state.pane_manager.set_window_scroll(&window, scroll);
-                self.shown_selection = selected_target.clone();
-            } else if was_at_scroll_max && total_rows > 0 {
-                scroll = lines.len().saturating_sub(total_rows);
-                state.pane_manager.set_window_scroll(&window, scroll);
-            }
-
-            let painter = LinePainter {
-                tree: &tree,
-                rows: &rows,
-                matches: &matches,
-                colors: &colors,
-                armed_delete: state.tree_view.armed_delete.as_ref(),
-                spinner_tick: state.spinner_tick,
-                origin,
-                pane_width,
-                gutter_width,
-                selected,
+        if rows.is_empty() {
+            let message = if !state.tree_view.loaded {
+                "Loading conversations…"
+            } else if filtering {
+                "No matches"
+            } else {
+                "(no conversations)"
             };
-            for row_offset in 0..total_rows {
-                let line = lines.get(scroll + row_offset);
-                let is_selected = line.is_some_and(|line| line.row == selected);
-                let bg = if is_selected {
-                    colors.selected_bg
-                } else {
-                    colors.pane_bg
-                };
-                let blank = " ".repeat(pane_width);
-                paint_at(
-                    &mut render_ops,
-                    origin,
-                    row_offset,
-                    0,
-                    &blank,
-                    colors.text.on(bg),
-                );
-                let Some(line) = line else {
-                    continue;
-                };
-                self.line_rows.push(line.row);
-                self.label_zones
-                    .push(painter.paint_line(&mut render_ops, row_offset, line, bg));
-            }
+            let style = colors.text.on(colors.pane_bg);
+            paint_message(
+                &mut render_ops,
+                origin,
+                (pane_width, total_rows),
+                message,
+                style,
+            );
+            state.tree_view.scroll.scroll_max = 0;
+            state.tree_view.scroll.clamp();
+            return render_ops;
+        }
 
-            global_data.pipeline.push(ZOrder::Normal, render_ops);
-        });
+        let gutter_width = rows
+            .iter()
+            .filter_map(|row| row.target.node())
+            .filter_map(|id| tree.node(id))
+            .map(|node| crate::tui::widgets::text_layout::display_width(&node.created_display))
+            .max()
+            .unwrap_or(0)
+            + GUTTER_GAP.len();
+
+        let (lines, selected_span) =
+            build_lines(state, &tree, &rows, selected, gutter_width, pane_width);
+
+        state.tree_view.scroll.scroll_max = lines.len();
+        state.tree_view.scroll.clamp();
+        let mut scroll = state.tree_view.scroll.offset;
+        if self.shown_selection != selected_target && total_rows > 0 {
+            let (start, end) = selected_span;
+            if end > scroll + total_rows {
+                scroll = end - total_rows;
+            }
+            if start < scroll {
+                scroll = start;
+            }
+            state.tree_view.scroll.offset = scroll;
+            self.shown_selection = selected_target.clone();
+        } else if was_at_scroll_max && total_rows > 0 {
+            scroll = lines.len().saturating_sub(total_rows);
+            state.tree_view.scroll.offset = scroll;
+        }
+
+        let painter = LinePainter {
+            tree: &tree,
+            rows: &rows,
+            matches: &matches,
+            colors: &colors,
+            armed_delete: state.tree_view.armed_delete.as_ref(),
+            spinner_tick: state.spinner_tick,
+            origin,
+            pane_width,
+            gutter_width,
+            selected,
+        };
+        for row_offset in 0..total_rows {
+            let line = lines.get(scroll + row_offset);
+            let is_selected = line.is_some_and(|line| line.row == selected);
+            let bg = if is_selected {
+                colors.selected_bg
+            } else {
+                colors.pane_bg
+            };
+            let blank = " ".repeat(pane_width);
+            paint_at(
+                &mut render_ops,
+                origin,
+                row_offset,
+                0,
+                &blank,
+                colors.text.on(bg),
+            );
+            let Some(line) = line else {
+                continue;
+            };
+            self.line_rows.push(line.row);
+            self.label_zones
+                .push(painter.paint_line(&mut render_ops, row_offset, line, bg));
+        }
+
+        render_ops
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::panes::conversation_tree::layout::layout_rows;
-    use crate::tui::panes::conversation_tree::test_support::ids;
-    use crate::tui::panes::conversation_tree::test_support::tree_with;
+    use crate::tui::modal::conversation_tree::layout::layout_rows;
+    use crate::tui::modal::conversation_tree::test_support::ids;
+    use crate::tui::modal::conversation_tree::test_support::tree_with;
 
-    use crate::tui::pane_manager::Window;
-    use crate::tui::panes::conversation_tree::ConversationTreeComponent;
+    use crate::tui::modal::conversation_tree::ConversationTreeComponent;
     use crate::tui::state::AppState;
     use crate::tui::state::RowTarget;
 
@@ -600,14 +604,13 @@ mod tests {
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.conversations.write() = tree;
         state.tree_view.loaded = true;
-        state
-            .pane_manager
-            .set_window_view(&Window::ConversationTree, 0, 100, rows);
+        state.tree_view.scroll.page_size = rows;
+        state.tree_view.scroll.scroll_max = 100;
         crate::tui::test_support::global_data(state)
     }
 
     fn component() -> ConversationTreeComponent {
-        ConversationTreeComponent::new(crate::tui::pane_component::pane_id(0))
+        ConversationTreeComponent::new()
     }
 
     /// Renders one frame of the pane at `cols` x `rows` and reads the screen back.
@@ -618,10 +621,11 @@ mod tests {
         rows: u16,
     ) -> Screen {
         let size = vp_width(cols) + vp_height(rows);
-        component
-            .render_pane(global_data, crate::tui::test_support::frame_box(cols, rows))
-            .unwrap();
-        let pipeline = std::mem::take(&mut global_data.pipeline);
+        let surface = global_data.state.theme.ui.background;
+        let ops =
+            component.render_pane(&mut global_data.state, vp_col(0) + vp_row(0), size, surface);
+        let mut pipeline = render_pipeline!();
+        pipeline.push(ZOrder::Normal, ops);
         let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(size, PixelChar::Spacer));
         pipeline.compose_render_ops_into_ofs_buf(
             size,
@@ -686,12 +690,7 @@ mod tests {
         assert_eq!(screen.texts(), ["(no conversations)", "", "", ""]);
         let pane_bg = data.state.theme.ui.background.tui();
         assert_eq!(screen.style(3, 29).color_bg, pane_bg);
-        assert_eq!(
-            data.state
-                .pane_manager
-                .window_scroll(&Window::ConversationTree),
-            0
-        );
+        assert_eq!(data.state.tree_view.scroll.offset, 0);
     }
 
     #[test]
@@ -860,25 +859,24 @@ mod tests {
     fn a_new_selection_scrolls_into_view_and_a_growing_tree_follows_the_bottom() {
         let (_tmp, tree) = numbered_tree(10);
         let mut data = data_over(tree, 4);
-        let window = Window::ConversationTree;
         let mut component = component();
         select(&mut data, "n9");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 6);
+        assert_eq!(data.state.tree_view.scroll.offset, 6);
         select(&mut data, "n0");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 0);
+        assert_eq!(data.state.tree_view.scroll.offset, 0);
         select(&mut data, "n5");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 2);
+        assert_eq!(data.state.tree_view.scroll.offset, 2);
         assert_eq!(component.line_rows, [2, 3, 4, 5]);
         select(&mut data, "n9");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 6);
+        assert_eq!(data.state.tree_view.scroll.offset, 6);
         let (_grown_tmp, grown) = numbered_tree(11);
         *data.state.conversations.write() = grown;
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 7);
+        assert_eq!(data.state.tree_view.scroll.offset, 7);
         assert_eq!(component.line_rows, [7, 8, 9, 10]);
     }
 

@@ -70,7 +70,6 @@ pub(crate) fn close_window(
         Window::Report(id) => {
             state.reports.remove(&id);
         }
-        Window::ConversationTree => {}
     }
     state.pane_manager.remove_window(&window);
     // The caches keep what an open window shows, so the prune comes after the removal:
@@ -195,7 +194,7 @@ mod tests {
     fn closing_a_preview_drops_its_state_and_refocuses_the_next_window() {
         let mut state = AppState::blank_for_test();
         let key = FileKey(7);
-        focus_window(&mut state, Window::ConversationTree);
+        focus_window(&mut state, Window::Report(0));
         focus_window(&mut state, Window::FilePreview(key));
         state.preview_mut(key).input = Some(PreviewInput::Search(
             Default::default(),
@@ -211,10 +210,7 @@ mod tests {
                 .window_stack
                 .contains(&Window::FilePreview(key))
         );
-        assert_eq!(
-            state.pane_manager.focused_window,
-            Some(Window::ConversationTree)
-        );
+        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
         assert!(!state.terminal_grabbed);
         assert!(state.session_dirty);
     }
@@ -265,7 +261,7 @@ mod tests {
             "a terminal at its bottom is grabbed"
         );
 
-        focus_window(&mut state, Window::ConversationTree);
+        focus_window(&mut state, Window::Report(0));
         assert!(!state.terminal_grabbed, "another window ungrabs it");
 
         with_terminal(&mut state, 1, 3);
@@ -285,7 +281,7 @@ mod tests {
     #[test]
     fn tabbing_onto_a_terminal_does_not_grab_the_keyboard() {
         let mut state = AppState::blank_for_test();
-        focus_window(&mut state, Window::ConversationTree);
+        focus_window(&mut state, Window::Report(0));
         insert_terminal(&mut state, 0, 0);
         state.pane_manager.push_window(Window::Terminal(0));
 
@@ -304,7 +300,7 @@ mod tests {
     #[test]
     fn pointing_at_a_terminal_grabs_the_keyboard() {
         let mut state = AppState::blank_for_test();
-        focus_window(&mut state, Window::ConversationTree);
+        focus_window(&mut state, Window::Report(0));
         insert_terminal(&mut state, 0, 0);
         state.pane_manager.push_window(Window::Terminal(0));
 
@@ -317,7 +313,7 @@ mod tests {
         );
 
         let mut scrolled = AppState::blank_for_test();
-        focus_window(&mut scrolled, Window::ConversationTree);
+        focus_window(&mut scrolled, Window::Report(0));
         insert_terminal(&mut scrolled, 1, 4);
         scrolled.pane_manager.push_window(Window::Terminal(1));
         let old = scrolled.pane_manager.focused_window;
@@ -427,7 +423,7 @@ mod tests {
     #[test]
     fn closing_a_terminal_without_a_preview_removes_its_window() {
         let mut state = AppState::blank_for_test();
-        focus_window(&mut state, Window::ConversationTree);
+        focus_window(&mut state, Window::Report(0));
         with_terminal(&mut state, 0, 0);
 
         close_terminal(&mut state, 0);
@@ -439,10 +435,7 @@ mod tests {
                 .window_stack
                 .contains(&Window::Terminal(0))
         );
-        assert_eq!(
-            state.pane_manager.focused_window,
-            Some(Window::ConversationTree)
-        );
+        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
         assert!(!state.terminal_grabbed);
     }
 

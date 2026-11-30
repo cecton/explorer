@@ -109,7 +109,7 @@ finish replacing `tig`.
 
 ### The agent
 
-`<leader>c` opens the Conversation Tree, and each node of it opens in a Discussion
+`<leader>c` opens the Conversation Tree panel, and each node of it opens in a Discussion
 window: the prompt, the reply rendered as Markdown, and an input for the next prompt.
 
 **A tree, not a line.** Agent CLIs keep a conversation as one flat session. Work does

@@ -128,7 +128,7 @@ pub enum AppSignal {
         usage: crate::usage::Usage,
     },
     /// The shared spinner advances one frame (`SPINNER_INTERVAL`); renders only while
-    /// a turn runs and the conversation tree or a Discussion is shown.
+    /// a turn runs and the conversation panel or a Discussion is shown.
     TurnTick,
     /// The MCP server `name` started, failed or is starting again.
     McpStatus {

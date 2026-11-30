@@ -10,31 +10,14 @@ pub struct PaneComponent {
     git_log: crate::tui::panes::git_log::GitLogPaneComponent,
     commit_diff: crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent,
     report: crate::tui::panes::report_pane::ReportComponent,
-    conversation_tree: crate::tui::panes::conversation_tree::ConversationTreeComponent,
     discussion: crate::tui::panes::discussion::DiscussionComponent,
     preview: crate::tui::panes::preview::FilePreviewComponent,
     terminal: crate::tui::panes::terminal::TerminalPaneComponent,
     /// The content area (below the title bar), including the scrollbar column; the
-    /// scrollbar's mouse events are read against it.
+    /// scrollbar's track is taken from it at each paint.
     content_box: FlexBox,
-    /// The rows the scrollbar spans, and the first of them: a git log's bar is under its
-    /// list, not beside it.
-    scrollbar_span: ScrollbarSpan,
-    /// Whether the user is currently dragging the scrollbar thumb.
-    scrollbar_dragging: bool,
-    /// (scroll, rel_y) at thumb grab time (None if drag started on track).
-    scrollbar_grab_state: Option<(usize, usize)>,
-}
-
-/// The rows of a window's scrollbar: where it starts, how many rows it covers, and what it
-/// scrolls. Every window has one; a git log's begins under its list, so only the
-/// description beside the header gets a bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ScrollbarSpan {
-    /// Rows from the top of the content area to the bar's first row.
-    pub first_row: usize,
-    pub rows: usize,
-    pub target: ScrollTarget,
+    scrollbar_target: ScrollTarget,
+    scrollbar: crate::tui::widgets::scrollbar::Scrollbar,
 }
 
 /// What a scrollbar moves: the window's own scroll, or the description under a git log's
@@ -56,7 +39,6 @@ impl PaneComponent {
 
     fn new(slot: usize, id: FlexBoxId) -> Self {
         use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
-        use crate::tui::panes::conversation_tree::ConversationTreeComponent;
         use crate::tui::panes::discussion::DiscussionComponent;
         use crate::tui::panes::git_log::GitLogPaneComponent;
         use crate::tui::panes::preview::FilePreviewComponent;
@@ -68,14 +50,12 @@ impl PaneComponent {
             git_log: GitLogPaneComponent::new(id),
             commit_diff: CommitDiffPaneComponent::new(id),
             report: ReportComponent::new(id),
-            conversation_tree: ConversationTreeComponent::new(id),
             discussion: DiscussionComponent::new(id),
             preview: FilePreviewComponent::new(id),
             terminal: TerminalPaneComponent::new(id, slot),
             content_box: FlexBox::default(),
-            scrollbar_span: ScrollbarSpan::default(),
-            scrollbar_dragging: false,
-            scrollbar_grab_state: None,
+            scrollbar_target: ScrollTarget::default(),
+            scrollbar: crate::tui::widgets::scrollbar::Scrollbar::default(),
         }
     }
 
@@ -98,87 +78,26 @@ impl PaneComponent {
 
     fn handle_scrollbar(
         &mut self,
-        mouse: MouseInput,
+        mouse: &MouseInput,
         global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
         window: &crate::tui::pane_manager::Window,
     ) -> EventPropagation {
         use crate::tui::pane_manager::Window;
-        let row = mouse.pos.row_index.as_usize();
-        let (origin_row, _, _) = self.content_geometry();
-        let span = self.scrollbar_span;
-        // Rows are counted from the bar's own first row: a git log's bar starts under its
-        // list, and the rows above it are the list's, not a stretch of the track.
-        let rel_y = row.saturating_sub(origin_row + span.first_row);
-
         let state = &mut global_data.state;
-        let Some((scroll, scroll_max, page_size)) = span_metrics(state, window, span.target) else {
+        let target = self.scrollbar_target;
+        let Some(scroll) = span_metrics(state, window, target) else {
             return EventPropagation::Propagate;
         };
-        if matches!(window, Window::Terminal(_)) && scroll_max <= page_size {
+        if matches!(window, Window::Terminal(_)) && scroll.scroll_max <= scroll.page_size {
             return EventPropagation::Propagate;
         }
-        let scrollbar_height = span.rows;
-
-        match mouse.kind {
-            MouseInputKind::MouseDown(Button::Left) => {
-                if scroll_max > page_size && scrollbar_height > 0 {
-                    let thumb_height = thumb_size(scrollbar_height, page_size, scroll_max);
-                    let thumb_pos = thumb_position(
-                        scroll,
-                        scrollbar_height,
-                        thumb_height,
-                        scroll_max,
-                        page_size,
-                    );
-                    if rel_y >= thumb_pos && rel_y < thumb_pos + thumb_height {
-                        // Grab the thumb: snapshot current state, no scroll jump.
-                        self.scrollbar_dragging = true;
-                        self.scrollbar_grab_state = Some((scroll, rel_y));
-                        return EventPropagation::ConsumedRender;
-                    } else {
-                        // Click on track: jump directly to clicked position.
-                        self.scrollbar_dragging = true;
-                        self.scrollbar_grab_state = None;
-                        let target = scroll_from_y(rel_y, scrollbar_height, scroll_max, page_size);
-                        scroll_span(state, window, span.target, target);
-                    }
-                }
-                EventPropagation::ConsumedRender
-            }
-            MouseInputKind::MouseDrag(Button::Left) if self.scrollbar_dragging => {
-                if scroll_max > page_size && scrollbar_height > 0 {
-                    let target = if let Some((grab_scroll, grab_rel_y)) = self.scrollbar_grab_state
-                    {
-                        let thumb_height = thumb_size(scrollbar_height, page_size, scroll_max);
-                        let denom = (scrollbar_height - thumb_height).max(1);
-                        let range = scroll_max - page_size;
-                        let delta_y = (rel_y as isize) - (grab_rel_y as isize);
-                        let delta_scroll = delta_y * (range as isize) / (denom as isize);
-                        ((grab_scroll as isize) + delta_scroll).max(0) as usize
-                    } else {
-                        scroll_from_y(rel_y, scrollbar_height, scroll_max, page_size)
-                    };
-                    scroll_span(state, window, span.target, target);
-                }
-                EventPropagation::ConsumedRender
-            }
-            MouseInputKind::MouseUp(Button::Left) => {
-                self.scrollbar_dragging = false;
-                self.scrollbar_grab_state = None;
-                EventPropagation::ConsumedRender
-            }
-            MouseInputKind::ScrollUp => {
-                let target = scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP);
-                scroll_span(state, window, span.target, target);
-                EventPropagation::ConsumedRender
-            }
-            MouseInputKind::ScrollDown => {
-                let target = scroll.saturating_add(crate::tui::pane_manager::WHEEL_STEP);
-                scroll_span(state, window, span.target, target);
-                EventPropagation::ConsumedRender
-            }
-            _ => EventPropagation::ConsumedRender,
+        if let Some(to) = self
+            .scrollbar
+            .handle(mouse, scroll, crate::tui::pane_manager::WHEEL_STEP)
+        {
+            scroll_span(state, window, target, to);
         }
+        EventPropagation::ConsumedRender
     }
 }
 
@@ -203,9 +122,6 @@ impl PaneComponent {
             Window::CommitDiff(_) => self
                 .commit_diff
                 .render_title_row(ops, pane_box, focused, state),
-            Window::ConversationTree => self
-                .conversation_tree
-                .render_title_row(ops, pane_box, focused, state),
             Window::Discussion(_) => self
                 .discussion
                 .render_title_row(ops, pane_box, focused, state),
@@ -227,7 +143,6 @@ fn scroll_to(
         | Window::GitLog(_)
         | Window::CommitDiff(_)
         | Window::Report(_)
-        | Window::ConversationTree
         | Window::Discussion(_) => {
             state.pane_manager.set_window_scroll(window, target);
             state.pane_manager.clamp_scroll(window);
@@ -272,10 +187,15 @@ fn span_metrics(
     state: &crate::tui::state::AppState,
     window: &crate::tui::pane_manager::Window,
     target: ScrollTarget,
-) -> Option<(usize, usize, usize)> {
+) -> Option<crate::tui::widgets::scrollbar::Scroll> {
+    use crate::tui::widgets::scrollbar::Scroll;
     if let ScrollTarget::GitLogBody(id) = target {
         let win = state.git_logs.get(&id)?;
-        return Some((win.detail_scroll, win.body_scroll_max, win.body_page_size));
+        return Some(Scroll {
+            offset: win.detail_scroll,
+            page_size: win.body_page_size,
+            scroll_max: win.body_scroll_max,
+        });
     }
     scroll_metrics(state, window)
 }
@@ -284,8 +204,9 @@ fn span_metrics(
 fn scroll_metrics(
     state: &crate::tui::state::AppState,
     window: &crate::tui::pane_manager::Window,
-) -> Option<(usize, usize, usize)> {
+) -> Option<crate::tui::widgets::scrollbar::Scroll> {
     use crate::tui::pane_manager::Window;
+    use crate::tui::widgets::scrollbar::Scroll;
     if let Window::Terminal(id) = window {
         let pane = state.terminal_panes.get(id)?.lock();
         if pane.ofs_buf.get_terminal_mode().active_screen_buffer == ActiveScreenBuffer::Alternate {
@@ -294,43 +215,17 @@ fn scroll_metrics(
         let scrollback_len = pane.ofs_buf.get_history_len();
         let buffer_height = pane.ofs_buf.get_window_size().row_height.as_usize();
         let scroll = scrollback_len.saturating_sub(pane.scroll_offset.min(scrollback_len));
-        return Some((scroll, scrollback_len + buffer_height, buffer_height));
+        return Some(Scroll {
+            offset: scroll,
+            page_size: buffer_height,
+            scroll_max: scrollback_len + buffer_height,
+        });
     }
-    Some((
-        state.pane_manager.window_scroll(window),
-        state.pane_manager.window_scroll_max(window),
-        state.pane_manager.window_page_size(window),
-    ))
-}
-
-pub(super) fn thumb_size(scrollbar_height: usize, page_size: usize, scroll_max: usize) -> usize {
-    std::cmp::max(1, (scrollbar_height * page_size) / scroll_max.max(1))
-}
-
-pub(super) fn thumb_position(
-    scroll: usize,
-    scrollbar_height: usize,
-    thumb_height: usize,
-    scroll_max: usize,
-    page_size: usize,
-) -> usize {
-    if scroll_max <= page_size {
-        0
-    } else {
-        (scroll * (scrollbar_height - thumb_height)) / (scroll_max - page_size)
-    }
-}
-
-fn scroll_from_y(
-    rel_y: usize,
-    scrollbar_height: usize,
-    scroll_max: usize,
-    page_size: usize,
-) -> usize {
-    if scroll_max <= page_size || scrollbar_height == 0 {
-        return 0;
-    }
-    (rel_y * (scroll_max - page_size)) / (scrollbar_height.saturating_sub(1).max(1))
+    Some(Scroll {
+        offset: state.pane_manager.window_scroll(window),
+        page_size: state.pane_manager.window_page_size(window),
+        scroll_max: state.pane_manager.window_scroll_max(window),
+    })
 }
 
 impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneComponent {
@@ -385,35 +280,15 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             return Ok(EventPropagation::ConsumedRender);
         }
 
-        // Check for scrollbar mouse interaction first.
+        // Check for scrollbar mouse interaction first. Outside a drag, a row outside the
+        // bar's rows is the window's, not the track's: the list of a git log sits over the
+        // column its description's bar is in.
         if !global_data.state.mouse_drag_active
             && let InputEvent::Mouse(mouse) = input_event
+            && let Some(ref window) = active_window
+            && self.scrollbar.takes(&mouse)
         {
-            let col = mouse.pos.col_index.as_usize();
-            let row = mouse.pos.row_index.as_usize();
-            let (origin_row, origin_col, col_count) = self.content_geometry();
-            let scrollbar_col = origin_col + col_count.saturating_sub(1);
-            let span = self.scrollbar_span;
-            let top_row = origin_row + span.first_row;
-            let bottom_row = top_row + span.rows;
-
-            // A row outside the bar's span is the window's, not the track's: the list of a
-            // git log sits over the column its description's bar is in.
-            let in_vertical = if self.scrollbar_dragging {
-                row >= top_row
-            } else {
-                row >= top_row && row < bottom_row
-            };
-            let in_horizontal = col == scrollbar_col
-                || (self.scrollbar_dragging && col >= origin_col && col < origin_col + col_count);
-
-            if span.rows > 0
-                && in_vertical
-                && in_horizontal
-                && let Some(ref window) = active_window
-            {
-                return Ok(self.handle_scrollbar(mouse, global_data, window));
-            }
+            return Ok(self.handle_scrollbar(&mouse, global_data, window));
         }
 
         // Check for title bar range click.
@@ -484,12 +359,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 input_event,
                 has_focus,
             ),
-            Some(Window::ConversationTree) => r3bl_tui::Component::handle_event(
-                &mut self.conversation_tree,
-                global_data,
-                input_event,
-                has_focus,
-            ),
             Some(Window::Discussion(_)) => r3bl_tui::Component::handle_event(
                 &mut self.discussion,
                 global_data,
@@ -516,7 +385,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         use crate::tui::pane_manager::Window;
         throws!({
             let mut title_ops = RenderOpIRVec::new();
-            let focused = has_focus.get_id() == Some(self.id);
+            let focused =
+                has_focus.get_id() == Some(self.id) && global_data.state.panes_have_keyboard();
             let active_window = self.active_window(&global_data.state);
             let title_height = self.render_title_row(
                 &mut title_ops,
@@ -590,12 +460,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                     self.commit_diff
                         .render(global_data, inner_bounds, surface_bounds, has_focus)?
                 }
-                Some(Window::ConversationTree) => self.conversation_tree.render(
-                    global_data,
-                    inner_bounds,
-                    surface_bounds,
-                    has_focus,
-                )?,
                 Some(Window::Discussion(_)) => {
                     self.discussion
                         .render(global_data, content_box, surface_bounds, has_focus)?
@@ -606,114 +470,41 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             // What the bar covers: the whole pane, but for a Discussion, which keeps its
             // input out of the column, and a git log, whose bar is under its list and so
             // scrolls the description beside the fixed header.
-            let span = match active_window {
-                Some(Window::Discussion(_)) => ScrollbarSpan {
-                    first_row: 0,
-                    rows: self.discussion.scrollbar_rows(),
-                    target: ScrollTarget::Window,
-                },
-                Some(Window::GitLog(id)) => ScrollbarSpan {
-                    first_row: self.git_log.body_first_row(),
-                    rows: self.git_log.body_rows(),
-                    target: ScrollTarget::GitLogBody(id),
-                },
-                _ => ScrollbarSpan {
-                    first_row: 0,
-                    rows: size.row_height.as_usize(),
-                    target: ScrollTarget::Window,
-                },
+            let (first_row, rows, target) = match active_window {
+                Some(Window::Discussion(_)) => {
+                    (0, self.discussion.scrollbar_rows(), ScrollTarget::Window)
+                }
+                Some(Window::GitLog(id)) => (
+                    self.git_log.body_first_row(),
+                    self.git_log.body_rows(),
+                    ScrollTarget::GitLogBody(id),
+                ),
+                _ => (0, size.row_height.as_usize(), ScrollTarget::Window),
             };
             // No scrollbar is painted where the window has no scroll metrics (a terminal on
             // its alternate screen): that column belongs to the window.
-            let has_scrollbar = active_window.is_some_and(|window| {
-                span_metrics(&global_data.state, &window, span.target).is_some()
+            let scroll =
+                active_window.and_then(|window| span_metrics(&global_data.state, &window, target));
+            let (origin_row, origin_col, cols) = self.content_geometry();
+            self.scrollbar_target = target;
+            self.scrollbar.set_track(match scroll {
+                Some(_) => crate::tui::widgets::scrollbar::Track {
+                    origin_row,
+                    origin_col,
+                    cols,
+                    first_row,
+                    rows,
+                },
+                None => crate::tui::widgets::scrollbar::Track::default(),
             });
-            self.scrollbar_span = if has_scrollbar {
-                span
-            } else {
-                ScrollbarSpan::default()
-            };
 
-            // Render scrollbar on the rightmost column if there's an active window.
-            if let Some(window) = active_window {
-                let span = self.scrollbar_span;
-                let Some((scroll, scroll_max, page_size)) =
-                    span_metrics(&global_data.state, &window, span.target)
-                else {
-                    return Ok(());
-                };
+            if let Some(scroll) = scroll {
                 let mut scrollbar_ops = RenderOpIRVec::new();
-                render_scrollbar(
-                    &mut scrollbar_ops,
-                    &content_box,
-                    span.first_row,
-                    span.rows,
-                    scroll,
-                    scroll_max,
-                    page_size,
-                    &global_data.state.theme,
-                );
+                self.scrollbar
+                    .render(&mut scrollbar_ops, scroll, &global_data.state.theme);
                 global_data.pipeline.push(ZOrder::Normal, scrollbar_ops);
             }
         });
-    }
-}
-#[allow(clippy::too_many_arguments)]
-fn render_scrollbar(
-    render_ops: &mut RenderOpIRVec,
-    content_box: &FlexBox,
-    first_row: usize,
-    visible_rows: usize,
-    scroll: usize,
-    scroll_max: usize,
-    page_size: usize,
-    theme: &crate::tui::theme::HelixTheme,
-) {
-    if visible_rows == 0 {
-        return;
-    }
-
-    let origin = content_box.style_adjusted_bounds.origin_pos;
-    let scroll_col = (content_box
-        .style_adjusted_bounds
-        .bounds_size
-        .col_width
-        .as_usize())
-    .saturating_sub(1);
-
-    let track_bg = theme.ui.scroll_track;
-    let thumb_bg = theme.ui.scroll_thumb;
-
-    // Double the vertical resolution using half-block characters.
-    let sub_rows = visible_rows * 2;
-    let sub_thumb = std::cmp::max(1, (sub_rows * page_size) / scroll_max.max(1));
-    let sub_thumb_start = if scroll_max <= page_size {
-        0
-    } else {
-        (scroll * (sub_rows - sub_thumb)) / (scroll_max - page_size)
-    };
-
-    for row_offset in 0..visible_rows {
-        let sub_top = row_offset * 2;
-        let sub_bot = row_offset * 2 + 1;
-
-        let in_top = sub_top >= sub_thumb_start && sub_top < sub_thumb_start + sub_thumb;
-        let in_bot = sub_bot >= sub_thumb_start && sub_bot < sub_thumb_start + sub_thumb;
-
-        let (ch, bg) = match (in_top, in_bot) {
-            (true, true) => ('█', thumb_bg),
-            (true, false) => ('▀', thumb_bg),
-            (false, true) => ('▄', thumb_bg),
-            (false, false) => (' ', track_bg),
-        };
-
-        let style = bg.on(track_bg);
-        *render_ops += RenderOpCommon::MoveCursorPositionRelTo(
-            origin,
-            vp_col(scroll_col as u16) + vp_row((first_row + row_offset) as u16),
-        );
-        *render_ops += RenderOpCommon::ApplyColors(Some(style));
-        *render_ops += RenderOpIR::PaintTextWithAttributes(ch.to_string().into(), Some(style));
     }
 }
 
@@ -880,7 +671,7 @@ mod tests {
     }
 
     /// A git log window in slot 0 of a 80x24 screen, rendered once: its description's bar
-    /// is what the pane leaves in `scrollbar_span`, and its list is above it.
+    /// is what the pane leaves in its scrollbar's track, and its list is above it.
     struct GitLogFixture {
         global_data: crate::tui::test_support::GlobalDataForTests,
         component: PaneComponent,
@@ -981,8 +772,11 @@ mod tests {
     fn the_git_log_scrollbar_moves_the_description_under_its_header() {
         use crate::tui::pane_manager::Window;
         let mut fixture = GitLogFixture::new(0);
-        let span = fixture.component.scrollbar_span;
-        assert_eq!(span.target, ScrollTarget::GitLogBody(fixture.id));
+        let span = fixture.component.scrollbar.track();
+        assert_eq!(
+            fixture.component.scrollbar_target,
+            ScrollTarget::GitLogBody(fixture.id)
+        );
         assert!(span.first_row > 0, "the bar starts under the list");
         assert_eq!(span.rows, fixture.component.git_log.body_rows());
 
@@ -1012,6 +806,147 @@ mod tests {
         assert_eq!(
             fixture.global_data.state.git_logs[&fixture.id].detail_scroll, 0,
             "the click did not drag the description's track"
+        );
+    }
+
+    /// The release that ends a drag goes to whatever the pointer is over, so a drag started
+    /// on the bar and released over the pane next door never ends: the bar is still dragging.
+    /// The press after it must not go on dragging either — it is a click on the preview, and
+    /// selects the word under it.
+    #[test]
+    fn a_press_after_a_release_lost_beside_the_bar_selects_the_text_under_it() {
+        use crate::loader::FileKey;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.txt");
+        let text = (0..200).map(|i| format!("line {i}\n")).collect::<String>();
+        std::fs::write(&path, text).unwrap();
+        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let mut state =
+            AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
+        let (left, right) = (Window::FilePreview(FileKey(0)), Window::Report(0));
+        for window in [right, left].iter() {
+            state.pane_manager.push_window(*window);
+        }
+        state.pane_manager.focused_window = Some(left);
+        let size = vp_width(80) + vp_height(24);
+        state.pane_manager.relayout(size);
+        let pane_box = *state.pane_manager.slot_box(0).unwrap();
+        let bounds = pane_box.style_adjusted_bounds.bounds_size;
+        let origin = pane_box.style_adjusted_bounds.origin_pos;
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let mut component = PaneComponent::new(0, pane_id(0));
+        component
+            .render(
+                &mut global_data,
+                pane_box,
+                VPBoundingBox::new(origin, size),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+
+        let bar = vp_col(origin.col_index.as_u16() + bounds.col_width.as_u16() - 1)
+            + vp_row(origin.row_index.as_u16() + 2);
+        let content = vp_col(origin.col_index.as_u16() + 3) + vp_row(origin.row_index.as_u16() + 2);
+        let mouse = |pos, kind| {
+            InputEvent::Mouse(MouseInput {
+                pos,
+                kind,
+                maybe_modifier_keys: None,
+            })
+        };
+
+        component
+            .handle_event(
+                &mut global_data,
+                mouse(bar, MouseInputKind::MouseDown(Button::Left)),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            global_data.state.pane_manager.window_scroll(&left),
+            0,
+            "the press landed on the thumb"
+        );
+        component
+            .handle_event(
+                &mut global_data,
+                mouse(content, MouseInputKind::MouseDown(Button::Left)),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        assert!(
+            global_data.state.text_selection.is_some(),
+            "the press after the lost release clicks the text"
+        );
+        assert_eq!(
+            global_data.state.pane_manager.window_scroll(&left),
+            0,
+            "and does not scroll what the bar scrolls"
+        );
+    }
+
+    /// A pane under a modal takes no key, so its title must not say it has the keyboard:
+    /// the modal is the only thing on screen that does.
+    #[test]
+    fn the_title_of_a_focused_pane_is_not_the_focused_one_under_a_modal() {
+        use crate::tui::modal::Modal;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        let window = Window::Report(0);
+        crate::tui::panes::report_pane::ReportComponent::show(
+            &mut state,
+            "title".to_string(),
+            "body".to_string(),
+        );
+        state.pane_manager.focused_window = Some(window);
+        let size = vp_width(40) + vp_height(10);
+        state.pane_manager.relayout(size);
+        let theme = state.theme.clone();
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let pane_box = *global_data.state.pane_manager.slot_box(0).unwrap();
+        let mut component = PaneComponent::new(0, pane_id(0));
+        let mut has_focus = HasFocus::default();
+        has_focus.set_id(pane_id(0));
+        let title_bg = |global_data: &mut crate::tui::test_support::GlobalDataForTests,
+                        component: &mut PaneComponent,
+                        has_focus: &mut HasFocus| {
+            global_data.pipeline = render_pipeline!();
+            component
+                .render(
+                    global_data,
+                    pane_box,
+                    VPBoundingBox::new(pane_box.style_adjusted_bounds.origin_pos, size),
+                    has_focus,
+                )
+                .unwrap();
+            global_data
+                .pipeline
+                .get(&ZOrder::Normal)
+                .list
+                .iter()
+                .find_map(|op| match op {
+                    RenderOpIR::PaintTextWithAttributes(text, Some(style))
+                        if text.contains("title") =>
+                    {
+                        style.color_bg
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            title_bg(&mut global_data, &mut component, &mut has_focus),
+            theme.ui.selection.tui(),
+            "focused, the title wears the selection color"
+        );
+
+        Modal::open(&mut global_data.state, Modal::WindowPicker);
+        assert_eq!(
+            title_bg(&mut global_data, &mut component, &mut has_focus),
+            theme.ui.statusline_bg.tui(),
+            "under a modal, the same title wears the unfocused colors"
         );
     }
 

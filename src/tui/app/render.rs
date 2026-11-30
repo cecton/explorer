@@ -87,7 +87,7 @@ pub(super) fn render(
         // already painted the cells it stands on, and its box covers them.
         if let Some(modal_ops) = crate::tui::modal::render(
             &mut global_data.state,
-            &mut app.modal_painters,
+            &mut app.modal_components,
             surface_size,
         ) {
             pipeline.push(ZOrder::High, modal_ops);

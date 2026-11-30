@@ -655,7 +655,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 return Ok(());
             };
             let window = Window::Discussion(window_id);
-            let focused = has_focus.get_id() == Some(self.id);
+            let focused =
+                has_focus.get_id() == Some(self.id) && global_data.state.panes_have_keyboard();
             let state = &mut global_data.state;
 
             // A running turn's reply lives in its handle; mirror it when it changed.
@@ -2761,7 +2762,7 @@ mod tests {
         let up = mouse(MouseInputKind::MouseUp(Button::Left));
 
         assert!(!state.input_mouse(Window::Discussion(1), &down));
-        assert!(!state.input_mouse(Window::ConversationTree, &down));
+        assert!(!state.input_mouse(Window::Report(1), &down));
         assert!(state.input_mouse(window, &down));
         assert_eq!(state.input_drag, Some(window));
         assert!(state.mouse_drag_active);

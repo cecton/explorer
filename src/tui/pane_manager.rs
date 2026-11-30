@@ -10,8 +10,8 @@ pub const WHEEL_STEP: usize = 3;
 
 /// A pane that can appear in the window stack.
 ///
-/// Each variant is unique: there is at most one `ConversationTree`, and at most one
-/// `FilePreview`/`CommitDiff` per key (file/commit id) in the stack. The pickers are not
+/// Each variant is unique: there is at most one `FilePreview`/`CommitDiff` per key
+/// (file/commit id) in the stack. The pickers and the conversation tree are not
 /// here: they are modals, painted over the panes and taking every event while open.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Window {
@@ -24,8 +24,6 @@ pub enum Window {
     GitLog(usize),
     /// Unified diff of a single commit, identified by its object id.
     CommitDiff([u8; 20]),
-    /// Tree of every agent conversation of the repository.
-    ConversationTree,
     /// One conversation node: its prompt and reply. Identified by a window id.
     Discussion(usize),
     /// Markdown to read and nothing else: not part of the conversation, never saved.
@@ -91,14 +89,9 @@ pub enum ResizeDelta {
 /// Scroll, paging, and sizing state for a single open window.
 #[derive(Clone, Debug, Default)]
 pub struct WindowState {
-    /// Current scroll offset in content rows.
-    pub scroll: usize,
-    /// Number of rows visible in the pane at once.
-    pub page_size: usize,
+    pub scroll: crate::tui::widgets::scrollbar::Scroll,
     /// Number of columns of the pane at its last paint.
     pub page_width: usize,
-    /// Total content height in rows.
-    pub scroll_max: usize,
     /// Relative vertical size of the pane.
     pub pane_size: PaneSize,
 }
@@ -590,7 +583,7 @@ impl PaneManager {
     pub fn window_scroll(&self, window: &Window) -> usize {
         self.window_states
             .get(window)
-            .map(|s| s.scroll)
+            .map(|s| s.scroll.offset)
             .unwrap_or(0)
     }
 
@@ -598,7 +591,7 @@ impl PaneManager {
     pub fn window_page_size(&self, window: &Window) -> usize {
         self.window_states
             .get(window)
-            .map(|s| s.page_size)
+            .map(|s| s.scroll.page_size)
             .unwrap_or(0)
     }
 
@@ -614,18 +607,22 @@ impl PaneManager {
     pub fn window_scroll_max(&self, window: &Window) -> usize {
         self.window_states
             .get(window)
-            .map(|s| s.scroll_max)
+            .map(|s| s.scroll.scroll_max)
             .unwrap_or(0)
     }
 
     /// Sets the scroll offset for `window`.
     pub fn set_window_scroll(&mut self, window: &Window, scroll: usize) {
-        self.window_states.entry(*window).or_default().scroll = scroll;
+        self.window_states.entry(*window).or_default().scroll.offset = scroll;
     }
 
     /// Sets the rendered page size for `window`.
     pub fn set_window_page_size(&mut self, window: &Window, page_size: usize) {
-        self.window_states.entry(*window).or_default().page_size = page_size;
+        self.window_states
+            .entry(*window)
+            .or_default()
+            .scroll
+            .page_size = page_size;
     }
 
     /// Sets the number of columns of `window` at its last paint.
@@ -635,7 +632,11 @@ impl PaneManager {
 
     /// Sets the total content height for `window`.
     pub fn set_window_scroll_max(&mut self, window: &Window, scroll_max: usize) {
-        self.window_states.entry(*window).or_default().scroll_max = scroll_max;
+        self.window_states
+            .entry(*window)
+            .or_default()
+            .scroll
+            .scroll_max = scroll_max;
     }
 
     /// Puts the view at the column that starts at `start`, as a run of Tabs would. The
@@ -656,9 +657,11 @@ impl PaneManager {
         page_size: usize,
     ) {
         let view = self.window_states.entry(*window).or_default();
-        view.scroll = scroll;
-        view.scroll_max = scroll_max;
-        view.page_size = page_size;
+        view.scroll = crate::tui::widgets::scrollbar::Scroll {
+            offset: scroll,
+            page_size,
+            scroll_max,
+        };
     }
 
     /// Scrolls `window` for a key or wheel event and answers whether the event was one:
@@ -721,18 +724,7 @@ impl PaneManager {
         let Some(state) = self.window_states.get_mut(window) else {
             return;
         };
-        if state.scroll_max > state.page_size {
-            state.scroll = state.scroll.min(state.scroll_max - state.page_size);
-        } else {
-            state.scroll = 0;
-        }
-    }
-
-    /// Whether `window`'s scroll offset sits where `clamp_scroll` settles it.
-    pub fn window_at_scroll_max(&self, window: &Window) -> bool {
-        self.window_states
-            .get(window)
-            .is_some_and(|s| s.scroll >= s.scroll_max.saturating_sub(s.page_size))
+        state.scroll.clamp();
     }
 }
 
@@ -838,7 +830,7 @@ mod tests {
 
     #[test]
     fn single_full_pane_uses_full_height() {
-        let manager = make_manager(&[Window::ConversationTree]);
+        let manager = make_manager(&[Window::Report(0)]);
         let slots = manager.layout(size(80, 24));
         assert_eq!(slots.len(), 1);
         assert_eq!(
@@ -854,7 +846,7 @@ mod tests {
 
     #[test]
     fn two_columns_for_wide_surface() {
-        let manager = make_manager(&[Window::ConversationTree, Window::GitLog(1)]);
+        let manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         let slots = manager.layout(size(240, 24));
         assert_eq!(slots.len(), 2);
         assert_eq!(
@@ -879,7 +871,7 @@ mod tests {
 
     #[test]
     fn half_panes_stack_in_one_column() {
-        let mut manager = make_manager(&[Window::ConversationTree, Window::GitLog(1)]);
+        let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         for state in manager.window_states.values_mut() {
             state.pane_size = PaneSize::Half;
         }
@@ -907,14 +899,11 @@ mod tests {
 
     #[test]
     fn last_full_pane_shrinks_to_fill_remaining_space() {
-        let mut manager = make_manager(&[
-            Window::ConversationTree,
-            Window::GitLog(1),
-            Window::Terminal(0),
-        ]);
+        let mut manager =
+            make_manager(&[Window::Report(0), Window::GitLog(1), Window::Terminal(0)]);
         manager
             .window_states
-            .get_mut(&Window::ConversationTree)
+            .get_mut(&Window::Report(0))
             .unwrap()
             .pane_size = PaneSize::Full;
         manager
@@ -1005,10 +994,10 @@ mod tests {
 
     #[test]
     fn quarter_and_half_leftover_absorbed_into_last_pane() {
-        let mut manager = make_manager(&[Window::ConversationTree, Window::GitLog(1)]);
+        let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         manager
             .window_states
-            .get_mut(&Window::ConversationTree)
+            .get_mut(&Window::Report(0))
             .unwrap()
             .pane_size = PaneSize::Quarter;
         manager
@@ -1042,7 +1031,7 @@ mod tests {
     #[test]
     fn meaningful_leftover_stays_in_same_column() {
         let mut manager = make_manager(&[
-            Window::ConversationTree,
+            Window::Report(0),
             Window::GitLog(1),
             Window::Terminal(0),
             Window::Terminal(1),
@@ -1076,14 +1065,11 @@ mod tests {
 
     #[test]
     fn leftover_always_absorbed_into_last_pane() {
-        let mut manager = make_manager(&[
-            Window::ConversationTree,
-            Window::GitLog(1),
-            Window::Terminal(0),
-        ]);
+        let mut manager =
+            make_manager(&[Window::Report(0), Window::GitLog(1), Window::Terminal(0)]);
         manager
             .window_states
-            .get_mut(&Window::ConversationTree)
+            .get_mut(&Window::Report(0))
             .unwrap()
             .pane_size = PaneSize::Quarter;
         manager
@@ -1189,28 +1175,17 @@ mod tests {
 
     #[test]
     fn move_forward_and_backward() {
-        let mut manager = make_manager(&[
-            Window::ConversationTree,
-            Window::GitLog(1),
-            Window::Terminal(0),
-        ]);
-        manager.move_backward(&Window::ConversationTree);
+        let mut manager =
+            make_manager(&[Window::Report(0), Window::GitLog(1), Window::Terminal(0)]);
+        manager.move_backward(&Window::Report(0));
         assert_eq!(
             manager.window_stack,
-            vec![
-                Window::GitLog(1),
-                Window::ConversationTree,
-                Window::Terminal(0)
-            ]
+            vec![Window::GitLog(1), Window::Report(0), Window::Terminal(0)]
         );
-        manager.move_forward(&Window::ConversationTree);
+        manager.move_forward(&Window::Report(0));
         assert_eq!(
             manager.window_stack,
-            vec![
-                Window::ConversationTree,
-                Window::GitLog(1),
-                Window::Terminal(0)
-            ]
+            vec![Window::Report(0), Window::GitLog(1), Window::Terminal(0)]
         );
     }
 
@@ -1224,11 +1199,8 @@ mod tests {
     /// nothing, so the user can feel where the stack ends.
     #[test]
     fn focus_along_stops_at_the_end_of_the_stack() {
-        let mut manager = make_manager(&[
-            Window::ConversationTree,
-            Window::GitLog(1),
-            Window::Terminal(0),
-        ]);
+        let mut manager =
+            make_manager(&[Window::Report(0), Window::GitLog(1), Window::Terminal(0)]);
         set_all_pane_sizes(&mut manager, PaneSize::Quarter);
         manager.relayout(size(80, 24));
 
@@ -1240,11 +1212,11 @@ mod tests {
             "the last window has nowhere to go forward"
         );
 
-        manager.focused_window = Some(Window::ConversationTree);
+        manager.focused_window = Some(Window::Report(0));
         manager.focus_along(-1);
         assert_eq!(
             manager.focused_window,
-            Some(Window::ConversationTree),
+            Some(Window::Report(0)),
             "the first window has nowhere to go back"
         );
         assert_eq!(manager.view_start(), 0, "and the view did not move");
@@ -1259,11 +1231,8 @@ mod tests {
 
     #[test]
     fn focus_along_starts_from_the_view_when_nothing_is_focused() {
-        let mut manager = make_manager(&[
-            Window::ConversationTree,
-            Window::GitLog(1),
-            Window::Terminal(0),
-        ]);
+        let mut manager =
+            make_manager(&[Window::Report(0), Window::GitLog(1), Window::Terminal(0)]);
         manager.focused_window = None;
         manager.focus_along(1);
         assert_eq!(manager.focused_window, Some(Window::GitLog(1)));
@@ -1508,11 +1477,11 @@ mod tests {
 
     #[test]
     fn resize_focused_grows_and_shrinks() {
-        let mut manager = make_manager(&[Window::ConversationTree]);
-        manager.focused_window = Some(Window::ConversationTree);
+        let mut manager = make_manager(&[Window::Report(0)]);
+        manager.focused_window = Some(Window::Report(0));
         manager
             .window_states
-            .get_mut(&Window::ConversationTree)
+            .get_mut(&Window::Report(0))
             .unwrap()
             .pane_size = PaneSize::Half;
         manager.resize_focused(ResizeDelta::Shrink);
@@ -1520,7 +1489,7 @@ mod tests {
         assert_eq!(
             manager
                 .window_states
-                .get(&Window::ConversationTree)
+                .get(&Window::Report(0))
                 .unwrap()
                 .pane_size,
             PaneSize::Quarter
@@ -1530,7 +1499,7 @@ mod tests {
         assert_eq!(
             manager
                 .window_states
-                .get(&Window::ConversationTree)
+                .get(&Window::Report(0))
                 .unwrap()
                 .pane_size,
             PaneSize::Half
@@ -1763,14 +1732,14 @@ mod tests {
 
     #[test]
     fn layout_zero_surface_returns_empty() {
-        let manager = make_manager(&[Window::ConversationTree, Window::GitLog(1)]);
+        let manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         let slots = manager.layout(size(0, 0));
         assert!(slots.is_empty());
     }
 
     #[test]
     fn layout_narrow_surface_uses_one_column() {
-        let mut manager = make_manager(&[Window::ConversationTree, Window::GitLog(1)]);
+        let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         set_all_pane_sizes(&mut manager, PaneSize::Half);
         let slots = manager.layout(size(80, 24));
         assert_eq!(slots.len(), 2);
