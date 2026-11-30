@@ -917,18 +917,26 @@ mod tests {
         let usage = Usage {
             windows: Vec::new(),
             key: Some(KeyMoney {
-                spent: 500_000,
+                spent: 950_000,
                 limit: Some(1_000_000),
-                remaining: Some(500_000),
+                remaining: Some(50_000),
                 resets: Some("daily".to_string()),
                 credit: None,
             }),
         };
         let pieces = usage.money_pieces("OpenRouter").expect("a key");
-        assert_eq!(text(&pieces), "│ OpenRouter $0.50 · $1.00 daily ");
-        // Only the limit carries an alert, and 50% spent is normal.
-        let percents: Vec<Alert> = pieces.iter().map(|(_, percent)| *percent).collect();
-        assert_eq!(percents, [Alert::Normal; 5]);
+        assert_eq!(text(&pieces), "│ OpenRouter $0.95 · $1.00 daily ");
+        let alerts: Vec<Alert> = pieces.iter().map(|(_, alert)| *alert).collect();
+        assert_eq!(
+            alerts,
+            [
+                Alert::Normal,
+                Alert::Normal,
+                Alert::Error,
+                Alert::Normal,
+                Alert::Normal
+            ]
+        );
     }
 
     #[test]
