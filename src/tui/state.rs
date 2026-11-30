@@ -41,7 +41,7 @@ pub struct GitLogWindowState {
     /// Whether the detail area holds the shortcuts instead of the commit.
     pub help: bool,
     /// The selected commit's body under the header: its first shown row, and its row count
-    /// and the rows the detail area painted in the last frame, which the pane manager does
+    /// and the rows the detail area gave it in the last frame, which the pane manager does
     /// not track for it.
     pub detail: crate::tui::widgets::scrollbar::Scroll,
     /// The markdown of a commit's body as last laid out, kept with the window rather than

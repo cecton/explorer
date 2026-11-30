@@ -709,32 +709,9 @@ mod tests {
     /// selection: both read the pointer against the pane's own origin.
     #[tokio::test]
     async fn the_wheel_over_the_body_scrolls_the_description_not_the_list() {
-        let (mut global, mut component, id) = log_in_a_frame();
         // The wheel stops at the last page, so the description must be longer than one.
-        let body = (0..60)
-            .map(|i| format!("Line {i} of the description."))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        global.state.commit_headers.finish(
-            id,
-            Ok(std::sync::Arc::new(header_with(
-                signature("Test", "test@example.com", (0, 0)),
-                &format!("feat: one\n\n{body}\n"),
-            ))),
-        );
-        let origin = (100u16, 7u16);
+        let (mut global, mut component, origin) = long_body_frame(false).await;
         let mut has_focus = HasFocus::default();
-        component
-            .render(
-                &mut global,
-                crate::tui::test_support::frame_box_at(origin.0, origin.1, 60, 24),
-                VPBoundingBox::new(
-                    vp_col(origin.0) + vp_row(origin.1),
-                    vp_width(60) + vp_height(24),
-                ),
-                &mut has_focus,
-            )
-            .unwrap();
         let body_row = component.body_origin_row;
         assert!(component.body_rows > 0, "the description has rows");
         global
@@ -759,6 +736,89 @@ mod tests {
             "the description moved"
         );
         assert_eq!(win.selected, 0, "the commit under it did not");
+    }
+
+    /// Renders one frame of a log whose commit has a description far longer than the pane.
+    async fn long_body_frame(
+        help: bool,
+    ) -> (
+        crate::tui::test_support::GlobalDataForTests,
+        GitLogPaneComponent,
+        (u16, u16),
+    ) {
+        let (mut global, mut component, id) = log_in_a_frame();
+        let body = (0..60)
+            .map(|i| format!("Line {i} of the description."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        global.state.commit_headers.finish(
+            id,
+            Ok(std::sync::Arc::new(header_with(
+                signature("Test", "test@example.com", (0, 0)),
+                &format!("feat: one\n\n{body}\n"),
+            ))),
+        );
+        global.state.git_logs.get_mut(&0).expect("the window").help = help;
+        let origin = (100u16, 7u16);
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box_at(origin.0, origin.1, 60, 24),
+                VPBoundingBox::new(
+                    vp_col(origin.0) + vp_row(origin.1),
+                    vp_width(60) + vp_height(24),
+                ),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        (global, component, origin)
+    }
+
+    /// The page keys and Shift+arrows stop at the last page on the spot, like the wheel.
+    #[tokio::test]
+    async fn the_page_keys_stop_at_the_last_page() {
+        let (mut global, mut component, _) = long_body_frame(false).await;
+        let mut has_focus = HasFocus::default();
+        let last = {
+            let detail = global.state.git_logs[&0].detail;
+            assert!(
+                detail.scroll_max > detail.page_size,
+                "the body is longer than a page"
+            );
+            detail.max_offset()
+        };
+        for _ in 0..100 {
+            component
+                .handle_event(
+                    &mut global,
+                    InputEvent::Keyboard(KeyPress::Plain {
+                        key: Key::SpecialKey(SpecialKey::PageDown),
+                    }),
+                    &mut has_focus,
+                )
+                .unwrap();
+        }
+        assert_eq!(global.state.git_logs[&0].detail.offset, last);
+        let shift_down = InputEvent::Keyboard(KeyPress::WithModifiers {
+            key: Key::SpecialKey(SpecialKey::Down),
+            mask: ModifierKeysMask {
+                shift_key_state: KeyState::Pressed,
+                ..ModifierKeysMask::default()
+            },
+        });
+        component
+            .handle_event(&mut global, shift_down, &mut has_focus)
+            .unwrap();
+        assert_eq!(global.state.git_logs[&0].detail.offset, last);
+    }
+
+    /// The help page hides the description, but the sizes the page keys clamp against are
+    /// still those of the current frame.
+    #[tokio::test]
+    async fn the_description_sizes_are_stored_while_help_is_open() {
+        let (global, _, _) = long_body_frame(true).await;
+        let detail = global.state.git_logs[&0].detail;
+        assert!(detail.scroll_max > 0 && detail.page_size > 1, "{detail:?}");
     }
 
     /// Erasing the query one character at a time ends with an empty query, which is the

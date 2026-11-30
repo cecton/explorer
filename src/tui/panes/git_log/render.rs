@@ -296,16 +296,13 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     self.body_rows = painted.body_rows;
                     self.body_width = body_width;
                     self.body_scroll = detail_scroll;
-                    if let Some(win) = state.git_logs.get_mut(&window_id) {
-                        // What the pane's scrollbar reads for the description, which the
-                        // pane manager does not track: its bar is under the list.
-                        win.detail.scroll_max = body_len;
-                        win.detail.page_size = painted.body_rows.max(1);
-                    }
                 }
             }
             if let Some(win) = state.git_logs.get_mut(&window_id) {
                 win.body_cache = cache;
+                // Stored under help too: the page keys clamp against it while the body is hidden.
+                win.detail.scroll_max = body_len;
+                win.detail.page_size = body_rows.max(1);
                 win.detail.offset = detail_scroll;
             }
 
