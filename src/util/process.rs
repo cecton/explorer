@@ -1,3 +1,29 @@
+/// The path this process was started from, recorded by `remember_exe` at startup.
+///
+/// Explorer is developed with itself: its agents run `cargo build` in the repository
+/// while the TUI started from `target/<profile>/explorer` is still running, and each
+/// build replaces that file. Linux then reports `current_exe()` as `<path> (deleted)`,
+/// so a command built from it at turn time names a file that does not exist: Claude Code
+/// fails to start the `explorer mcp-serve` server and the turn loses the `knowledge` and
+/// `todo` tools. Reading the path once at startup, while the file still has its real
+/// name, gives a path where the latest build now sits.
+static EXE: std::sync::OnceLock<camino::Utf8PathBuf> = std::sync::OnceLock::new();
+
+/// Must run first thing in `main`: read lazily, the first caller could come after a
+/// rebuild and capture the `(deleted)` name.
+pub(crate) fn remember_exe() {
+    if let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|path| camino::Utf8PathBuf::from_path_buf(path).ok())
+    {
+        let _ = EXE.set(path);
+    }
+}
+
+pub(crate) fn exe() -> Option<&'static camino::Utf8Path> {
+    EXE.get().map(|path| path.as_path())
+}
+
 /// Signal sent to a process group Explorer started.
 pub(crate) const KILL: libc::c_int = libc::SIGKILL;
 

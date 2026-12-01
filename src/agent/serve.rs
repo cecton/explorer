@@ -243,9 +243,8 @@ pub fn claude_server(
     knowledge: crate::knowledge::Access,
 ) -> (String, serde_json::Value) {
     use crate::knowledge::Access;
-    let program = std::env::current_exe()
-        .ok()
-        .and_then(|path| camino::Utf8PathBuf::from_path_buf(path).ok())
+    let program = crate::util::process::exe()
+        .map(ToOwned::to_owned)
         .unwrap_or_else(|| camino::Utf8PathBuf::from(SERVER_NAME));
     let mut args = vec!["mcp-serve".to_string(), root.to_string()];
     if own_tools_only {

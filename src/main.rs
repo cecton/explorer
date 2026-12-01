@@ -79,6 +79,7 @@ fn resolve_git_root() -> Option<camino::Utf8PathBuf> {
 }
 
 fn main() {
+    util::process::remember_exe();
     let mut raw = std::env::args_os();
     let _binary = raw.next();
     // `unshare` refuses once a thread exists, so both run before the runtime and never return.
