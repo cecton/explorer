@@ -819,6 +819,7 @@ mod tests {
         data.state.queued_turns.push(PendingTurn {
             window: 0,
             parent: Some(node_id("a1")),
+            hold_until: None,
         });
         let screen = frame(&mut component(), &mut data, 30, 3);
         assert_eq!(screen.texts(), ["     First", " 1 └── (empty prompt)", ""]);

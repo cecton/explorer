@@ -16,6 +16,26 @@ pub(crate) fn drop_queue_entry(state: &mut crate::tui::state::AppState, window: 
     }
 }
 
+/// Queues the prompt of `window` under the node it shows, to start once the running
+/// turns have ended, or at `hold_until` when the quota of its model is used up.
+pub(crate) fn enqueue(
+    state: &mut crate::tui::state::AppState,
+    window: usize,
+    hold_until: Option<i64>,
+) {
+    use crate::tui::state::PendingTurn;
+    let Some(discussion) = state.discussions.get_mut(&window) else {
+        return;
+    };
+    discussion.notice = None;
+    let parent = discussion.node.clone();
+    state.queued_turns.push(PendingTurn {
+        window,
+        parent,
+        hold_until,
+    });
+}
+
 /// Takes back the head-most prompt queued below `parent`, if any: it returns to the
 /// draft of the window that queued it, and the queue moves up.
 pub(crate) fn take_back(
@@ -58,16 +78,23 @@ pub(crate) fn ordinal(rank: usize) -> String {
     format!("{rank}{suffix}")
 }
 
-/// Status line part of a window whose prompt is queued: its place and the keys that
-/// act on it.
+/// Status line part of a window whose prompt is queued: its place, or the time its
+/// quota hold lifts, and the keys that act on it.
 pub(crate) fn queue_hint(state: &crate::tui::state::AppState, window: usize) -> Option<String> {
     let index = state
         .queued_turns
         .iter()
         .position(|entry| entry.window == window)?;
+    // Only the head waits on its hold: behind another prompt, the hold lifting starts nothing.
+    let held = state.queued_turns[index]
+        .hold_until
+        .filter(|until| index == 0 && *until > crate::util::time::now_secs());
+    let place = match held {
+        Some(until) => format!("queued until {}", crate::util::time::local_clock(until)),
+        None => format!("queued · {}", ordinal(index + 1)),
+    };
     Some(format!(
-        "queued · {} · Ctrl+Plus/Minus:Priority · Esc:Take back",
-        ordinal(index + 1)
+        "{place} · Ctrl+Plus/Minus:Priority · Esc:Take back"
     ))
 }
 
@@ -84,6 +111,9 @@ pub(crate) fn move_queued(state: &mut crate::tui::state::AppState, window: usize
     };
     if let Some(target) = target {
         queue.swap(index, target);
+        // A new head may have no hold of its own while the old one waited on a quota:
+        // nothing else would start it before the next turn ends.
+        state.release_pending |= index == 0 || target == 0;
     }
 }
 
@@ -121,7 +151,8 @@ impl crate::tui::panes::discussion::DiscussionComponent {
         state.mark_session_dirty();
     }
 
-    /// Starts the queued prompts in order, for as long as each is admitted.
+    /// Starts the queued prompts in order, for as long as each is admitted and none
+    /// waits on its quota.
     pub(crate) fn release_queue(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
@@ -131,6 +162,12 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             let Some(entry) = state.queued_turns.first().cloned() else {
                 return;
             };
+            if entry
+                .hold_until
+                .is_some_and(|until| until > crate::util::time::now_secs())
+            {
+                return;
+            }
             let id = entry.window;
             let Some(discussion) = state.discussions.get_mut(&id) else {
                 state.queued_turns.remove(0);
@@ -153,16 +190,33 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                 }
                 Some(Err(refusal)) => refusal,
             };
-            let held = matches!(refusal, Refusal::Busy(_) | Refusal::DirtyTree);
+            let hold_until = match &refusal {
+                Refusal::Quota { until } => Some(*until),
+                Refusal::Busy(_)
+                | Refusal::DirtyTree
+                | Refusal::Untrusted
+                | Refusal::Rejected(_) => None,
+            };
+            let held = matches!(
+                refusal,
+                Refusal::Busy(_) | Refusal::DirtyTree | Refusal::Quota { .. }
+            );
             let reason = refusal.into_reason();
-            if !held {
+            if held {
+                if let Some(head) = state.queued_turns.first_mut() {
+                    head.hold_until = hold_until;
+                }
+            } else {
                 state.queued_turns.remove(0);
             }
             if let Some(discussion) = state.discussions.get_mut(&id) {
-                discussion.notice = Some(if held {
-                    format!("queue held: {reason} · Enter:Retry")
-                } else {
+                discussion.notice = Some(if !held {
                     reason
+                } else if hold_until.is_some() {
+                    // Enter cannot lift a quota hold before its reset.
+                    format!("queue held: {reason}")
+                } else {
+                    format!("queue held: {reason} · Enter:Retry")
                 });
             }
             if held {

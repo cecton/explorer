@@ -91,6 +91,11 @@ pub(crate) fn local_hhmm(secs: i64, offset_secs: i32) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// `local_hhmm` at the local offset in force at `secs` itself.
+pub(crate) fn local_clock(secs: i64) -> String {
+    local_hhmm(secs, local_offset_secs(secs))
+}
+
 pub(crate) fn local_offset_secs(time_secs: i64) -> i32 {
     let time = time_secs as libc::time_t;
     // SAFETY: `tm` is plain data that `localtime_r` fully initializes on success, and

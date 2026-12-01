@@ -32,6 +32,11 @@ const PROJECTED_WARNING_PERCENT: f64 = 95.0;
 /// Smallest share of a window the projection divides by: earlier than this, one
 /// request would project as running out.
 const MIN_ELAPSED: f64 = 0.10;
+/// How much of a limit counts as the whole of it: a used-up quota holds prompts back.
+const USED_UP_PERCENT: u32 = 100;
+/// How long to wait before checking a spent OpenRouter key limit again: its reset is
+/// only a word, and the key poll refreshes what is left of it.
+const PROBE_SECS: i64 = 900;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alert {
@@ -174,6 +179,34 @@ impl Usage {
             Some(Provider::OpenRouter) => self.money_pieces(label).unwrap_or_default(),
             _ => self.pieces(label, now, offset_of),
         }
+    }
+
+    /// When the quota this usage counts is used up and a prompt may run again: `None`
+    /// while room is left, otherwise the latest reset among the used-up windows, or
+    /// `now` plus a probe for a spent key limit. A window whose reset has passed
+    /// started over, and one with no known reset never holds a prompt back: subscription
+    /// usage is only refreshed by a turn, so waiting on it would wait forever.
+    pub fn blocked_until(&self, now: i64) -> Option<i64> {
+        let mut until: Option<i64> = None;
+        for window in &self.windows {
+            if window.percent < USED_UP_PERCENT {
+                continue;
+            }
+            if let Some(resets_at) = window.resets_at
+                && resets_at > now
+            {
+                until = Some(until.map_or(resets_at, |later| later.max(resets_at)));
+            }
+        }
+        if let Some(key) = &self.key
+            && let Some(limit) = key.limit
+            && key
+                .remaining
+                .is_some_and(|remaining| percent_spent(remaining, limit) >= USED_UP_PERCENT)
+        {
+            return Some(now + PROBE_SECS);
+        }
+        until
     }
 
     /// The status-bar entry of the subscription named `label`, as the pieces of
@@ -568,6 +601,21 @@ async fn fetch_openrouter(url: &str, token: &str) -> Result<Usage, String> {
         }
     }
     Ok(usage)
+}
+
+#[cfg(test)]
+impl Usage {
+    /// One five-hour window at the whole of its limit.
+    pub(crate) fn used_up(resets_at: Option<i64>) -> Self {
+        Usage {
+            windows: vec![UsageWindow {
+                span: Span::FiveHours,
+                percent: USED_UP_PERCENT,
+                resets_at,
+            }],
+            key: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1067,6 +1115,58 @@ mod tests {
         assert_eq!(window(Span::Week, 91, None).alert(0), Alert::Error);
         assert_eq!(window(Span::Week, 80, None).alert(0), Alert::Warning);
         assert_eq!(window(Span::Week, 10, None).alert(0), Alert::Normal);
+    }
+
+    #[test]
+    fn a_used_up_window_holds_a_prompt_until_its_reset() {
+        let now = 1_000_000;
+        assert_eq!(
+            Usage::used_up(Some(now + 3600)).blocked_until(now),
+            Some(now + 3600)
+        );
+        assert_eq!(Usage::used_up(Some(now)).blocked_until(now), None);
+        assert_eq!(Usage::used_up(Some(now - 1)).blocked_until(now), None);
+    }
+
+    #[test]
+    fn the_latest_used_up_window_decides_when_a_prompt_starts() {
+        let now = 1_000_000;
+        let usage = Usage {
+            windows: vec![
+                window(Span::FiveHours, USED_UP_PERCENT, Some(now + 3600)),
+                window(Span::Week, USED_UP_PERCENT, Some(now + 86_400)),
+                window(Span::Month, 40, Some(now + 2_000_000)),
+            ],
+            key: None,
+        };
+        assert_eq!(usage.blocked_until(now), Some(now + 86_400));
+    }
+
+    #[test]
+    fn a_used_up_window_without_a_reset_never_holds_a_prompt() {
+        assert_eq!(Usage::used_up(None).blocked_until(1_000_000), None);
+    }
+
+    #[test]
+    fn a_key_that_spends_its_whole_limit_calls_for_a_probe() {
+        let now = 1_000_000;
+        let key = |remaining, limit| Usage {
+            windows: vec![],
+            key: Some(KeyMoney {
+                spent: 1_000_000,
+                limit,
+                remaining,
+                resets: Some("daily".to_string()),
+                credit: None,
+            }),
+        };
+        assert_eq!(
+            key(Some(0), Some(1_000_000)).blocked_until(now),
+            Some(now + PROBE_SECS)
+        );
+        assert_eq!(key(Some(1), Some(1_000_000)).blocked_until(now), None);
+        assert_eq!(key(None, Some(1_000_000)).blocked_until(now), None);
+        assert_eq!(key(Some(0), None).blocked_until(now), None);
     }
 
     #[test]

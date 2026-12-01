@@ -75,6 +75,10 @@ impl Launch {
 pub(crate) enum Refusal {
     /// Running turns keep the prompt waiting: it can start once they have ended.
     Busy(String),
+    /// The quota of the model is used up: the prompt waits until `until`, epoch seconds.
+    Quota {
+        until: i64,
+    },
     /// The working tree has uncommitted changes.
     DirtyTree,
     /// The repository is not trusted yet: no agent runs in it before the user says so.
@@ -86,6 +90,10 @@ impl Refusal {
     pub(crate) fn into_reason(self) -> String {
         match self {
             Self::Busy(reason) => reason,
+            Self::Quota { until } => format!(
+                "the quota is used up until {}",
+                crate::util::time::local_clock(until)
+            ),
             Self::DirtyTree => {
                 "the working tree has uncommitted changes; commit or stash them first".to_string()
             }
@@ -417,6 +425,13 @@ pub(crate) fn start_turn(
     .map_err(Refusal::Busy)?;
     if crate::git::status_short(&state.root).is_ok_and(|status| !status.trim().is_empty()) {
         return Err(Refusal::DirtyTree);
+    }
+    if let Some(until) = state
+        .usage
+        .get(&endpoint.name)
+        .and_then(|usage| usage.blocked_until(crate::util::time::now_secs()))
+    {
+        return Err(Refusal::Quota { until });
     }
 
     let head = state.repo.as_ref().and_then(crate::git::head_id);

@@ -411,6 +411,7 @@ mod tests {
         let entry = |window: usize, parent: &str| PendingTurn {
             window,
             parent: Some(NodeId::new(parent)),
+            hold_until: None,
         };
         let rows = with_queued(
             rows,
@@ -421,6 +422,7 @@ mod tests {
                 PendingTurn {
                     window: 3,
                     parent: None,
+                    hold_until: None,
                 },
             ],
         );
@@ -461,6 +463,7 @@ mod tests {
             &[PendingTurn {
                 window: 0,
                 parent: Some(NodeId::new("a2")),
+                hold_until: None,
             }],
         );
         assert_eq!(rows.len(), 1);

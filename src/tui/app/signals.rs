@@ -225,13 +225,21 @@ pub(super) fn handle(
             AppSignal::Redraw | AppSignal::TerminalOutput => {}
             AppSignal::Tick => {
                 let released = std::mem::take(&mut state.release_pending);
-                if released {
+                // Only the head's hold gates the queue, so a later entry's expiring
+                // hold is nothing to release or repaint for.
+                let hold_lifted = state.queued_turns.first().is_some_and(|entry| {
+                    entry
+                        .hold_until
+                        .is_some_and(|until| until <= crate::util::time::now_secs())
+                });
+                if released || hold_lifted {
                     DiscussionComponent::release_queue(
                         state,
                         global_data.main_thread_channel_sender.clone(),
                     );
                 }
-                // Countdown seconds, a firing or reverting one, and a released queue repaint.
+                // Countdown seconds, a firing or reverting one, and a released queue or
+                // lifted hold repaint.
                 let countdown = matches!(state.after_agents, Some(AfterAgents::Countdown { .. }));
                 crate::tui::after_agents::tick(
                     state,
@@ -246,7 +254,7 @@ pub(super) fn handle(
                     let pending = pane.lock().flush_pending.swap(false, Ordering::Relaxed);
                     any | pending
                 });
-                if !(countdown || minute_changed || flushed || released) {
+                if !(countdown || minute_changed || flushed || released || hold_lifted) {
                     propagation = EventPropagation::Consumed;
                 }
             }

@@ -281,7 +281,6 @@ impl DiscussionComponent {
         use crate::tui::modal::model_picker;
         use crate::tui::panes::discussion::launch::Refusal;
         use crate::tui::state::ModelPickerPurpose;
-        use crate::tui::state::PendingTurn;
         if Self::inject(state, id) {
             return;
         }
@@ -313,12 +312,10 @@ impl DiscussionComponent {
         match launched {
             None | Some(Ok(())) => {}
             Some(Err(Refusal::Busy(_))) => {
-                let Some(discussion) = state.discussions.get_mut(&id) else {
-                    return;
-                };
-                discussion.notice = None;
-                let parent = discussion.node.clone();
-                state.queued_turns.push(PendingTurn { window: id, parent });
+                crate::tui::panes::discussion::queue::enqueue(state, id, None);
+            }
+            Some(Err(Refusal::Quota { until })) => {
+                crate::tui::panes::discussion::queue::enqueue(state, id, Some(until));
             }
             Some(Err(refusal)) => {
                 if let Some(discussion) = state.discussions.get_mut(&id) {
@@ -1210,6 +1207,7 @@ mod tests {
             .map(|window| PendingTurn {
                 window: *window,
                 parent: None,
+                hold_until: None,
             })
             .collect();
     }
@@ -1699,6 +1697,31 @@ mod tests {
     }
 
     #[test]
+    fn a_quota_hold_shows_only_on_the_head_of_the_queue() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) = state_with_failed_child();
+        let until = crate::util::time::now_secs() + 3600;
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 1,
+                parent: None,
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 0,
+                parent: None,
+                hold_until: Some(until),
+            },
+        ];
+        let hint = queue_hint(&state, 0).unwrap();
+        assert!(hint.starts_with("queued · 2nd · "), "{hint}");
+
+        state.queued_turns.swap(0, 1);
+        let hint = queue_hint(&state, 0).unwrap();
+        assert!(hint.starts_with("queued until "), "{hint}");
+    }
+
+    #[test]
     fn a_draft_is_composed_below_a_done_node_and_beside_a_failed_one() {
         use crate::agent::Mode;
         use crate::conversation::NodeId;
@@ -2113,10 +2136,12 @@ mod tests {
             PendingTurn {
                 window: 1,
                 parent: Some(NodeId::new("a1")),
+                hold_until: None,
             },
             PendingTurn {
                 window: 2,
                 parent: Some(NodeId::new("a1")),
+                hold_until: None,
             },
         ];
         state.discussions.insert(
@@ -2185,10 +2210,15 @@ mod tests {
         }
         let parent = state.discussions[&0].node.clone();
         state.queued_turns = vec![
-            PendingTurn { window: 0, parent },
+            PendingTurn {
+                window: 0,
+                parent,
+                hold_until: None,
+            },
             PendingTurn {
                 window: 1,
                 parent: Some(NodeId::new("a2")),
+                hold_until: None,
             },
         ];
         DiscussionComponent::release_queue(&mut state, main_tx.clone());
@@ -2270,15 +2300,38 @@ mod tests {
             PendingTurn {
                 window: 0,
                 parent: None,
+                hold_until: None,
             },
             PendingTurn {
                 window: 1,
                 parent: None,
+                hold_until: None,
             },
         ];
         crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 1);
         assert!(!state.release_pending);
         crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 0);
+        assert!(state.release_pending);
+    }
+
+    #[test]
+    fn moving_a_prompt_past_a_quota_held_head_asks_for_a_release() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) = state_with_failed_child();
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 0,
+                parent: None,
+                hold_until: Some(crate::util::time::now_secs() + 3600),
+            },
+            PendingTurn {
+                window: 1,
+                parent: None,
+                hold_until: None,
+            },
+        ];
+        crate::tui::panes::discussion::queue::move_queued(&mut state, 1, true);
+        assert_eq!(queued_windows(&state), [1, 0]);
         assert!(state.release_pending);
     }
 
@@ -2289,6 +2342,7 @@ mod tests {
         state.queued_turns = vec![PendingTurn {
             window: 1,
             parent: None,
+            hold_until: None,
         }];
         state.discussions.get_mut(&1).unwrap().notice =
             Some("queue held: a turn is running · Enter:Retry".to_string());
@@ -2321,7 +2375,11 @@ mod tests {
             .draft
             .set_text("/compact");
         let parent = state.discussions[&0].node.clone();
-        state.queued_turns = vec![PendingTurn { window: 0, parent }];
+        state.queued_turns = vec![PendingTurn {
+            window: 0,
+            parent,
+            hold_until: None,
+        }];
 
         // A compact turn would be admitted beside the copy, but the commit ahead of it waits.
         DiscussionComponent::send(&mut state, main_tx, 1);
@@ -2352,10 +2410,12 @@ mod tests {
             PendingTurn {
                 window: 0,
                 parent: None,
+                hold_until: None,
             },
             PendingTurn {
                 window: 1,
                 parent: None,
+                hold_until: None,
             },
         ];
         let mut global_data = crate::tui::test_support::global_data(state);
@@ -2381,14 +2441,17 @@ mod tests {
             PendingTurn {
                 window: 5,
                 parent: None,
+                hold_until: None,
             },
             PendingTurn {
                 window: 1,
                 parent: Some(NodeId::new("a2")),
+                hold_until: None,
             },
             PendingTurn {
                 window: 0,
                 parent: None,
+                hold_until: None,
             },
         ];
 
@@ -2402,6 +2465,101 @@ mod tests {
             Some("this window moved on since the prompt was queued")
         );
         assert_eq!(state.discussions[&0].draft.text(), "go");
+    }
+
+    #[tokio::test]
+    async fn a_used_up_quota_refuses_a_turn_until_the_reset() {
+        let (_tmp, mut state) = state_with_failed_child();
+        state.agent = agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+
+        let refused = start_turn(&mut state, main_tx.clone(), feedback_launch());
+        assert_eq!(refused, Err(Refusal::Quota { until: resets_at }));
+        assert!(
+            Refusal::Quota { until: resets_at }
+                .into_reason()
+                .contains("used up until")
+        );
+
+        // The window has started over: the turn runs.
+        state.usage.get_mut("mock").unwrap().windows[0].resets_at =
+            Some(crate::util::time::now_secs() - 1);
+        let started = start_turn(&mut state, main_tx, feedback_launch());
+        assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_with_the_quota_used_up_is_queued_until_the_reset() {
+        let (_tmp, mut state) = state_with_failed_child();
+        state.agent = agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state.discussions.get_mut(&0).unwrap().draft.set_text("go");
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+
+        // The prompt is accepted and queued rather than sent into the used-up quota.
+        DiscussionComponent::send(&mut state, main_tx.clone(), 0);
+        assert_eq!(queued_windows(&state), [0]);
+        assert!(state.running_turns.is_empty());
+        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        assert!(queue_hint(&state, 0).unwrap().starts_with("queued until "));
+
+        // Nothing tries the prompt again before the reset passes.
+        DiscussionComponent::release_queue(&mut state, main_tx.clone());
+        assert_eq!(queued_windows(&state), [0]);
+        assert_eq!(state.discussions[&0].notice, None);
+
+        // The hold lifts and the window has started over: the prompt starts on its own.
+        state.queued_turns[0].hold_until = Some(crate::util::time::now_secs() - 1);
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at - 7200)),
+        );
+        DiscussionComponent::release_queue(&mut state, main_tx);
+        assert!(state.queued_turns.is_empty());
+        assert_eq!(state.running_turns.len(), 1);
+    }
+
+    #[test]
+    fn a_hold_that_lifts_into_a_still_used_up_quota_is_held_again() {
+        use crate::conversation::NodeId;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) = state_with_failed_child();
+        state.agent = agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
+        state.discussions.get_mut(&0).unwrap().draft.set_text("go");
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+        state.queued_turns = vec![PendingTurn {
+            window: 0,
+            parent: Some(NodeId::new("a1")),
+            hold_until: Some(crate::util::time::now_secs() - 1),
+        }];
+
+        DiscussionComponent::release_queue(&mut state, main_tx);
+
+        // The quota is still used up: the prompt waits for the new reset, not a failure.
+        assert_eq!(queued_windows(&state), [0]);
+        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        let notice = state.discussions[&0].notice.as_deref().unwrap();
+        assert!(
+            notice.starts_with("queue held: the quota is used up"),
+            "{notice}"
+        );
     }
 
     #[test]

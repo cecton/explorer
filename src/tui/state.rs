@@ -153,13 +153,16 @@ pub struct ReportState {
     pub(crate) cache: Option<crate::tui::widgets::markdown::Rendered>,
 }
 
-/// A prompt waiting for the running turn to end. Its text is not copied: it stays the
-/// draft of `window`, editable until the turn starts.
+/// A prompt waiting to start: for the running turns to end, or — while the quota of its
+/// model is used up — until `hold_until`. Its text is not copied: it stays the draft of
+/// `window`, editable until the turn starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingTurn {
     pub window: usize,
     /// Node the window showed when the prompt was queued.
     pub parent: Option<crate::conversation::NodeId>,
+    /// When its quota hold lifts, epoch seconds; `None` when no quota holds it.
+    pub hold_until: Option<i64>,
 }
 
 /// What a Conversation Tree row points at: a node, or a queued prompt not yet a node.
