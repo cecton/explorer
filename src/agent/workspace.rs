@@ -455,6 +455,7 @@ struct Found {
 
 fn walk(root: &camino::Utf8Path) -> Result<Found, String> {
     let target = root.join("target").into_std_path_buf();
+    let base = root.as_std_path().to_path_buf();
     let mut found = Found {
         dirs: Vec::new(),
         files: Vec::new(),
@@ -466,6 +467,18 @@ fn walk(root: &camino::Utf8Path) -> Result<Found, String> {
         .process_read_dir(move |_, dir, _, children| {
             if dir == target {
                 children.retain(|entry| entry.as_ref().map_or(true, |e| e.file_name != "explorer"));
+            }
+            // Git deletes a lock when its command ends, possibly between the walk and the
+            // open; a copied one, stale or not, would block every git write in the copy.
+            let in_git = dir
+                .strip_prefix(&base)
+                .is_ok_and(|inside| inside.components().any(|c| c.as_os_str() == ".git"));
+            if in_git {
+                children.retain(|entry| {
+                    entry
+                        .as_ref()
+                        .map_or(true, |e| !e.file_name.to_string_lossy().ends_with(".lock"))
+                });
             }
         });
     for entry in walker {
@@ -877,6 +890,47 @@ mod tests {
         };
         rustix::fs::futimens(&old, &stamp).unwrap();
         (tmp, root)
+    }
+
+    #[test]
+    fn git_lock_files_are_not_copied() {
+        let (_tmp, root) = repository();
+        for lock in [".git/index.lock", ".git/refs/heads/x.lock"] {
+            let path = root.join(lock);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(root.join("src/notes.lock"), "kept").unwrap();
+        let (_copied, elsewhere) = temp_root();
+        let copy = elsewhere.join("copy");
+        clone_tree(&root, &copy, &plain_copy).unwrap();
+
+        assert!(copy.join(".git/HEAD").is_file());
+        assert!(!copy.join(".git/index.lock").exists());
+        assert!(!copy.join(".git/refs/heads/x.lock").exists());
+        assert!(copy.join(".git/refs/heads").is_dir());
+        assert!(copy.join("src/notes.lock").is_file());
+    }
+
+    #[test]
+    fn a_repository_under_a_git_named_directory_judges_locks_by_its_own_git_dir() {
+        let (_tmp, base) = temp_root();
+        let root = base.join(".git/repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("src/notes.lock"), "kept").unwrap();
+        std::fs::write(root.join(".git/index.lock"), "").unwrap();
+        let found = walk(&root).unwrap();
+        assert!(
+            found
+                .files
+                .contains(&camino::Utf8PathBuf::from("src/notes.lock"))
+        );
+        assert!(
+            !found
+                .files
+                .contains(&camino::Utf8PathBuf::from(".git/index.lock"))
+        );
     }
 
     #[test]
