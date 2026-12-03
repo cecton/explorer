@@ -154,8 +154,9 @@ pub fn dispatch(
     }
 }
 
-/// The box a modal paints in: centred on the frame the panes painted, as wide as a pane is
-/// worth reading and as tall as its rows need, but never more than half a screen.
+/// The box a modal paints in: centred on the frame the panes painted, or on the pane of the
+/// window a model pick is for, as wide as a pane is worth reading and as tall as its rows
+/// need, but never more than half of what it centres on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModalBox {
     pub origin: VPPos,
@@ -189,9 +190,22 @@ pub(crate) const PAD_X: u16 = 4;
 pub(crate) const PAD_Y: u16 = 2;
 
 impl ModalBox {
+    fn whole_surface(surface: VPSize) -> Self {
+        Self {
+            origin: vp_col(0) + vp_row(0),
+            width: surface.col_width.as_usize(),
+            rows: surface.row_height.as_usize(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn for_modal(surface: VPSize, results: usize, layout: ModalLayout) -> Self {
-        let cols = surface.col_width.as_u16().max(1);
-        let surface_rows = surface.row_height.as_u16().max(1);
+        Self::for_modal_in(Self::whole_surface(surface), results, layout)
+    }
+
+    pub fn for_modal_in(anchor: ModalBox, results: usize, layout: ModalLayout) -> Self {
+        let cols = (anchor.width as u16).max(1);
+        let surface_rows = (anchor.rows as u16).max(1);
         let chrome = layout.chrome_rows();
         let width = cols
             .saturating_sub(2 * MARGIN)
@@ -203,7 +217,9 @@ impl ModalBox {
         let max_rows = (surface_rows / 2).max(chrome as u16).min(surface_rows) as usize;
         let rows = (results + chrome).min(max_rows).max(1);
         Self {
-            origin: vp_col((cols - width) / 2) + vp_row((surface_rows - rows as u16) / 2),
+            origin: anchor.origin
+                + vp_col((cols - width) / 2)
+                + vp_row((surface_rows - rows as u16) / 2),
             width: width as usize,
             rows,
         }
@@ -277,7 +293,8 @@ pub fn render(
     };
     let layout = modal.layout();
     // An empty list keeps one row, where "No results" or the reason for it is painted.
-    let box_ = ModalBox::for_modal(surface, results.max(1), layout);
+    let anchor = anchor_of(state, &modal, surface);
+    let box_ = ModalBox::for_modal_in(anchor, results.max(1), layout);
     let list = box_.list_box(layout);
     state.modal_area = Some(list);
     let mut ops = box_.render_frame(state.theme.ui.overlay);
@@ -334,6 +351,29 @@ pub fn render(
         );
     }
     Some(paint_list(state, components, &modal, &list, ops))
+}
+
+fn anchor_of(state: &crate::tui::state::AppState, modal: &Modal, surface: VPSize) -> ModalBox {
+    let whole = ModalBox::whole_surface(surface);
+    use crate::tui::pane_manager::Window;
+    use crate::tui::state::ModelPickerPurpose;
+    let Modal::ModelPicker(ModelPickerPurpose::Window(id)) = modal else {
+        return whole;
+    };
+    let window = Window::Discussion(*id);
+    state
+        .pane_manager
+        .visible()
+        .iter()
+        .find(|slot| slot.window == window)
+        .map_or(whole, |slot| {
+            let bounds = slot.box_.style_adjusted_bounds;
+            ModalBox {
+                origin: bounds.origin_pos,
+                width: bounds.bounds_size.col_width.as_usize(),
+                rows: bounds.bounds_size.row_height.as_usize(),
+            }
+        })
 }
 
 fn paint_list(
@@ -517,6 +557,74 @@ mod tests {
             None
         );
         assert_eq!(char_at(screen, frame(&modal), 0, 0), None);
+    }
+
+    #[test]
+    fn a_modal_centres_inside_an_anchor_that_is_not_at_column_zero() {
+        let anchor = ModalBox {
+            origin: vp_col(60) + vp_row(2),
+            width: 60,
+            rows: 20,
+        };
+        let modal = ModalBox::for_modal_in(anchor, 4, ModalLayout::LINE);
+        assert_eq!(modal.width, 52);
+        assert_eq!(modal.origin.col_index.as_u16(), 60 + 4);
+        assert_eq!(
+            modal.origin.row_index.as_u16(),
+            2 + (20 - modal.rows as u16) / 2
+        );
+        let tiny = ModalBox::for_modal_in(
+            ModalBox {
+                origin: vp_col(10) + vp_row(1),
+                width: 2,
+                rows: 1,
+            },
+            9,
+            ModalLayout::LINE,
+        );
+        assert!(tiny.width <= 2 && tiny.rows == 1);
+    }
+
+    fn pane(window: Window, col: u16, width: u16) -> crate::tui::pane_manager::PaneSlot {
+        crate::tui::pane_manager::PaneSlot {
+            slot: 0,
+            window,
+            box_: crate::tui::test_support::frame_box_at(col, 0, width, 30),
+        }
+    }
+
+    #[test]
+    fn a_window_model_picker_centres_on_its_pane_and_falls_back_to_the_surface() {
+        use crate::tui::modal::list::ModalComponents;
+        let screen = size(180, 30);
+        let mut state = AppState::blank_for_test();
+        state.pane_manager.set_visible(vec![
+            pane(Window::Discussion(1), 0, 60),
+            pane(Window::Discussion(2), 60, 60),
+            pane(Window::Discussion(3), 120, 60),
+        ]);
+        let layout = Modal::ModelPicker(ModelPickerPurpose::Window(2)).layout();
+        let results = state.model_picker.results.len().max(1);
+
+        state.modal = Some(Modal::ModelPicker(ModelPickerPurpose::Window(2)));
+        render(&mut state, &mut ModalComponents::new(), screen).expect("the modal paints");
+        let list = state.modal_area.expect("the list is placed");
+        let inside = ModalBox::for_modal_in(
+            ModalBox {
+                origin: vp_col(60) + vp_row(0),
+                width: 60,
+                rows: 30,
+            },
+            results,
+            layout,
+        );
+        assert_eq!(list, inside.list_box(layout));
+        assert!(inside.origin.col_index.as_u16() >= 60 && inside.origin.col_index.as_u16() < 120);
+
+        state.modal = Some(Modal::ModelPicker(ModelPickerPurpose::Window(9)));
+        render(&mut state, &mut ModalComponents::new(), screen).expect("the modal paints");
+        let whole = ModalBox::for_modal(screen, results, layout);
+        assert_eq!(state.modal_area, Some(whole.list_box(layout)));
     }
 
     /// The point of painting at `ZOrder::High`: the pane's cells are under the box, and the

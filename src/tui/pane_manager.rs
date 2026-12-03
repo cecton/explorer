@@ -642,6 +642,11 @@ impl PaneManager {
             .scroll_max = scroll_max;
     }
 
+    #[cfg(test)]
+    pub fn set_visible(&mut self, slots: Vec<PaneSlot>) {
+        self.visible = slots;
+    }
+
     /// Puts the view at the column that starts at `start`, as a run of Tabs would. The
     /// surface must be known, as it is after a first layout.
     #[cfg(test)]
