@@ -691,7 +691,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
             let pane_bg = theme.ui.background;
             let text_fg = theme.ui.text;
             let selection_bg = theme.ui.selection;
-            let marker = crate::tui::panes::discussion::status::marker_bg(theme);
+            let marker = crate::tui::theme::marker_bg(theme);
             let cursor_style = theme.ui.cursor.on(pane_bg);
 
             // As in the file preview, a selection in progress hides the highlights.

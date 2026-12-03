@@ -488,9 +488,45 @@ fn parse_hex_color(s: &str) -> Option<RgbValue> {
     RgbValue::try_from_hex_color(&format!("#{expanded}")).ok()
 }
 
+/// Share of the theme's warning color in the background of highlighted text.
+const MARKER_STRENGTH: f32 = 0.4;
+
+/// Background of highlighted text: the theme's warning color laid over the pane
+/// background, since `ui.selection` barely differs from it in many themes. The mix needs
+/// both in RGB; with a color of the terminal's on either side it is `ui.selection`.
+pub(crate) fn marker_bg(theme: &HelixTheme) -> Color {
+    let (Some(pane_bg), Some(accent)) = (theme.ui.background.rgb(), theme.ui.warning.rgb()) else {
+        return theme.ui.selection;
+    };
+    let mix = |bg: u8, accent: u8| {
+        (f32::from(bg) + (f32::from(accent) - f32::from(bg)) * MARKER_STRENGTH).round() as u8
+    };
+    Color::from_u8(
+        mix(pane_bg.red, accent.red),
+        mix(pane_bg.green, accent.green),
+        mix(pane_bg.blue, accent.blue),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_bg_lays_the_warning_color_over_the_pane_background() {
+        let theme = HelixTheme::bundled_default();
+        let marker = marker_bg(&theme);
+        assert_ne!(marker, theme.ui.background);
+        assert_ne!(marker, theme.ui.selection);
+        assert_eq!(marker, Color::from_u8(0x76, 0x6c, 0x62));
+    }
+
+    /// The terminal's background has no RGB value to mix the warning color into.
+    #[test]
+    fn marker_bg_is_the_selection_over_the_terminal_background() {
+        let theme = HelixTheme::from_name("term16_dark").expect("bundled theme");
+        assert_eq!(marker_bg(&theme), theme.ui.selection);
+    }
 
     fn theme(name: &str) -> HelixTheme {
         HelixTheme::from_name(name).expect("bundled theme")

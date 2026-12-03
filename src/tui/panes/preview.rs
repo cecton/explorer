@@ -38,7 +38,7 @@ impl ClickTracker {
 pub struct FilePreviewComponent {
     id: FlexBoxId,
     /// Highlights of the file when the current range drag started; empty when none is active.
-    drag_snapshot: Vec<(usize, usize)>,
+    drag_snapshot: Vec<crate::tui::file_highlights::LineRange>,
     drag_start_line: Option<usize>,
     drag_modifier: Option<crate::tui::selection::DragModifier>,
     /// Cached geometry of the content area at last render, used for mouse event handling.
@@ -50,6 +50,7 @@ pub struct FilePreviewComponent {
     preview_drag_active: bool,
     text_drag_active: bool,
     clicks: ClickTracker,
+    markdown: crate::tui::panes::markdown_view::MarkdownView,
 }
 
 /// Search-match highlight background (teal) and the brighter variant for the current `n`/`N` match.
@@ -95,6 +96,7 @@ impl FilePreviewComponent {
             preview_drag_active: false,
             text_drag_active: false,
             clicks: ClickTracker::default(),
+            markdown: crate::tui::panes::markdown_view::MarkdownView::default(),
         }
     }
 
@@ -138,16 +140,39 @@ impl FilePreviewComponent {
         (base, removed)
     }
 
-    /// `base` followed by the highlight ranges: `app/x.rs  [3-5, 9]`, or `base` alone.
-    fn title_with_ranges(base: &str, ranges: &[(usize, usize)]) -> String {
-        if ranges.is_empty() {
+    /// `base` followed by the highlight ranges: `app/x.rs  [3-5, 9]`, or `base` alone. With
+    /// `marks`, the rendered view's, the count of text marks follows the ranges:
+    /// `a.md  [3-5 · 2 marks, 1 lost]`.
+    fn title_with_ranges(
+        base: &str,
+        ranges: &[crate::tui::file_highlights::LineRange],
+        marks: Option<&[crate::tui::file_highlights::TextMark]>,
+    ) -> String {
+        let mut parts = Vec::new();
+        if !ranges.is_empty() {
+            parts.push(crate::tui::command_line::format_line_ranges(ranges));
+        }
+        if let Some(marks) = marks.filter(|marks| !marks.is_empty()) {
+            let noun = if marks.len() == 1 { "mark" } else { "marks" };
+            let lost = marks.iter().filter(|mark| mark.at.is_none()).count();
+            parts.push(match lost {
+                0 => format!("{} {noun}", marks.len()),
+                lost => format!("{} {noun}, {lost} lost", marks.len()),
+            });
+        }
+        if parts.is_empty() {
             return base.to_string();
         }
-        format!(
-            "{}  [{}]",
-            base,
-            crate::tui::command_line::format_line_ranges(ranges)
-        )
+        format!("{base}  [{}]", parts.join(" · "))
+    }
+
+    fn titled_marks(
+        state: &crate::tui::state::AppState,
+        key: crate::loader::FileKey,
+    ) -> Option<&[crate::tui::file_highlights::TextMark]> {
+        state
+            .shows_markdown(key)
+            .then(|| &state.highlights(key).text[..])
     }
 
     /// The search error the title bar shows instead of the path, while it is fresh.
@@ -178,7 +203,11 @@ impl FilePreviewComponent {
             return (msg.to_string(), false);
         }
         let (base, removed) = Self::base_title(state, key);
-        let title = Self::title_with_ranges(&base, state.highlights(key));
+        let title = Self::title_with_ranges(
+            &base,
+            &state.highlights(key).lines,
+            Self::titled_marks(state, key),
+        );
         (title, removed)
     }
 
@@ -192,13 +221,13 @@ impl FilePreviewComponent {
         pane_width: usize,
     ) -> Option<(usize, usize)> {
         let key = self.file_key(state)?;
-        let ranges = state.highlights(key);
+        let ranges = &state.highlights(key).lines;
         if ranges.is_empty() || !Self::shows_ranges(state, key) {
             return None;
         }
 
         let (base, _) = Self::base_title(state, key);
-        let title = Self::title_with_ranges(&base, ranges);
+        let title = Self::title_with_ranges(&base, ranges, Self::titled_marks(state, key));
         let padded = format!(" {title} ");
         if crate::tui::widgets::text_layout::display_width(&padded) > pane_width {
             return None;
@@ -208,7 +237,11 @@ impl FilePreviewComponent {
         let bracket_pos = padded.rfind('[')?;
         let mut current_col =
             crate::tui::widgets::text_layout::display_width(&padded[..bracket_pos]) + 1;
-        for &(lo, hi) in ranges.iter() {
+        for &crate::tui::file_highlights::LineRange {
+            first: lo,
+            last: hi,
+        } in ranges.iter()
+        {
             let text = if lo == hi {
                 lo.to_string()
             } else {
@@ -308,7 +341,7 @@ impl FilePreviewComponent {
         if let Some(search) = state.previews.get_mut(&key).and_then(|p| p.search.as_mut()) {
             search.current = Some((line_idx, start));
         }
-        scroll_to_ranges(state, key, &[(line_idx + 1, line_idx + 1)]);
+        scroll_to_ranges(state, key, &[(line_idx + 1, line_idx + 1).into()]);
         state.mark_session_dirty();
     }
 
@@ -319,8 +352,9 @@ impl FilePreviewComponent {
     ) -> bool {
         state
             .highlights(file_key)
+            .lines
             .iter()
-            .any(|&(lo, hi)| line_1_indexed >= lo && line_1_indexed <= hi)
+            .any(|range| (range.first..=range.last).contains(&line_1_indexed))
     }
 
     /// Returns the `FileKey` this pane slot should render, or `None` if the slot holds a
@@ -345,7 +379,8 @@ impl FilePreviewComponent {
         modifier: crate::tui::selection::DragModifier,
     ) {
         self.drag_snapshot.clear();
-        self.drag_snapshot.extend_from_slice(state.highlights(key));
+        self.drag_snapshot
+            .extend_from_slice(&state.highlights(key).lines);
         self.drag_start_line = Some(line);
         self.drag_modifier = Some(modifier);
     }
@@ -395,6 +430,10 @@ impl FilePreviewComponent {
         let origin_col = self.content_origin_col;
         let col_count = self.content_col_count;
         let row_count = self.content_row_count;
+
+        if global_data.state.shows_markdown(key) {
+            return self.markdown_mouse(&mut global_data.state, mouse, key);
+        }
 
         let in_content_rows = row >= origin_row && row < origin_row + row_count;
         let in_content_cols = col >= origin_col && col < origin_col + col_count;
@@ -568,9 +607,9 @@ impl FilePreviewComponent {
                 let state = &mut global_data.state;
                 let line = self.line_at_row(state, key, row);
 
-                let before = state.highlights(key).to_vec();
+                let before = state.highlights(key).lines.clone();
                 self.update_drag(state, key, line);
-                if before != state.highlights(key) {
+                if before != state.highlights(key).lines {
                     state.mark_session_dirty();
                 }
                 return true;
@@ -627,6 +666,10 @@ impl FilePreviewComponent {
 
     /// Drops the drags in progress, for a pane that stopped showing a preview.
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
+        if self.markdown.dragging() {
+            self.markdown.cancel(&mut state.text_selection);
+            state.mouse_drag_active = false;
+        }
         if self.preview_drag_active {
             self.preview_drag_active = false;
             self.end_drag();
@@ -812,6 +855,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 } else {
                     SearchDirection::Backward
                 };
+                // Matches are found in the source text, so that is where they are shown.
+                self.show_source(&mut global_data.state, key);
                 let preview = global_data.state.preview_mut(key);
                 let prefill = preview
                     .search
@@ -843,8 +888,19 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                         SearchDirection::Backward => SearchDirection::Forward,
                     }
                 };
+                self.show_source(&mut global_data.state, key);
                 Self::goto_match(&mut global_data.state, key, direction);
                 Self::repaint_when_error_expires(global_data, key);
+                return Ok(EventPropagation::ConsumedRender);
+            }
+
+            if let InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('m'),
+            }) = input_event
+                && global_data.state.is_markdown(key)
+            {
+                let shown = global_data.state.preview_view(key);
+                self.set_view(&mut global_data.state, key, shown.other());
                 return Ok(EventPropagation::ConsumedRender);
             }
 
@@ -928,6 +984,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 .pane_manager
                 .set_window_page_width(&window, bounds.col_width.as_usize());
 
+            if global_data.state.shows_markdown(file_key) {
+                self.render_markdown(global_data, current_box, file_key);
+                return Ok(());
+            }
+
             let total_lines = {
                 let snapshot = global_data.state.files.load();
                 let file = &snapshot[file_key.0];
@@ -956,6 +1017,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
             let bg_style = ui.text.on(pane_bg);
             let hl_rgb = ui.selection;
             let hl_bg_style = ui.text.on(hl_rgb);
+            // The rendered view's color, so a highlight looks the same in both views.
+            let mark_rgb = crate::tui::theme::marker_bg(&state.theme);
+            let mark_bg_style = ui.text.on(mark_rgb);
             let (content_start_col, content_width) = text_columns(pane_width, total_lines);
             let line_num_width = content_start_col - GUTTER_GAP.len();
             let line_num_style = ui.line_number.on(pane_bg);
@@ -977,6 +1041,21 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 })
                 .collect();
 
+            // A selection in progress hides the highlights, as it does the lined ones.
+            let text_ranges: Vec<(usize, usize, Color)> = if selected.is_none() {
+                state
+                    .highlights(file_key)
+                    .text_ranges()
+                    .into_iter()
+                    .map(|(start, end)| (start, end, mark_rgb))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let ranges: Vec<(usize, usize, Color)> =
+                text_ranges.into_iter().chain(symbol_ranges).collect();
+
             let mut overlays: Vec<Overlay> = Vec::new();
             let mut intervals: Vec<Overlay> = Vec::with_capacity(8);
             let mut rendered = 0usize;
@@ -986,8 +1065,10 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 let is_text_drag_multi = selected.is_some_and(|sel| sel.covers_whole(line_idx));
                 let is_hl =
                     selected.is_none() && Self::is_line_highlighted(state, file_key, line_idx + 1);
-                let row_bg_style = if is_text_drag_multi || is_hl {
+                let row_bg_style = if is_text_drag_multi {
                     hl_bg_style
+                } else if is_hl {
+                    mark_bg_style
                 } else {
                     bg_style
                 };
@@ -996,8 +1077,10 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 } else {
                     line_num_style
                 };
-                let content_bg = if is_text_drag_multi || is_hl {
+                let content_bg = if is_text_drag_multi {
                     hl_rgb
+                } else if is_hl {
+                    mark_rgb
                 } else {
                     pane_bg
                 };
@@ -1010,7 +1093,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                         line,
                         line_idx,
                         line_byte_start,
-                        &symbol_ranges,
+                        &ranges,
                         state
                             .previews
                             .get(&file_key)
@@ -1116,6 +1199,240 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
     }
 }
 
+fn first_src(line: &crate::tui::widgets::markdown::MdLine) -> Option<usize> {
+    line.spans.iter().find_map(|span| span.src)
+}
+
+fn rendered_row_of(lines: &[crate::tui::widgets::markdown::MdLine], byte: usize) -> Option<usize> {
+    lines
+        .iter()
+        .rposition(|line| first_src(line).is_some_and(|src| src <= byte))
+}
+
+impl FilePreviewComponent {
+    /// Draws `key` as `view`, keeping the top of the window on the same text. A drag in
+    /// progress is dropped, since it belongs to the view it began in.
+    fn set_view(
+        &mut self,
+        state: &mut crate::tui::state::AppState,
+        key: crate::loader::FileKey,
+        view: crate::tui::state::PreviewView,
+    ) {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::PreviewView;
+        let window = Window::FilePreview(key);
+        self.cancel_drag(state);
+        if view == PreviewView::Rendered {
+            let width = state.pane_manager.window_page_width(&window);
+            Self::layout_rendered(state, key, width);
+        }
+        let scroll = state.pane_manager.window_scroll(&window);
+        let files = state.files.load();
+        let data = files[key.0].data.read();
+        let lines = state
+            .previews
+            .get(&key)
+            .and_then(|preview| preview.rendered.as_ref())
+            .map(|rendered| &rendered.lines[..]);
+        let target = match (view, lines) {
+            // Past the last line (End, or a scroll into the blank rows) stays on the last line.
+            (PreviewView::Rendered, Some(lines)) => data
+                .line_starts
+                .get(scroll)
+                .or_else(|| data.line_starts.last())
+                .and_then(|&byte| rendered_row_of(lines, byte))
+                .unwrap_or(0),
+            (PreviewView::Source, Some(lines)) => lines
+                .iter()
+                .skip(scroll)
+                .find_map(first_src)
+                .or_else(|| lines.iter().rev().find_map(first_src))
+                .map_or(0, |byte| {
+                    data.line_starts.partition_point(|&start| start <= byte) - 1
+                }),
+            (_, None) => 0,
+        };
+        // The default is left unset, so a preview holding nothing else can be dropped.
+        let chosen = (view != PreviewView::default_for(&files[key.0].path)).then_some(view);
+        drop(data);
+        state.preview_mut(key).view = chosen;
+        state.text_selection = None;
+        state.pane_manager.set_window_scroll(&window, target);
+        state.mark_session_dirty();
+    }
+
+    fn show_source(
+        &mut self,
+        state: &mut crate::tui::state::AppState,
+        key: crate::loader::FileKey,
+    ) {
+        use crate::tui::state::PreviewView;
+        if state.shows_markdown(key) {
+            self.set_view(state, key, PreviewView::Source);
+        }
+    }
+
+    fn layout_rendered(
+        state: &mut crate::tui::state::AppState,
+        key: crate::loader::FileKey,
+        width: usize,
+    ) -> usize {
+        if width == 0 {
+            return 0;
+        }
+        let files = Arc::clone(&state.files);
+        let snapshot = files.load();
+        let file = &snapshot[key.0];
+        let data = file.data.read();
+        let identity = format!("{}@{}", file.path, data.revision);
+        let preview = state.previews.entry(key).or_default();
+        crate::tui::widgets::markdown::Rendered::of(
+            &mut preview.rendered,
+            &identity,
+            &data.content,
+            &state.theme,
+            width,
+        )
+        .len()
+    }
+
+    fn rendered_marks(
+        data: &crate::loader::FileData,
+        highlights: &crate::tui::file_highlights::FileHighlights,
+    ) -> Vec<(usize, usize)> {
+        let mut ranges = highlights.text_ranges();
+        for range in &highlights.lines {
+            let (first, last) = (range.first.saturating_sub(1), range.last.saturating_sub(1));
+            if let Some(&start) = data.line_starts.get(first) {
+                ranges.push((start, data.line_bounds(last).1));
+            }
+        }
+        ranges
+    }
+
+    fn render_markdown(
+        &mut self,
+        global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
+        current_box: FlexBox,
+        key: crate::loader::FileKey,
+    ) {
+        use crate::tui::pane_manager::Window;
+        let origin = current_box.style_adjusted_bounds.origin_pos;
+        let bounds = current_box.style_adjusted_bounds.bounds_size;
+        let (rows, width) = (bounds.row_height.as_usize(), bounds.col_width.as_usize());
+        if rows == 0 || width == 0 {
+            return;
+        }
+        let state = &mut global_data.state;
+        let window = Window::FilePreview(key);
+        let line_count = Self::layout_rendered(state, key, width);
+        let files = Arc::clone(&state.files);
+        let snapshot = files.load();
+        let file = &snapshot[key.0];
+        let data = file.data.read();
+        let marks = Self::rendered_marks(&data, state.highlights(key));
+        state
+            .pane_manager
+            .set_window_scroll_max(&window, line_count);
+        state.pane_manager.clamp_scroll(&window);
+        let scroll = state.pane_manager.window_scroll(&window);
+        self.markdown.set_geometry(origin, rows, width);
+
+        let theme = &state.theme;
+        let Some(source) = Self::source_of(&state.previews, key, &data, scroll) else {
+            return;
+        };
+        let mut ops = RenderOpIRVec::new();
+        crate::tui::panes::markdown_view::paint(
+            &mut ops,
+            &crate::tui::panes::markdown_view::Paint {
+                origin,
+                rows,
+                width,
+                scroll,
+                lines: source.lines,
+                fg: theme.ui.text,
+                bg: theme.ui.background,
+                selection: crate::tui::panes::markdown_view::MarkdownView::selected(
+                    &state.text_selection,
+                    &source,
+                ),
+                selection_bg: theme.ui.selection,
+                highlights: &marks,
+                highlight_bg: crate::tui::theme::marker_bg(theme),
+            },
+        );
+        global_data.pipeline.push(ZOrder::Normal, ops);
+    }
+
+    /// Takes the mouse on the rendered text: a drag selects by word, and with Shift or Ctrl
+    /// adds to or removes from the text marks. The marks are saved by the byte ranges the
+    /// drag covers, so a view change keeps them.
+    fn markdown_mouse(
+        &mut self,
+        state: &mut crate::tui::state::AppState,
+        mouse: MouseInput,
+        key: crate::loader::FileKey,
+    ) -> bool {
+        use crate::tui::pane_manager::Window;
+        let scroll = state.pane_manager.window_scroll(&Window::FilePreview(key));
+        // A file changed since the last frame has a stale layout until that frame: the offsets
+        // of this press must name the text as it is now.
+        let width = state
+            .pane_manager
+            .window_page_width(&Window::FilePreview(key));
+        Self::layout_rendered(state, key, width);
+        let files = Arc::clone(&state.files);
+        let snapshot = files.load();
+        let data = snapshot[key.0].data.read();
+        let snapshot_marks = state.highlights(key).text_ranges();
+        let Some(source) = Self::source_of(&state.previews, key, &data, scroll) else {
+            return false;
+        };
+        let outcome = self.markdown.mouse(
+            &mut state.text_selection,
+            &source,
+            &mouse,
+            Some(&snapshot_marks),
+        );
+        if outcome.taken {
+            state.mouse_drag_active = self.markdown.dragging();
+        }
+        if let Some(ranges) = outcome.edited {
+            let marks = state
+                .highlights(key)
+                .text_after_drag(&ranges, &data.content);
+            if marks != state.highlights(key).text {
+                state.set_text_highlights(key, marks);
+                state.mark_session_dirty();
+            }
+        }
+        if let Some(text) = outcome.copied {
+            crate::util::clipboard::copy(text);
+        }
+        outcome.taken
+    }
+
+    fn source_of<'a>(
+        previews: &'a std::collections::HashMap<
+            crate::loader::FileKey,
+            crate::tui::state::PreviewState,
+        >,
+        key: crate::loader::FileKey,
+        data: &'a crate::loader::FileData,
+        scroll: usize,
+    ) -> Option<crate::tui::panes::markdown_view::Source<'a>> {
+        use crate::tui::pane_manager::Window;
+        Some(crate::tui::panes::markdown_view::Source {
+            window: Window::FilePreview(key),
+            lines: &previews.get(&key)?.rendered.as_ref()?.lines,
+            text: &data.content,
+            scroll,
+            revision: data.revision,
+        })
+    }
+}
+
 /// A line-local byte span painted over the background: start, end, background, fixed foreground.
 type Overlay = (
     usize,
@@ -1176,19 +1493,20 @@ fn selected_lines(
     })
 }
 
-/// Pushes what `line` paints over its background, symbols then search matches then `selected`.
+/// Pushes what `line` paints over its background: `ranges` in order (text marks, then
+/// symbols), search matches, then `selected`.
 fn line_overlays(
     overlays: &mut Vec<Overlay>,
     line: &str,
     line_idx: usize,
     line_byte_start: usize,
-    symbol_ranges: &[(usize, usize, crate::tui::theme::Color)],
+    ranges: &[(usize, usize, crate::tui::theme::Color)],
     search: Option<&crate::tui::state::TextSearch>,
     selected: Option<(usize, usize, crate::tui::theme::Color)>,
 ) {
     use crate::tui::theme::Color;
     let line_byte_end = line_byte_start + line.len();
-    for &(start, end, color) in symbol_ranges {
+    for &(start, end, color) in ranges {
         if end <= line_byte_start || start >= line_byte_end {
             continue;
         }
@@ -1239,12 +1557,29 @@ fn text_columns(pane_width: usize, total_lines: usize) -> (usize, usize) {
 pub(crate) fn scroll_to_ranges(
     state: &mut crate::tui::state::AppState,
     key: crate::loader::FileKey,
-    ranges: &[(usize, usize)],
+    ranges: &[crate::tui::file_highlights::LineRange],
 ) {
     use crate::tui::pane_manager::Window;
     let window = Window::FilePreview(key);
     let page_size = state.pane_manager.window_page_size(&window);
     let page_width = state.pane_manager.window_page_width(&window);
+    if state.shows_markdown(key) {
+        let files = state.files.load();
+        let byte = ranges.first().and_then(|range| {
+            let data = files[key.0].data.read();
+            data.line_starts.get(range.first.saturating_sub(1)).copied()
+        });
+        FilePreviewComponent::layout_rendered(state, key, page_width);
+        let row = byte.and_then(|byte| {
+            let lines = &state.previews.get(&key)?.rendered.as_ref()?.lines;
+            rendered_row_of(lines, byte)
+        });
+        state
+            .pane_manager
+            .set_window_scroll(&window, row.unwrap_or(0).saturating_sub(page_size / 5));
+        state.pane_manager.clamp_scroll(&window);
+        return;
+    }
     let target = {
         let files = state.files.load();
         let data = files[key.0].data.read();
@@ -1262,14 +1597,23 @@ pub(crate) fn scroll_to_ranges(
 /// The first line to show for `ranges`: their whole span if its rows fit the page, else the first.
 fn wrapped_ranges_scroll(
     rows: impl Fn(usize) -> usize,
-    ranges: &[(usize, usize)],
+    ranges: &[crate::tui::file_highlights::LineRange],
     page_size: usize,
 ) -> usize {
-    let Some(&(first_lo, first_hi)) = ranges.first() else {
+    let Some(first) = ranges.first() else {
         return 0;
     };
-    let lo = ranges.iter().map(|&(s, _)| s).min().unwrap_or(first_lo);
-    let hi = ranges.iter().map(|&(_, e)| e).max().unwrap_or(first_hi);
+    let (first_lo, first_hi) = (first.first, first.last);
+    let lo = ranges
+        .iter()
+        .map(|range| range.first)
+        .min()
+        .unwrap_or(first_lo);
+    let hi = ranges
+        .iter()
+        .map(|range| range.last)
+        .max()
+        .unwrap_or(first_hi);
     let span: usize = (lo.saturating_sub(1)..hi).map(&rows).sum();
     if span <= page_size {
         wrapped_block_scroll(rows, lo, hi, page_size)
@@ -1313,41 +1657,53 @@ pub(crate) fn line_count(
 }
 
 /// Merge `lo..=hi` with `snapshot`, combining overlapping or adjacent ranges.
-fn union_ranges(snapshot: &[(usize, usize)], lo: usize, hi: usize) -> Vec<(usize, usize)> {
+fn union_ranges(
+    snapshot: &[crate::tui::file_highlights::LineRange],
+    lo: usize,
+    hi: usize,
+) -> Vec<crate::tui::file_highlights::LineRange> {
     debug_assert!(lo <= hi, "range must be well-formed (lo <= hi)");
     let mut ranges = snapshot.to_vec();
-    ranges.push((lo, hi));
-    ranges.sort_by_key(|&(s, _)| s);
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for &(s, e) in &ranges {
+    ranges.push((lo, hi).into());
+    ranges.sort_by_key(|range| range.first);
+    let mut merged: Vec<crate::tui::file_highlights::LineRange> = Vec::new();
+    for &range in &ranges {
         if let Some(last) = merged.last_mut()
-            && s <= last.1.saturating_add(1)
+            && range.first <= last.last.saturating_add(1)
         {
-            last.1 = last.1.max(e);
+            last.last = last.last.max(range.last);
             continue;
         }
-        merged.push((s, e));
+        merged.push(range);
     }
     merged
 }
 
 /// Remove `lo..=hi` from `snapshot`, splitting partially overlapped ranges.
-fn subtract_ranges(snapshot: &[(usize, usize)], lo: usize, hi: usize) -> Vec<(usize, usize)> {
+fn subtract_ranges(
+    snapshot: &[crate::tui::file_highlights::LineRange],
+    lo: usize,
+    hi: usize,
+) -> Vec<crate::tui::file_highlights::LineRange> {
     debug_assert!(lo <= hi, "range must be well-formed (lo <= hi)");
     let mut result = Vec::new();
-    for &(r_lo, r_hi) in snapshot {
+    for &crate::tui::file_highlights::LineRange {
+        first: r_lo,
+        last: r_hi,
+    } in snapshot
+    {
         if r_hi < lo || r_lo > hi {
-            result.push((r_lo, r_hi));
+            result.push((r_lo, r_hi).into());
         } else if lo <= r_lo && hi >= r_hi {
             // fully covered, drop
         } else if lo <= r_lo && hi < r_hi {
-            result.push((hi + 1, r_hi));
+            result.push((hi + 1, r_hi).into());
         } else if lo > r_lo && hi >= r_hi {
-            result.push((r_lo, lo - 1));
+            result.push((r_lo, lo - 1).into());
         } else {
             // splits
-            result.push((r_lo, lo - 1));
-            result.push((hi + 1, r_hi));
+            result.push((r_lo, lo - 1).into());
+            result.push((hi + 1, r_hi).into());
         }
     }
     result
@@ -1682,6 +2038,7 @@ mod paint_tests {
         crate::loader::FileData {
             content: content.to_string(),
             line_starts,
+            revision: 0,
         }
     }
 
@@ -1854,14 +2211,20 @@ mod tests {
     #[test]
     fn wrapped_ranges_scroll_picks_the_block_by_rows() {
         assert_eq!(wrapped_ranges_scroll(|_| 1, &[], 20), 0);
-        assert_eq!(wrapped_ranges_scroll(|_| 1, &[(30, 39)], 20), 24);
-        assert_eq!(wrapped_ranges_scroll(|_| 1, &[(30, 32), (40, 41)], 20), 25);
+        assert_eq!(wrapped_ranges_scroll(|_| 1, &[(30, 39).into()], 20), 24);
         assert_eq!(
-            wrapped_ranges_scroll(|_| 1, &[(30, 32), (300, 301)], 20),
+            wrapped_ranges_scroll(|_| 1, &[(30, 32).into(), (40, 41).into()], 20),
+            25
+        );
+        assert_eq!(
+            wrapped_ranges_scroll(|_| 1, &[(30, 32).into(), (300, 301).into()], 20),
             21
         );
         // 2-row lines: 30-41 span 24 rows, more than the page, so the first range is centred.
-        assert_eq!(wrapped_ranges_scroll(|_| 2, &[(30, 32), (40, 41)], 20), 26);
+        assert_eq!(
+            wrapped_ranges_scroll(|_| 2, &[(30, 32).into(), (40, 41).into()], 20),
+            26
+        );
     }
 
     /// The gutter is as wide as the largest line number, plus the gap.
@@ -1894,7 +2257,7 @@ mod tests {
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
         state.pane_manager.push_window(Window::FilePreview(key));
-        state.preview_mut(key).highlights = vec![(3, 5), (9, 9)];
+        state.preview_mut(key).highlights.lines = vec![(3, 5).into(), (9, 9).into()];
         let component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         (dir, component, state)
     }
@@ -2383,25 +2746,32 @@ mod mouse_tests {
         assert_eq!(selection(&data), None, "a marking drag selects no text");
         let drag = mouse(MouseInputKind::MouseDrag(Button::Left), 3, TEXT_COL, shift);
         assert!(component.handle_mouse(&mut data, drag, key));
-        assert_eq!(data.state.highlights(key), &[(2, 4)]);
+        assert_eq!(data.state.highlights(key).lines, [(2, 4).into()]);
         let release = mouse(MouseInputKind::MouseUp(Button::Left), 3, TEXT_COL, shift);
         assert!(component.handle_mouse(&mut data, release, key));
         assert!(!component.preview_drag_active);
         assert!(!data.state.mouse_drag_active);
-        assert_eq!(data.state.highlights(key), &[(2, 4)], "the marks stay");
+        assert_eq!(
+            data.state.highlights(key).lines,
+            [(2, 4).into()],
+            "the marks stay"
+        );
     }
 
     #[test]
     fn a_ctrl_drag_unmarks_the_lines_it_crosses() {
         let (_dir, mut component, mut data) = rig("a\nb\nc\nd\ne\nf\n");
         let key = FileKey(0);
-        data.state.preview_mut(key).highlights = vec![(1, 5)];
+        data.state.preview_mut(key).highlights.lines = vec![(1, 5).into()];
         let ctrl = Some((false, true));
         let press = mouse(MouseInputKind::MouseDown(Button::Left), 1, TEXT_COL, ctrl);
         assert!(component.handle_mouse(&mut data, press, key));
         let drag = mouse(MouseInputKind::MouseDrag(Button::Left), 2, TEXT_COL, ctrl);
         assert!(component.handle_mouse(&mut data, drag, key));
-        assert_eq!(data.state.highlights(key), &[(1, 1), (4, 5)]);
+        assert_eq!(
+            data.state.highlights(key).lines,
+            [(1, 1).into(), (4, 5).into()]
+        );
     }
 
     #[test]
@@ -2454,6 +2824,26 @@ mod mouse_tests {
             click_anchor: None,
             click_word: None,
         });
+    }
+
+    #[test]
+    fn highlights_are_painted_in_the_marker_color_the_rendered_view_uses() {
+        use crate::tui::file_highlights::TextMark;
+        let content = "alpha beta\ngamma\n";
+        let (_dir, mut component, mut data) = rig(content);
+        let highlights = &mut data.state.preview_mut(FileKey(0)).highlights;
+        highlights.lines = vec![(2, 2).into()];
+        highlights.text = vec![TextMark::of(content, (6, 10)).unwrap()];
+        let marker = crate::tui::theme::marker_bg(&data.state.theme).tui();
+        let painted = painted(&mut component, &mut data);
+        assert!(
+            painted.contains(&("beta".to_string(), marker)),
+            "{painted:?}"
+        );
+        assert!(
+            painted.contains(&("gamma".to_string(), marker)),
+            "{painted:?}"
+        );
     }
 
     #[test]
@@ -2542,10 +2932,11 @@ mod mouse_tests {
     }
 
     #[test]
-    fn overlays_are_line_local_and_ordered_symbols_then_matches_then_selection() {
+    fn overlays_are_line_local_and_ordered_marks_then_symbols_then_matches_then_selection() {
         use crate::tui::theme::Color;
         let symbol = Color::from_u8(1, 2, 3);
         let selection = Color::from_u8(4, 5, 6);
+        let mark = Color::from_u8(7, 8, 9);
         let mut overlays = Vec::new();
         // The line holds bytes 100..110 of the file; the symbol spans in from the line before.
         line_overlays(
@@ -2553,13 +2944,14 @@ mod mouse_tests {
             "ab ab cdef",
             3,
             100,
-            &[(95, 102, symbol), (200, 210, symbol)],
+            &[(104, 120, mark), (95, 102, symbol), (200, 210, symbol)],
             Some(&search("ab", Some((3, 3)))),
             Some((106, 108, selection)),
         );
         assert_eq!(
             overlays,
             vec![
+                (4, 10, mark, None),
                 (0, 2, symbol, None),
                 (
                     0,
@@ -2604,5 +2996,377 @@ mod mouse_tests {
         );
         assert_eq!(lines.bytes_in(1), Some((7, 9)));
         assert_eq!(lines.bytes_in(0), None);
+    }
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::*;
+    use crate::loader::FileKey;
+    use crate::tui::file_highlights::TextMark;
+    use crate::tui::state::PreviewView;
+
+    type Data = GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>;
+
+    const CONTENT: &str = "# Title\n\nalpha beta gamma\n";
+
+    fn rig(content: &str) -> (tempfile::TempDir, FilePreviewComponent, Data) {
+        use crate::loader::LoadedFile;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        use crate::util::test_support::temp_root;
+        let (dir, root) = temp_root();
+        let path = root.join("doc.md");
+        std::fs::write(&path, content).unwrap();
+        let file = LoadedFile::load(path.into_std_path_buf()).unwrap();
+        let mut state = AppState::for_test_with_files(vec![file], root);
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(FileKey(0)));
+        let component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
+        (dir, component, crate::tui::test_support::global_data(state))
+    }
+
+    fn paint(component: &mut FilePreviewComponent, data: &mut Data) {
+        let frame = crate::tui::test_support::frame_box(60, 10);
+        component
+            .render(
+                data,
+                frame,
+                frame.style_adjusted_bounds,
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+    }
+
+    fn renders(data: &Data) -> usize {
+        data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .map_or(0, |rendered| rendered.renders)
+    }
+
+    fn mouse(kind: MouseInputKind, row: usize, col: usize, shift: bool) -> MouseInput {
+        MouseInput {
+            pos: vp_col(col) + vp_row(row),
+            kind,
+            maybe_modifier_keys: shift.then(|| ModifierKeysMask::new().with_shift()),
+        }
+    }
+
+    fn drag_over(
+        component: &mut FilePreviewComponent,
+        data: &mut Data,
+        row: usize,
+        from: usize,
+        to: usize,
+        shift: bool,
+    ) {
+        for (kind, col) in [
+            (MouseInputKind::MouseDown(Button::Left), from),
+            (MouseInputKind::MouseDrag(Button::Left), to),
+            (MouseInputKind::MouseUp(Button::Left), to),
+        ] {
+            assert!(component.handle_mouse(data, mouse(kind, row, col, shift), FileKey(0)));
+        }
+    }
+
+    #[test]
+    fn a_markdown_file_opens_rendered_and_is_laid_out_again_when_its_revision_changes() {
+        let (_dir, mut component, mut data) = rig(CONTENT);
+        assert_eq!(data.state.preview_view(FileKey(0)), PreviewView::Rendered);
+
+        paint(&mut component, &mut data);
+        paint(&mut component, &mut data);
+        assert_eq!(renders(&data), 1, "a second frame keeps the layout");
+
+        let path = data.state.files.load()[0].path.clone();
+        std::fs::write(&path, "# Title\n\nrewritten text\n").unwrap();
+        let reread = crate::loader::read_file_data(&path).unwrap();
+        data.state.files.load()[0].replace_data(reread);
+        paint(&mut component, &mut data);
+        assert_eq!(
+            renders(&data),
+            2,
+            "the new revision lays the text out again"
+        );
+        let lines = &data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines;
+        assert!(lines.iter().any(|line| {
+            line.spans
+                .iter()
+                .any(|span| span.text.contains("rewritten"))
+        }));
+    }
+
+    #[test]
+    fn a_rendered_file_ends_with_its_last_row_at_the_bottom_of_the_pane() {
+        use crate::tui::pane_manager::Window;
+        let content: String = (0..30).map(|i| format!("line {i}\n\n")).collect();
+        let (_dir, mut component, mut data) = rig(&content);
+        paint(&mut component, &mut data);
+        let window = Window::FilePreview(FileKey(0));
+        data.state.pane_manager.set_window_scroll(&window, 10_000);
+        paint(&mut component, &mut data);
+        let rows = data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines
+            .len();
+        assert_eq!(data.state.pane_manager.window_scroll(&window), rows - 10);
+    }
+
+    #[test]
+    fn a_rendered_shift_drag_saves_a_word_bounded_mark_the_source_view_paints() {
+        let (_dir, mut component, mut data) = rig(CONTENT);
+        data.state.preview_mut(FileKey(0)).highlights.lines = vec![(1, 1).into()];
+        paint(&mut component, &mut data);
+
+        drag_over(&mut component, &mut data, 2, 6, 8, true);
+
+        let highlights = data.state.highlights(FileKey(0)).clone();
+        assert_eq!(
+            highlights.text,
+            [TextMark {
+                at: Some((15, 19)),
+                quote: "beta".to_string()
+            }]
+        );
+        assert_eq!(highlights.lines, [(1, 1).into()], "lines are not edited");
+        assert!(data.state.text_selection.is_none());
+
+        let mut overlays = Vec::new();
+        let color = crate::tui::theme::Color::from_u8(1, 2, 3);
+        let ranges: Vec<_> = highlights
+            .text_ranges()
+            .into_iter()
+            .map(|(start, end)| (start, end, color))
+            .collect();
+        line_overlays(&mut overlays, "alpha beta gamma", 2, 9, &ranges, None, None);
+        assert_eq!(overlays, vec![(6, 10, color, None)]);
+        component.set_view(&mut data.state, FileKey(0), PreviewView::Source);
+        paint(&mut component, &mut data);
+    }
+
+    #[test]
+    fn an_open_markdown_preview_on_its_default_view_keeps_its_layout() {
+        let (_dir, _component, mut data) = rig("# Title\n\nalpha beta\n");
+        FilePreviewComponent::layout_rendered(&mut data.state, FileKey(0), 40);
+        assert!(data.state.previews[&FileKey(0)].rendered.is_some());
+
+        data.state.set_search(FileKey(0), None);
+        assert!(
+            data.state.previews[&FileKey(0)].rendered.is_some(),
+            "clearing the search must not drop the layout of an open window"
+        );
+
+        data.state.close_preview(FileKey(0));
+        assert!(!data.state.previews.contains_key(&FileKey(0)));
+    }
+
+    #[test]
+    fn a_line_highlight_is_painted_by_the_rendered_view_over_the_lines_bytes() {
+        let (_dir, _component, data) = rig("# Title\n\nalpha beta gamma\nnext\n");
+        let files = data.state.files.load();
+        let file = files[0].data.read();
+        let highlights = crate::tui::file_highlights::FileHighlights {
+            lines: vec![(3, 3).into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            FilePreviewComponent::rendered_marks(&file, &highlights),
+            [(9, 25)]
+        );
+    }
+
+    #[test]
+    fn a_plain_rendered_drag_copies_the_source_and_leaves_the_marks_alone() {
+        let (_dir, mut component, mut data) = rig("# T\n\nsome **bold** end\n");
+        paint(&mut component, &mut data);
+
+        drag_over(&mut component, &mut data, 2, 0, 8, false);
+
+        assert_eq!(
+            crate::util::clipboard::last().as_deref(),
+            Some("some **bold")
+        );
+        assert!(data.state.highlights(FileKey(0)).is_empty());
+    }
+
+    #[test]
+    fn m_toggles_the_view_and_search_switches_to_the_source() {
+        let (_dir, mut component, mut data) = rig(CONTENT);
+        paint(&mut component, &mut data);
+        let press = |component: &mut FilePreviewComponent, data: &mut Data, c: char| {
+            component
+                .handle_event(
+                    data,
+                    InputEvent::Keyboard(KeyPress::Plain {
+                        key: Key::Character(c),
+                    }),
+                    &mut HasFocus::default(),
+                )
+                .unwrap()
+        };
+
+        press(&mut component, &mut data, 'm');
+        assert_eq!(data.state.preview_view(FileKey(0)), PreviewView::Source);
+        use crate::tui::session::PaneEntry;
+        let session = crate::tui::session::Session::from_state(&data.state);
+        assert!(matches!(
+            session.panes.first().map(|record| &record.entry),
+            Some(PaneEntry::FilePreview {
+                view: Some(PreviewView::Source),
+                ..
+            })
+        ));
+
+        press(&mut component, &mut data, 'm');
+        assert_eq!(data.state.preview_view(FileKey(0)), PreviewView::Rendered);
+        assert_eq!(
+            data.state.previews[&FileKey(0)].view,
+            None,
+            "back on its default, the view is no choice to keep"
+        );
+        press(&mut component, &mut data, '/');
+        assert_eq!(data.state.preview_view(FileKey(0)), PreviewView::Source);
+        assert!(data.state.previews[&FileKey(0)].input.is_some());
+    }
+
+    #[test]
+    fn the_title_counts_the_marks_in_the_rendered_view() {
+        let (_dir, mut component, mut data) = rig(CONTENT);
+        paint(&mut component, &mut data);
+        drag_over(&mut component, &mut data, 2, 6, 8, true);
+        let (title, _) = FilePreviewComponent::title_text_render(&data.state, FileKey(0));
+        assert!(title.ends_with("[1 mark]"), "{title}");
+    }
+
+    #[test]
+    fn the_rendered_title_lists_the_line_ranges_and_counts_the_lost_marks() {
+        let (_dir, component, mut data) = rig(CONTENT);
+        let lost = TextMark {
+            at: None,
+            quote: "gone".to_string(),
+        };
+        let highlights = &mut data.state.preview_mut(FileKey(0)).highlights;
+        highlights.lines = vec![(3, 3).into()];
+        highlights.text = vec![TextMark::of(CONTENT, (15, 19)).unwrap(), lost];
+
+        let (title, _) = FilePreviewComponent::title_text_render(&data.state, FileKey(0));
+        assert!(title.ends_with("[3 · 2 marks, 1 lost]"), "{title}");
+        let col = title.find("[3").unwrap() + 2;
+        assert_eq!(
+            component.range_at_title_col(&data.state, col, 80),
+            Some((3, 3)),
+            "a range in the rendered title scrolls to it"
+        );
+
+        data.state.preview_mut(FileKey(0)).view = Some(PreviewView::Source);
+        let (title, _) = FilePreviewComponent::title_text_render(&data.state, FileKey(0));
+        assert!(title.ends_with("[3]"), "{title}");
+    }
+
+    #[test]
+    fn a_rendered_ctrl_drag_leaves_the_unplaced_marks_alone() {
+        let (_dir, mut component, mut data) = rig(CONTENT);
+        let lost = TextMark {
+            at: None,
+            quote: "gone".to_string(),
+        };
+        data.state.preview_mut(FileKey(0)).highlights.text =
+            vec![TextMark::of(CONTENT, (15, 19)).unwrap(), lost.clone()];
+        paint(&mut component, &mut data);
+
+        for (kind, col) in [
+            (MouseInputKind::MouseDown(Button::Left), 6),
+            (MouseInputKind::MouseDrag(Button::Left), 8),
+            (MouseInputKind::MouseUp(Button::Left), 8),
+        ] {
+            let event = MouseInput {
+                pos: vp_col(col) + vp_row(2),
+                kind,
+                maybe_modifier_keys: Some(ModifierKeysMask::new().with_ctrl()),
+            };
+            assert!(component.handle_mouse(&mut data, event, FileKey(0)));
+        }
+
+        assert_eq!(data.state.highlights(FileKey(0)).text, [lost]);
+    }
+
+    #[test]
+    fn a_source_top_inside_a_paragraph_stays_in_it_when_rendered_before_any_layout() {
+        use crate::tui::pane_manager::Window;
+        let window = Window::FilePreview(FileKey(0));
+        let (_dir, mut component, mut data) = rig("# Title\n\nalpha beta\ngamma delta\n");
+        data.state.preview_mut(FileKey(0)).view = Some(PreviewView::Source);
+        paint(&mut component, &mut data);
+        data.state.pane_manager.set_window_scroll(&window, 3);
+
+        component.set_view(&mut data.state, FileKey(0), PreviewView::Rendered);
+
+        let lines = &data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines;
+        let paragraph = lines
+            .iter()
+            .position(|line| line.spans.iter().any(|span| span.text.contains("alpha")))
+            .unwrap();
+        assert_eq!(data.state.pane_manager.window_scroll(&window), paragraph);
+    }
+
+    #[test]
+    fn a_rendered_top_on_a_rule_at_the_end_moves_to_the_source_text_above_it() {
+        use crate::tui::pane_manager::Window;
+        let window = Window::FilePreview(FileKey(0));
+        let content = format!("# Title\n\n{}---\n", "alpha beta gamma\n\n".repeat(12));
+        let (_dir, mut component, mut data) = rig(&content);
+        paint(&mut component, &mut data);
+        let last_row = data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines
+            .len()
+            - 1;
+        data.state.pane_manager.set_window_scroll(&window, last_row);
+
+        component.set_view(&mut data.state, FileKey(0), PreviewView::Source);
+
+        assert_eq!(data.state.pane_manager.window_scroll(&window), 24);
+    }
+
+    #[test]
+    fn a_source_top_past_the_last_line_is_on_the_last_text_when_rendered() {
+        use crate::tui::pane_manager::Window;
+        let window = Window::FilePreview(FileKey(0));
+        let content = format!("# Title\n\n{}alpha\n", "alpha beta gamma\n\n".repeat(12));
+        let (_dir, mut component, mut data) = rig(&content);
+        data.state.preview_mut(FileKey(0)).view = Some(PreviewView::Source);
+        paint(&mut component, &mut data);
+        data.state
+            .pane_manager
+            .set_window_scroll(&window, usize::MAX);
+        paint(&mut component, &mut data);
+        assert!(data.state.pane_manager.window_scroll(&window) > 0);
+
+        component.set_view(&mut data.state, FileKey(0), PreviewView::Rendered);
+
+        let lines = &data.state.previews[&FileKey(0)]
+            .rendered
+            .as_ref()
+            .unwrap()
+            .lines;
+        let last_text = lines
+            .iter()
+            .rposition(|line| line.spans.iter().any(|span| span.text.contains("alpha")))
+            .unwrap();
+        assert_eq!(data.state.pane_manager.window_scroll(&window), last_text);
     }
 }

@@ -506,7 +506,7 @@ fn run_highlight(run: &mut CommandRun<'_>) -> Result<(), String> {
         return Err("highlight needs a file preview in focus".to_string());
     };
     if run.argument.is_empty() {
-        if !run.state.highlights(key).is_empty() {
+        if !run.state.highlights(key).lines.is_empty() {
             run.state.set_highlights(key, Vec::new());
             run.state.mark_session_dirty();
         }
@@ -525,7 +525,10 @@ fn run_highlight(run: &mut CommandRun<'_>) -> Result<(), String> {
 /// `max` lines; a range ending past the last line is cut to it, one starting past it is
 /// skipped, and what is not a line number is skipped. `None` when nothing
 /// is left.
-fn parse_line_ranges(text: &str, max: usize) -> Option<Vec<(usize, usize)>> {
+fn parse_line_ranges(
+    text: &str,
+    max: usize,
+) -> Option<Vec<crate::tui::file_highlights::LineRange>> {
     if max == 0 {
         return None;
     }
@@ -538,13 +541,13 @@ fn parse_line_ranges(text: &str, max: usize) -> Option<Vec<(usize, usize)>> {
             };
             let (low, high) = (start.min(end), start.max(end));
             if low > 0 && low <= max {
-                ranges.push((low, high.min(max)));
+                ranges.push((low, high.min(max)).into());
             }
         } else if let Ok(line) = spec.parse::<usize>()
             && line > 0
             && line <= max
         {
-            ranges.push((line, line));
+            ranges.push((line, line).into());
         }
     }
     (!ranges.is_empty()).then_some(ranges)
@@ -798,7 +801,7 @@ fn command_hint(typed: &str, state: &crate::tui::state::AppState) -> Option<Stri
         }
         (HIGHLIGHT, None, _) => {
             let current = match state.command_line.as_ref().and_then(|line| line.origin) {
-                Some(Window::FilePreview(key)) => state.highlights(key),
+                Some(Window::FilePreview(key)) => state.highlights(key).lines.as_slice(),
                 _ => &[],
             };
             if current.is_empty() {
@@ -1092,16 +1095,21 @@ fn expand_placeholders(
 
 /// The 1-indexed line ranges of `ranges` as the `highlight` command writes them:
 /// `12`, `3-7`, `1-3, 8`.
-pub(crate) fn format_line_ranges(ranges: &[(usize, usize)]) -> String {
+pub(crate) fn format_line_ranges(ranges: &[crate::tui::file_highlights::LineRange]) -> String {
     ranges
         .iter()
-        .map(|&(lo, hi)| {
-            if lo == hi {
-                lo.to_string()
-            } else {
-                format!("{lo}-{hi}")
-            }
-        })
+        .map(
+            |&crate::tui::file_highlights::LineRange {
+                 first: lo,
+                 last: hi,
+             }| {
+                if lo == hi {
+                    lo.to_string()
+                } else {
+                    format!("{lo}-{hi}")
+                }
+            },
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1113,9 +1121,21 @@ mod tests {
     #[test]
     fn line_ranges_are_formatted_as_the_command_writes_them() {
         assert_eq!(super::format_line_ranges(&[]), "");
-        assert_eq!(super::format_line_ranges(&[(12, 12)]), "12");
-        assert_eq!(super::format_line_ranges(&[(3, 7)]), "3-7");
-        assert_eq!(super::format_line_ranges(&[(1, 3), (8, 8)]), "1-3, 8");
+        assert_eq!(
+            super::format_line_ranges(&[crate::tui::file_highlights::LineRange::from((12, 12))]),
+            "12"
+        );
+        assert_eq!(
+            super::format_line_ranges(&[crate::tui::file_highlights::LineRange::from((3, 7))]),
+            "3-7"
+        );
+        assert_eq!(
+            super::format_line_ranges(&[
+                crate::tui::file_highlights::LineRange::from((1, 3)),
+                crate::tui::file_highlights::LineRange::from((8, 8))
+            ]),
+            "1-3, 8"
+        );
     }
 
     #[test]
@@ -1428,21 +1448,37 @@ mod tests {
 
     #[test]
     fn line_ranges_are_clamped_and_junk_is_skipped() {
-        assert_eq!(parse_line_ranges("12", 100), Some(vec![(12, 12)]));
+        assert_eq!(
+            parse_line_ranges("12", 100),
+            Some(vec![crate::tui::file_highlights::LineRange::from((12, 12))])
+        );
         assert_eq!(
             parse_line_ranges("1-3, 8 ,20-25", 100),
-            Some(vec![(1, 3), (8, 8), (20, 25)])
+            Some(vec![
+                crate::tui::file_highlights::LineRange::from((1, 3)),
+                crate::tui::file_highlights::LineRange::from((8, 8)),
+                crate::tui::file_highlights::LineRange::from((20, 25))
+            ])
         );
         assert_eq!(
             parse_line_ranges("9-4, 50-200", 60),
-            Some(vec![(4, 9), (50, 60)])
+            Some(vec![
+                crate::tui::file_highlights::LineRange::from((4, 9)),
+                crate::tui::file_highlights::LineRange::from((50, 60))
+            ])
         );
         assert_eq!(parse_line_ranges("0, 70, x, 3-", 60), None);
         // A range that starts past the last line is skipped like a line past it.
         assert_eq!(parse_line_ranges("70-80", 60), None);
         assert_eq!(parse_line_ranges("80-70", 60), None);
-        assert_eq!(parse_line_ranges("70-80, 5", 60), Some(vec![(5, 5)]));
-        assert_eq!(parse_line_ranges("x, 5", 60), Some(vec![(5, 5)]));
+        assert_eq!(
+            parse_line_ranges("70-80, 5", 60),
+            Some(vec![crate::tui::file_highlights::LineRange::from((5, 5))])
+        );
+        assert_eq!(
+            parse_line_ranges("x, 5", 60),
+            Some(vec![crate::tui::file_highlights::LineRange::from((5, 5))])
+        );
         assert_eq!(parse_line_ranges("3-7, 1", 0), None);
     }
 

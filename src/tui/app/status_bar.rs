@@ -178,6 +178,9 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
     } else {
         let pane = {
             let rest: &'static str = match state.pane_manager.focused_window.as_ref() {
+                Some(Window::FilePreview(key)) if state.is_markdown(*key) => {
+                    "e:Edit  m:Rendered/Source  Bksp:Send to back  ::Command"
+                }
                 Some(Window::FilePreview(_)) => "e:Edit  Bksp:Send to back  ::Command",
                 Some(Window::GitLog(_)) => {
                     "Bksp:Send to back  Enter:Diff  /:Search  b:Branch  ?:Help  Esc:Clear search"

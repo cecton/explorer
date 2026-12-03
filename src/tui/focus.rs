@@ -224,18 +224,27 @@ mod tests {
         let mut state = AppState::blank_for_test();
         let key = FileKey(7);
         focus_window(&mut state, Window::FilePreview(key));
-        state.set_highlights(key, vec![(2, 4)]);
+        state.set_highlights(key, vec![(2, 4).into()]);
         state.preview_mut(key).input = Some(PreviewInput::Search(
             Default::default(),
             SearchDirection::Forward,
         ));
+        let theme = state.theme.clone();
+        crate::tui::widgets::markdown::Rendered::of(
+            &mut state.preview_mut(key).rendered,
+            "a.md@0",
+            "alpha",
+            &theme,
+            40,
+        );
 
         close_window(&mut state, Window::FilePreview(key));
 
         let preview = &state.previews[&key];
         assert!(preview.input.is_none());
         assert!(preview.search.is_none());
-        assert_eq!(preview.highlights, [(2, 4)]);
+        assert!(preview.rendered.is_none(), "the layout is not kept");
+        assert_eq!(preview.highlights.lines, [(2, 4).into()]);
     }
 
     #[test]

@@ -1,16 +1,20 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
-/// A window that shows markdown to read and nothing else: no input, no model, nothing
-/// saved. A report is not part of the conversation, so it lives in no node and leaves
-/// nothing behind when it closes.
+/// A window that shows markdown to read and copy, and nothing else: no input, no model,
+/// nothing saved. A report is not part of the conversation, so it lives in no node and
+/// leaves nothing behind when it closes.
 pub struct ReportComponent {
     id: FlexBoxId,
+    view: crate::tui::panes::markdown_view::MarkdownView,
 }
 
 impl ReportComponent {
     pub fn new(id: FlexBoxId) -> Self {
-        Self { id }
+        Self {
+            id,
+            view: crate::tui::panes::markdown_view::MarkdownView::default(),
+        }
     }
 
     /// The rendered lines of `report` at `width`, laid out only when the width or the theme
@@ -27,6 +31,54 @@ impl ReportComponent {
             theme,
             width,
         )
+    }
+
+    /// Drops a drag in progress, for a pane that stopped showing a report.
+    pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
+        if self.view.dragging() {
+            self.view.cancel(&mut state.text_selection);
+            state.mouse_drag_active = false;
+        }
+    }
+
+    fn source_of(
+        reports: &std::collections::HashMap<usize, crate::tui::state::ReportState>,
+        id: usize,
+        scroll: usize,
+    ) -> Option<crate::tui::panes::markdown_view::Source<'_>> {
+        use crate::tui::pane_manager::Window;
+        let report = reports.get(&id)?;
+        Some(crate::tui::panes::markdown_view::Source {
+            window: Window::Report(id),
+            lines: &report.cache.as_ref()?.lines,
+            text: &report.markdown,
+            scroll,
+            revision: report.revision,
+        })
+    }
+
+    fn handle_mouse(
+        &mut self,
+        state: &mut crate::tui::state::AppState,
+        id: usize,
+        mouse: MouseInput,
+    ) -> bool {
+        use crate::tui::pane_manager::Window;
+        let window = Window::Report(id);
+        let scroll = state.pane_manager.window_scroll(&window);
+        let Some(source) = Self::source_of(&state.reports, id, scroll) else {
+            return false;
+        };
+        let outcome = self
+            .view
+            .mouse(&mut state.text_selection, &source, &mouse, None);
+        if outcome.taken {
+            state.mouse_drag_active = self.view.dragging();
+        }
+        if let Some(copied) = outcome.copied {
+            crate::util::clipboard::copy(copied);
+        }
+        outcome.taken
     }
 
     fn active_report(&self, state: &crate::tui::state::AppState) -> Option<usize> {
@@ -70,15 +122,28 @@ impl ReportComponent {
             None => state.next_id(),
         };
         let window = Window::Report(id);
+        let revision = state
+            .reports
+            .get(&id)
+            .map_or(0, |report| report.revision + 1);
         crate::tui::focus::focus_window(state, window);
         // The text is new, so it is read from its top, not from where the last one was left.
         state.pane_manager.set_window_scroll(&window, 0);
+        // A selection made on the old text names offsets that now point elsewhere.
+        if state
+            .text_selection
+            .as_ref()
+            .is_some_and(|selection| selection.window == window)
+        {
+            state.text_selection = None;
+        }
         state.reports.insert(
             id,
             ReportState {
                 title,
                 markdown,
                 cache: None,
+                revision,
             },
         );
         id
@@ -138,6 +203,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
                     state.pane_manager.send_to_back(&window);
                     return Ok(EventPropagation::ConsumedRender);
                 }
+                InputEvent::Mouse(mouse) if self.handle_mouse(state, id, mouse) => {
+                    return Ok(EventPropagation::ConsumedRender);
+                }
                 _ => {}
             }
             if state.pane_manager.scroll_for_input(&window, &input_event) {
@@ -170,29 +238,36 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
             let Some(report) = state.reports.get_mut(&id) else {
                 return Ok(());
             };
-            let lines = Self::lines(report, width, &state.theme);
+            let lines_len = Self::lines(report, width, &state.theme).len();
             let window = Window::Report(id);
-            let pane_bg = state.theme.ui.background;
-            let text_fg = state.theme.ui.text;
-
             state.pane_manager.set_window_page_size(&window, rows);
-            state
-                .pane_manager
-                .set_window_scroll_max(&window, lines.len());
+            state.pane_manager.set_window_scroll_max(&window, lines_len);
             state.pane_manager.clamp_scroll(&window);
             let scroll = state.pane_manager.window_scroll(&window);
+            self.view.set_geometry(origin, rows, width);
 
+            let theme = &state.theme;
+            let Some(source) = Self::source_of(&state.reports, id, scroll) else {
+                return Ok(());
+            };
             let mut ops = RenderOpIRVec::new();
-            crate::tui::widgets::markdown::paint_rows(
+            crate::tui::panes::markdown_view::paint(
                 &mut ops,
-                origin,
-                lines,
-                scroll,
-                0..rows,
-                width,
-                &crate::tui::widgets::markdown::RowColors {
-                    fg: text_fg,
-                    bg: pane_bg,
+                &crate::tui::panes::markdown_view::Paint {
+                    origin,
+                    rows,
+                    width,
+                    scroll,
+                    lines: source.lines,
+                    fg: theme.ui.text,
+                    bg: theme.ui.background,
+                    selection: crate::tui::panes::markdown_view::MarkdownView::selected(
+                        &state.text_selection,
+                        &source,
+                    ),
+                    selection_bg: theme.ui.selection,
+                    highlights: &[],
+                    highlight_bg: theme.ui.selection,
                 },
             );
             global_data.pipeline.push(ZOrder::Normal, ops);
@@ -464,5 +539,120 @@ mod tests {
             1,
             "the report keeps its lines in its new slot"
         );
+    }
+
+    fn report_mouse(kind: MouseInputKind, row: u16, col: u16) -> InputEvent {
+        InputEvent::Mouse(MouseInput {
+            pos: vp_col(col) + vp_row(row),
+            kind,
+            maybe_modifier_keys: None,
+        })
+    }
+
+    /// The copy is the markdown source of the words dragged over, not the rendered cells.
+    #[test]
+    fn a_report_copies_the_selection_as_its_markdown_source() {
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        ReportComponent::show(
+            &mut state,
+            "t".to_string(),
+            "# one\n\nsome **bold** end".to_string(),
+        );
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let mut component = ReportComponent::new(crate::tui::pane_component::pane_id(0));
+        component
+            .render(
+                &mut global_data,
+                frame_box(80, 24),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(80) + vp_height(24)),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        let mut send = |kind, col| {
+            component
+                .handle_event(
+                    &mut global_data,
+                    report_mouse(kind, 2, col),
+                    &mut HasFocus::default(),
+                )
+                .unwrap()
+        };
+
+        assert_eq!(
+            send(MouseInputKind::MouseDown(Button::Left), 0),
+            EventPropagation::ConsumedRender
+        );
+        send(MouseInputKind::MouseDrag(Button::Left), 8);
+        send(MouseInputKind::MouseUp(Button::Left), 8);
+
+        assert_eq!(
+            crate::util::clipboard::last().as_deref(),
+            Some("some **bold")
+        );
+        assert!(global_data.state.text_selection.is_none());
+        assert!(!global_data.state.mouse_drag_active);
+    }
+
+    /// A report has no highlights: Shift selects like a plain drag.
+    #[test]
+    fn a_shift_drag_on_a_report_selects_instead_of_marking() {
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        ReportComponent::show(&mut state, "t".to_string(), "alpha beta".to_string());
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let mut component = ReportComponent::new(crate::tui::pane_component::pane_id(0));
+        component
+            .render(
+                &mut global_data,
+                frame_box(80, 24),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(80) + vp_height(24)),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        let shift = Some(ModifierKeysMask::new().with_shift());
+        component
+            .handle_event(
+                &mut global_data,
+                InputEvent::Mouse(MouseInput {
+                    pos: vp_col(0) + vp_row(0),
+                    kind: MouseInputKind::MouseDown(Button::Left),
+                    maybe_modifier_keys: shift,
+                }),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        assert!(global_data.state.text_selection.is_some());
+    }
+
+    /// Replacing the text drops a selection made on the old one: its offsets would paint
+    /// other bytes of the new text.
+    #[test]
+    fn replacing_the_text_drops_the_selection_on_it() {
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        ReportComponent::show(&mut state, "t".to_string(), "alpha beta".to_string());
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let mut component = ReportComponent::new(crate::tui::pane_component::pane_id(0));
+        component
+            .render(
+                &mut global_data,
+                frame_box(80, 24),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(80) + vp_height(24)),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        component
+            .handle_event(
+                &mut global_data,
+                report_mouse(MouseInputKind::MouseDown(Button::Left), 0, 0),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        assert!(global_data.state.text_selection.is_some());
+
+        ReportComponent::show(&mut global_data.state, "t".to_string(), "gamma".to_string());
+
+        assert!(global_data.state.text_selection.is_none());
     }
 }

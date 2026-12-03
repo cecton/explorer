@@ -730,7 +730,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             let input_bg = theme.ui.input;
             // `ui.selection`, the regular color of the file preview.
             let selection_bg = theme.ui.selection;
-            let marker = crate::tui::panes::discussion::status::marker_bg(theme);
+            let marker = crate::tui::theme::marker_bg(theme);
 
             let (status, alert) =
                 crate::tui::panes::discussion::status::status_line(state, window_id, discussion);
@@ -940,7 +940,6 @@ mod tests {
     use crate::tui::panes::discussion::queue::take_back;
     use crate::tui::panes::discussion::status::fmt_elapsed;
     use crate::tui::panes::discussion::status::fmt_tokens;
-    use crate::tui::panes::discussion::status::marker_bg;
     use crate::tui::panes::discussion::status::resume_hint;
     use crate::tui::panes::discussion::status::status_line;
     use crate::tui::panes::discussion::status::status_text;
@@ -968,24 +967,6 @@ mod tests {
             &[(crate::conversation::files::METADATA, metadata)],
         );
         (tmp, ConversationTree::load(&root), id)
-    }
-
-    #[test]
-    fn marker_bg_lays_the_warning_color_over_the_pane_background() {
-        use crate::tui::theme::HelixTheme;
-        let theme = HelixTheme::bundled_default();
-        let marker = marker_bg(&theme);
-        assert_ne!(marker, theme.ui.background);
-        assert_ne!(marker, theme.ui.selection);
-        assert_eq!(marker, Color::from_u8(0x76, 0x6c, 0x62));
-    }
-
-    /// The terminal's background has no RGB value to mix the warning color into.
-    #[test]
-    fn marker_bg_is_the_selection_over_the_terminal_background() {
-        use crate::tui::theme::HelixTheme;
-        let theme = HelixTheme::from_name("term16_dark").expect("bundled theme");
-        assert_eq!(marker_bg(&theme), theme.ui.selection);
     }
 
     fn span(text: &str, src: Option<usize>) -> crate::tui::widgets::markdown::Span {

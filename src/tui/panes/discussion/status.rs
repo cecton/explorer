@@ -1,25 +1,4 @@
 use std::time::Instant;
-/// Share of the theme's warning color in the background of highlighted text.
-const MARKER_STRENGTH: f32 = 0.4;
-
-/// Background of highlighted text: the theme's warning color laid over the pane
-/// background, since `ui.selection` barely differs from it in many themes. The mix needs
-/// both in RGB; with a color of the terminal's on either side it is `ui.selection`.
-pub(crate) fn marker_bg(theme: &crate::tui::theme::HelixTheme) -> crate::tui::theme::Color {
-    use crate::tui::theme::Color;
-    let (Some(pane_bg), Some(accent)) = (theme.ui.background.rgb(), theme.ui.warning.rgb()) else {
-        return theme.ui.selection;
-    };
-    let mix = |bg: u8, accent: u8| {
-        (f32::from(bg) + (f32::from(accent) - f32::from(bg)) * MARKER_STRENGTH).round() as u8
-    };
-    Color::from_u8(
-        mix(pane_bg.red, accent.red),
-        mix(pane_bg.green, accent.green),
-        mix(pane_bg.blue, accent.blue),
-    )
-}
-
 /// One-line description of the outcome of a node, and whether it reports a failure.
 pub(crate) fn status_text(meta: &crate::conversation::metadata::Metadata) -> (String, bool) {
     use crate::conversation::NodeStatus;

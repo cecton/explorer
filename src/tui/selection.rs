@@ -1,5 +1,6 @@
 //! The one text selection of the application: which window it is in and the points it
-//! spans, shared by the file preview, the terminal and the Discussion.
+//! spans, shared by the file preview, the terminal, the Discussion and the rendered markdown
+//! windows.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -43,6 +44,11 @@ pub enum SelPoint {
         /// Text the point lies in.
         part: DocPart,
         /// Byte offset within that text.
+        offset: usize,
+    },
+    /// Point inside a rendered markdown text: a report, or a markdown file's rendered view.
+    Markdown {
+        /// Byte offset in the markdown source.
         offset: usize,
     },
     /// Point inside a Todo window.

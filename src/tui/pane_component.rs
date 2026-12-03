@@ -248,6 +248,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         if !matches!(active_window.as_ref(), Some(Window::Discussion(_))) {
             self.discussion.cancel_drag(&mut global_data.state);
         }
+        if !matches!(active_window.as_ref(), Some(Window::Report(_))) {
+            self.report.cancel_drag(&mut global_data.state);
+        }
         if !matches!(active_window.as_ref(), Some(Window::Todo(_))) {
             self.todo.cancel_drag(&mut global_data.state);
         }
@@ -320,7 +323,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 crate::tui::panes::preview::scroll_to_ranges(
                     &mut global_data.state,
                     key,
-                    &[(lo, hi)],
+                    &[(lo, hi).into()],
                 );
                 global_data.state.mark_session_dirty();
                 return Ok(EventPropagation::ConsumedRender);

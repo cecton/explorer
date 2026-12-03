@@ -17,6 +17,9 @@ pub struct FileKey(pub usize);
 pub struct FileData {
     pub content: String,
     pub line_starts: Vec<usize>,
+    /// Counts the times [`LoadedFile::replace_data`] replaced the content, so a layout cached
+    /// from it can tell that the text under it changed.
+    pub revision: u64,
 }
 
 impl FileData {
@@ -101,7 +104,10 @@ impl LoadedFile {
     /// The content and the line starts that name into it change under one write lock, so no
     /// reader holds one without the other.
     pub fn replace_data(&self, data: FileData) {
-        *self.data.write() = data;
+        let mut current = self.data.write();
+        let revision = current.revision + 1;
+        *current = FileData { revision, ..data };
+        drop(current);
         *self.colored_lines.lock() = vec![];
     }
 }
@@ -141,6 +147,7 @@ pub(crate) fn read_file_data(path: &camino::Utf8Path) -> Option<FileData> {
     Some(FileData {
         content,
         line_starts,
+        revision: 0,
     })
 }
 
@@ -249,6 +256,7 @@ impl LoadedFile {
             data: parking_lot::RwLock::new(FileData {
                 content: String::new(),
                 line_starts: vec![0],
+                revision: 0,
             }),
             colored_lines: parking_lot::Mutex::new(vec![]),
             removed: AtomicBool::new(true),
@@ -266,6 +274,7 @@ mod tests {
         FileData {
             content: content.to_string(),
             line_starts: compute_line_starts(content),
+            revision: 0,
         }
     }
 

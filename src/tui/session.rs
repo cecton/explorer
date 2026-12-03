@@ -7,7 +7,9 @@ pub struct Session {
     #[serde(default, deserialize_with = "lenient_panes")]
     pub panes: Vec<PaneRecord>,
     #[serde(default)]
-    pub highlight_ranges: HashMap<String, Vec<(usize, usize)>>,
+    pub highlight_ranges: HashMap<String, Vec<crate::tui::file_highlights::LineRange>>,
+    #[serde(default)]
+    pub text_highlights: HashMap<String, Vec<crate::tui::file_highlights::TextMark>>,
     #[serde(default)]
     pub symbol_highlights: Vec<SessionSymbolGroup>,
     /// Which Cargo features rust-analyzer analyzes for this project.
@@ -116,7 +118,12 @@ pub struct PaneRecord {
 #[serde(tag = "kind")]
 pub enum PaneEntry {
     #[serde(rename = "file_preview")]
-    FilePreview { path: String, scroll: usize },
+    FilePreview {
+        path: String,
+        scroll: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<crate::tui::state::PreviewView>,
+    },
 
     #[serde(rename = "terminal")]
     Terminal {
@@ -168,15 +175,21 @@ impl Session {
             .collect();
 
         let mut highlight_ranges = HashMap::new();
+        let mut text_highlights = HashMap::new();
         for (key, preview) in &state.previews {
-            let ranges = &preview.highlights;
-            if ranges.is_empty() {
+            let highlights = &preview.highlights;
+            if highlights.is_empty() {
                 continue;
             }
             if let Some(path) = crate::loader::path_for_file_key(&snapshot, *key)
                 && let Ok(rel) = path.strip_prefix(&state.root)
             {
-                highlight_ranges.insert(rel.to_string(), ranges.clone());
+                if !highlights.lines.is_empty() {
+                    highlight_ranges.insert(rel.to_string(), highlights.lines.clone());
+                }
+                if !highlights.text.is_empty() {
+                    text_highlights.insert(rel.to_string(), highlights.text.clone());
+                }
             }
         }
 
@@ -226,6 +239,7 @@ impl Session {
         Self {
             panes,
             highlight_ranges,
+            text_highlights,
             symbol_highlights,
             cargo_features: state.cargo_features.clone(),
             theme: Some(state.saved_theme.name().to_string()),
@@ -263,12 +277,19 @@ impl Session {
 
         let mut missing_paths: Vec<camino::Utf8PathBuf> = Vec::new();
         let snapshot_before = state.files.load();
-        for record in &self.panes {
-            if let PaneEntry::FilePreview { path, .. } = &record.entry {
-                let abs = state.root.join(path);
-                if crate::loader::file_key_for_path(&snapshot_before, &abs).is_none() {
-                    missing_paths.push(abs);
-                }
+        // Marks are kept for a file with no window too, so it is stubbed as well.
+        let paths = self
+            .panes
+            .iter()
+            .filter_map(|record| match &record.entry {
+                PaneEntry::FilePreview { path, .. } => Some(path),
+                _ => None,
+            })
+            .chain(self.text_highlights.keys());
+        for path in paths {
+            let abs = state.root.join(path);
+            if crate::loader::file_key_for_path(&snapshot_before, &abs).is_none() {
+                missing_paths.push(abs);
             }
         }
         if !missing_paths.is_empty() {
@@ -296,7 +317,7 @@ impl Session {
             };
             let saved = entry.clone();
             let window = match entry {
-                PaneEntry::FilePreview { path, scroll } => {
+                PaneEntry::FilePreview { path, scroll, view } => {
                     let abs = state.root.join(&path);
                     let Some(key) = crate::loader::file_key_for_path(&snapshot_after, &abs) else {
                         continue;
@@ -305,6 +326,9 @@ impl Session {
                         .needs_full_load
                         .store(true, Ordering::Relaxed);
                     window_state.scroll.offset = scroll;
+                    if view.is_some() {
+                        state.preview_mut(key).view = view;
+                    }
                     Window::FilePreview(key)
                 }
 
@@ -436,6 +460,17 @@ impl Session {
                 state.set_highlights(key, ranges);
             }
         }
+        for (rel, mut marks) in self.text_highlights {
+            let abs = state.root.join(&rel);
+            if let Some(key) = crate::loader::file_key_for_path(&snapshot, &abs) {
+                // The file may have been edited while Explorer was closed.
+                crate::tui::file_highlights::reanchor(
+                    &mut marks,
+                    &snapshot[key.0].data.read().content,
+                );
+                state.set_text_highlights(key, marks);
+            }
+        }
 
         // Locations are never restored (they'd be stale); only origin identity is
         // kept. `needs_rebuild` triggers re-resolution against a running LSP worker,
@@ -504,6 +539,7 @@ fn pane_entry_from_window(
             PaneEntry::FilePreview {
                 path: rel.to_string(),
                 scroll: window_state.scroll.offset,
+                view: state.previews.get(key).and_then(|preview| preview.view),
             }
         }
         // A report is read and gone: it is never part of the session.
@@ -547,6 +583,10 @@ fn pane_entry_from_window(
                 break 'terminal PaneEntry::FilePreview {
                     path: rel.to_string(),
                     scroll: 0,
+                    view: state
+                        .previews
+                        .get(file_key)
+                        .and_then(|preview| preview.view),
                 };
             }
             let pane = state.terminal_panes.get(id)?.lock();
@@ -664,6 +704,7 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: "src/main.rs".to_string(),
                         scroll: 5,
+                        view: None,
                     },
                 },
                 PaneRecord {
@@ -677,7 +718,21 @@ mod tests {
             ],
             highlight_ranges: {
                 let mut m = HashMap::new();
-                m.insert("src/lib.rs".to_string(), vec![(1, 10), (20, 30)]);
+                m.insert(
+                    "src/lib.rs".to_string(),
+                    vec![(1, 10).into(), (20, 30).into()],
+                );
+                m
+            },
+            text_highlights: {
+                let mut m = HashMap::new();
+                m.insert(
+                    "docs/a.md".to_string(),
+                    vec![crate::tui::file_highlights::TextMark {
+                        at: Some((3, 7)),
+                        quote: "beta".to_string(),
+                    }],
+                );
                 m
             },
             symbol_highlights: vec![SessionSymbolGroup {
@@ -799,7 +854,11 @@ mod tests {
             session.panes[0],
             PaneRecord {
                 pane_size: PaneSize::Half,
-                entry: PaneEntry::FilePreview { path: _, scroll: 3 }
+                entry: PaneEntry::FilePreview {
+                    path: _,
+                    scroll: 3,
+                    view: None
+                }
             }
         ));
         assert!(matches!(
@@ -826,12 +885,14 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: (*path).to_string(),
                         scroll: 0,
+                        view: None,
                     },
                 })
                 .collect(),
             view_start: Some(PaneEntry::FilePreview {
                 path: "b.rs".to_string(),
                 scroll: 0,
+                view: None,
             }),
             ..Default::default()
         };
@@ -862,12 +923,14 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: (*path).to_string(),
                         scroll: 0,
+                        view: None,
                     },
                 })
                 .collect(),
             view_start: Some(PaneEntry::FilePreview {
                 path: "b.rs".to_string(),
                 scroll: 0,
+                view: None,
             }),
             ..Default::default()
         };
@@ -910,6 +973,7 @@ mod tests {
             Some(PaneEntry::FilePreview {
                 path: "a.rs".to_string(),
                 scroll: 0,
+                view: None
             }),
             "the third push is the front of the view"
         );
@@ -929,6 +993,7 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: "gone.rs".to_string(),
                         scroll: 0,
+                        view: None,
                     },
                 },
                 PaneRecord {
@@ -943,6 +1008,7 @@ mod tests {
             view_start: Some(PaneEntry::FilePreview {
                 path: "gone.rs".to_string(),
                 scroll: 0,
+                view: None,
             }),
             ..Default::default()
         };
@@ -967,11 +1033,12 @@ mod tests {
                 entry: PaneEntry::FilePreview {
                     path: "missing.rs".to_string(),
                     scroll: 0,
+                    view: None,
                 },
             }],
             highlight_ranges: {
                 let mut m = HashMap::new();
-                m.insert("missing.rs".to_string(), vec![(1, 5)]);
+                m.insert("missing.rs".to_string(), vec![(1, 5).into()]);
                 m
             },
             symbol_highlights: Vec::new(),
@@ -996,7 +1063,126 @@ mod tests {
         assert_eq!(snapshot[0].path, root.join("missing.rs"));
 
         assert_eq!(state.previews.len(), 1);
-        assert_eq!(state.highlights(FileKey(0)), [(1, 5)]);
+        assert_eq!(state.highlights(FileKey(0)).lines, [(1, 5).into()]);
+    }
+
+    /// The file can be edited while Explorer is closed: a text mark is found again by its text.
+    #[test]
+    fn restored_text_marks_follow_their_text_in_the_file_as_it_is_now() {
+        use crate::tui::file_highlights::TextMark;
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        std::fs::write(
+            root.join("a.md").as_std_path(),
+            "intro\n\nalpha beta gamma\n",
+        )
+        .expect("write");
+        let file =
+            crate::loader::LoadedFile::load(root.join("a.md").into_std_path_buf()).expect("loaded");
+        let mut state = AppState::for_test_with_files(vec![file], root);
+        let session = Session {
+            text_highlights: HashMap::from([(
+                "a.md".to_string(),
+                vec![
+                    TextMark {
+                        at: Some((3, 7)),
+                        quote: "beta".to_string(),
+                    },
+                    TextMark {
+                        at: Some((0, 4)),
+                        quote: "gone".to_string(),
+                    },
+                ],
+            )]),
+            ..Default::default()
+        };
+
+        session.apply(&mut state);
+
+        assert_eq!(
+            state.highlights(FileKey(0)).text,
+            [
+                TextMark {
+                    at: Some((13, 17)),
+                    quote: "beta".to_string()
+                },
+                TextMark {
+                    at: None,
+                    quote: "gone".to_string()
+                }
+            ]
+        );
+        let saved = Session::from_state(&state);
+        assert_eq!(saved.text_highlights["a.md"].len(), 2);
+    }
+
+    /// A file missing at startup is stubbed empty: its marks wait, unplaced, for it to return.
+    #[test]
+    fn text_marks_of_a_file_missing_at_startup_survive_and_are_saved() {
+        use crate::tui::file_highlights::TextMark;
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let mut state = AppState::for_test(root.clone());
+        let session = Session {
+            panes: vec![PaneRecord {
+                pane_size: PaneSize::Full,
+                entry: PaneEntry::FilePreview {
+                    path: "a.md".to_string(),
+                    scroll: 0,
+                    view: None,
+                },
+            }],
+            text_highlights: HashMap::from([(
+                "a.md".to_string(),
+                vec![TextMark {
+                    at: Some((0, 4)),
+                    quote: "beta".to_string(),
+                }],
+            )]),
+            ..Default::default()
+        };
+
+        session.apply(&mut state);
+
+        let unplaced = [TextMark {
+            at: None,
+            quote: "beta".to_string(),
+        }];
+        assert_eq!(state.highlights(FileKey(0)).text, unplaced);
+        assert_eq!(
+            Session::from_state(&state).text_highlights["a.md"],
+            unplaced
+        );
+    }
+
+    #[test]
+    fn text_marks_of_a_missing_file_without_a_window_survive_too() {
+        use crate::tui::file_highlights::TextMark;
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let mut state = AppState::for_test(root.clone());
+        let session = Session {
+            text_highlights: HashMap::from([(
+                "a.md".to_string(),
+                vec![TextMark {
+                    at: Some((0, 4)),
+                    quote: "beta".to_string(),
+                }],
+            )]),
+            ..Default::default()
+        };
+
+        session.apply(&mut state);
+
+        let unplaced = [TextMark {
+            at: None,
+            quote: "beta".to_string(),
+        }];
+        assert_eq!(state.highlights(FileKey(0)).text, unplaced);
+        assert_eq!(
+            Session::from_state(&state).text_highlights["a.md"],
+            unplaced
+        );
     }
 
     #[test]
@@ -1021,6 +1207,7 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: "missing_x.rs".to_string(),
                         scroll: 0,
+                        view: None,
                     },
                 },
                 PaneRecord {
@@ -1028,6 +1215,7 @@ mod tests {
                     entry: PaneEntry::FilePreview {
                         path: "missing_a.rs".to_string(),
                         scroll: 10,
+                        view: None,
                     },
                 },
             ],

@@ -211,6 +211,8 @@ pub struct ReportState {
     /// The markdown last laid out, kept with the window rather than the pane slot, so a
     /// window moved to another slot is not laid out again.
     pub(crate) cache: Option<crate::tui::widgets::markdown::Rendered>,
+    /// Bumped whenever the text is replaced, so a drag begun on the old text is dropped.
+    pub(crate) revision: u64,
 }
 
 /// What a todo window shows: the item, and where its block cursor is.
@@ -875,11 +877,16 @@ impl AppState {
         self.session_dirty = true;
     }
 
-    /// The highlighted line ranges of `key`, empty when it has none.
-    pub fn highlights(&self, key: crate::loader::FileKey) -> &[(usize, usize)] {
+    /// The highlights of `key`, empty when it has none.
+    pub fn highlights(
+        &self,
+        key: crate::loader::FileKey,
+    ) -> &crate::tui::file_highlights::FileHighlights {
         self.previews
             .get(&key)
-            .map_or(&[], |preview| preview.highlights.as_slice())
+            .map_or(&crate::tui::file_highlights::NO_HIGHLIGHTS, |preview| {
+                &preview.highlights
+            })
     }
 
     /// The state of `key`'s preview, created empty if it has none yet.
@@ -887,10 +894,39 @@ impl AppState {
         self.previews.entry(key).or_default()
     }
 
-    /// Replaces the highlights of `key`; an empty `ranges` clears them.
-    pub fn set_highlights(&mut self, key: crate::loader::FileKey, ranges: Vec<(usize, usize)>) {
-        self.preview_mut(key).highlights = ranges;
+    /// Replaces the highlighted lines of `key`; an empty `lines` clears them.
+    pub fn set_highlights(
+        &mut self,
+        key: crate::loader::FileKey,
+        lines: Vec<crate::tui::file_highlights::LineRange>,
+    ) {
+        self.preview_mut(key).highlights.lines = lines;
         self.prune_preview(key);
+    }
+
+    pub fn set_text_highlights(
+        &mut self,
+        key: crate::loader::FileKey,
+        marks: Vec<crate::tui::file_highlights::TextMark>,
+    ) {
+        self.preview_mut(key).highlights.text = marks;
+        self.prune_preview(key);
+    }
+
+    /// How `key` is drawn: the reader's choice, else what its extension suggests.
+    pub fn preview_view(&self, key: crate::loader::FileKey) -> PreviewView {
+        self.previews
+            .get(&key)
+            .and_then(|preview| preview.view)
+            .unwrap_or_else(|| PreviewView::default_for(&self.files.load()[key.0].path))
+    }
+
+    pub fn shows_markdown(&self, key: crate::loader::FileKey) -> bool {
+        self.preview_view(key) == PreviewView::Rendered
+    }
+
+    pub fn is_markdown(&self, key: crate::loader::FileKey) -> bool {
+        PreviewView::is_markdown_path(&self.files.load()[key.0].path)
     }
 
     /// Replaces the search of `key`; `None` clears it.
@@ -905,13 +941,14 @@ impl AppState {
         self.prune_preview(key);
     }
 
-    /// What closing `key`'s window drops: its search, its input and its error. The
-    /// highlights stay.
+    /// What closing `key`'s window drops: its search, its input, its error and its rendered
+    /// layout. The highlights and the view stay.
     pub fn close_preview(&mut self, key: crate::loader::FileKey) {
         if let Some(preview) = self.previews.get_mut(&key) {
             preview.search = None;
             preview.input = None;
             preview.error = None;
+            preview.rendered = None;
         }
         self.prune_preview(key);
     }
@@ -1155,8 +1192,14 @@ pub struct PreviewState {
     pub search: Option<TextSearch>,
     /// The input open in the title bar; dropped when the window closes.
     pub input: Option<PreviewInput>,
-    /// Highlighted line ranges (1-indexed, inclusive), saved by path; kept on close.
-    pub highlights: Vec<(usize, usize)>,
+    /// Saved by path; kept on close.
+    pub highlights: crate::tui::file_highlights::FileHighlights,
+    /// How the file is drawn once the reader has chosen; until then
+    /// [`PreviewView::default_for`] decides.
+    pub view: Option<PreviewView>,
+    /// A markdown file laid out for the rendered view, kept with the file rather than the pane
+    /// slot so a window moved to another slot is not laid out again.
+    pub(crate) rendered: Option<crate::tui::widgets::markdown::Rendered>,
     /// The last search error and when it was set, shown in the title bar for a few
     /// seconds; dropped when the window closes.
     pub error: Option<(String, std::time::Instant)>,
@@ -1167,7 +1210,40 @@ impl PreviewState {
         self.search.is_none()
             && self.input.is_none()
             && self.highlights.is_empty()
+            && self.view.is_none()
             && self.error.is_none()
+            && self.rendered.is_none()
+    }
+}
+
+/// How a file preview draws its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewView {
+    Source,
+    Rendered,
+}
+
+impl PreviewView {
+    pub fn is_markdown_path(path: &camino::Utf8Path) -> bool {
+        path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        })
+    }
+
+    pub fn default_for(path: &camino::Utf8Path) -> Self {
+        if Self::is_markdown_path(path) {
+            Self::Rendered
+        } else {
+            Self::Source
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Source => Self::Rendered,
+            Self::Rendered => Self::Source,
+        }
     }
 }
 

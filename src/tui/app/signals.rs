@@ -99,6 +99,7 @@ pub(super) fn handle(
                     );
                 }
                 crate::tui::symbols::files_changed(state, &touched);
+                crate::tui::file_highlights::files_changed(state, &touched);
             }
             AppSignal::SymbolHighlight(answer) => {
                 tracing::debug!(

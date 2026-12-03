@@ -66,17 +66,27 @@ back to anything.
 
 ### Reading code
 
-A file opens as a read-only view with line numbers.
+A file opens as a read-only view with line numbers. Markdown files (`.md`, `.markdown`)
+open rendered as a document instead, and `m` switches between the rendered view and the
+source.
 
 - **Search**: `/` and `?` search by regular expression, `n` and `N` move between
-  matches.
-- **Line highlights**: `Shift`+drag marks lines, `Ctrl`+drag unmarks them, and `:`
-  opens the command line to type the ranges (`highlight 12-40, 87`). The marks are saved with the session:
-  they are the notes you leave while reading.
-- **Symbol highlights**: double-click a symbol and every reference to it across the
+  matches. In a rendered file they switch to the source first.
+- **Line highlights**: in the source view, `Shift`+drag marks lines and `Ctrl`+drag
+  unmarks them. `:` opens the command line in either view to type the ranges
+  (`highlight 12-40, 87`). The marks are saved with the session: they are the notes you
+  leave while reading. They stay on their line numbers when the file changes.
+- **Text marks**: in the rendered view, `Shift`+drag marks text by word, across lines
+  if you drag across them, and `Ctrl`+drag unmarks it. Both kinds of mark are painted in
+  both views. A mark follows its text when the file is edited. When the text is gone (an
+  edit, another branch) the mark is kept as lost and placed again if the text comes
+  back. The title bar lists the line ranges; in the rendered view it also counts the
+  marks: `[3-5 · 2 marks, 1 lost]`.
+- **Symbol highlights** (source view only): double-click a symbol and every reference to it across the
   repository takes the same color, one color per symbol, also saved. Double-click it
   again to remove it. This is how a value or a type is followed through the code.
-- **Selection**: drag to select and copy, by word; triple-click takes the line.
+- **Selection**: drag to select and copy, by word; triple-click takes the line in the
+  source view. A rendered file copies its Markdown source.
 - **Editing**: `e` opens the file in `$VISUAL` or `$EDITOR` in a terminal window.
   `<leader>:` then `!cmd` runs a command in a new terminal, with `%` standing for the file, `%dir` for
   its directory, `%crate` and `%repo` for the nearest `Cargo.toml` and `.git`, and

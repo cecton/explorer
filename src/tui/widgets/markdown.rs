@@ -276,9 +276,9 @@ pub(crate) fn paint_row(
     }
 }
 
-/// Markdown laid out at a width with a theme, kept until any of the three moves. Both the
-/// report window and a commit header hold one next to their text, so a frame that scrolls
-/// a long document does not lay it out again.
+/// Markdown laid out at a width with a theme, kept until any of the three moves. The report
+/// window, a rendered markdown file and a commit header hold one next to their text, so a
+/// frame that scrolls a long document does not lay it out again.
 #[derive(Clone)]
 pub(crate) struct Rendered {
     width: usize,
@@ -340,35 +340,6 @@ pub(crate) fn offset_at(spans: &[Span], col: usize) -> Option<usize> {
         }
     }
     found
-}
-
-/// Paints `rows` screen rows of `lines` from `scroll` down at `origin`, in a box `width`
-/// wide: every row's stripe in `colors.bg`, a line that carries a code background painted
-/// with it. Row `rows.start + i` shows `lines[scroll + i]`.
-pub(crate) fn paint_rows(
-    ops: &mut RenderOpIRVec,
-    origin: VPPos,
-    lines: &[MdLine],
-    scroll: usize,
-    rows: std::ops::Range<usize>,
-    width: usize,
-    colors: &RowColors,
-) {
-    for (row_offset, row) in rows.enumerate() {
-        let line = lines.get(scroll + row_offset);
-        paint_row(
-            ops,
-            origin,
-            row,
-            line.map_or(&[][..], |line| &line.spans),
-            &RowColors {
-                fg: colors.fg,
-                bg: line.and_then(|line| line.bg).unwrap_or(colors.bg),
-            },
-            &Marks::none(colors.bg),
-            width,
-        );
-    }
 }
 
 /// Renders markdown to styled lines fitted to `width`, colored from the theme's
