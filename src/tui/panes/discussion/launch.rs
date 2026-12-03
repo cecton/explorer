@@ -26,6 +26,9 @@ pub(crate) struct Launch {
     /// Slash command the prompt was expanded from: a custom one, or `/update`.
     pub command: Option<String>,
     pub spec: crate::model_spec::ModelSpec,
+    /// Item the new node is linked to before its turn starts, so the turn's context
+    /// already names it.
+    pub investigates: Option<crate::todo::TodoId>,
 }
 
 impl Launch {
@@ -66,6 +69,7 @@ impl Launch {
             kind,
             command: source.meta.command.clone(),
             spec,
+            investigates: None,
         })
     }
 }
@@ -122,6 +126,9 @@ pub(crate) fn launch_window(
     let prompt = launch.prompt.clone();
     match start_turn(state, main_tx, launch) {
         Ok(node) => {
+            if let Some(discussion) = state.discussions.get_mut(&id) {
+                discussion.investigates = None;
+            }
             crate::tui::panes::discussion::DiscussionComponent::apply_sent(state, id, node, prompt);
             Some(Ok(()))
         }
@@ -329,6 +336,7 @@ pub(crate) fn compose_launch(
         kind,
         command,
         spec,
+        investigates: discussion.investigates.clone(),
     }))
 }
 
@@ -352,6 +360,7 @@ pub(crate) fn start_turn(
         kind,
         command,
         spec,
+        investigates,
     } = launch;
     // A resumed commit turn gets no mode prompt, like `system-prompt: off`; an update too.
     let no_system_prompt = matches!(
@@ -459,6 +468,15 @@ pub(crate) fn start_turn(
         let folds = tree.folds_on_the_way(&node);
         (node.clone(), tree.lineage(&node), folds, context)
     };
+    if let Some(todo) = &investigates {
+        let linked = state
+            .todos
+            .write()
+            .link_node(todo, &node, &crate::todo::Origin::user(), now);
+        if let Err(e) = linked {
+            tracing::warn!("linking the new node to its todo failed: {e}");
+        }
+    }
     let session = lineage.first().unwrap_or(&node).as_str().to_string();
     state.tree_view.expanded.extend(folds);
     state.tree_view.selected = Some(RowTarget::Node(node.clone()));
@@ -500,6 +518,10 @@ pub(crate) fn start_turn(
         compact,
         compacted_parent: context.compacted_parent,
         update,
+        todos: crate::agent::todo_tool::TodoHandle {
+            store: Arc::clone(&state.todos),
+            ..Default::default()
+        },
         tree: Arc::clone(&state.conversations),
         mcp: Arc::clone(&state.mcp),
     };

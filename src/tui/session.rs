@@ -25,6 +25,9 @@ pub struct Session {
     /// Highlights in the prompts and replies of conversation nodes, by node id.
     #[serde(default)]
     pub discussion_highlights: HashMap<String, crate::tui::state::NodeHighlights>,
+    /// Highlights in the texts of todo items, by item id.
+    #[serde(default)]
+    pub todo_highlights: HashMap<String, crate::tui::state::TodoHighlights>,
     /// MCP servers of this repository, started with Explorer.
     #[serde(default)]
     pub mcp_servers: Vec<crate::agent::mcp::McpServerDecl>,
@@ -138,7 +141,13 @@ pub enum PaneEntry {
         node: Option<String>,
         #[serde(default)]
         draft: String,
+        /// Todo item an unsent investigation links its node to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        investigates: Option<String>,
     },
+
+    #[serde(rename = "todo")]
+    Todo { todo: String },
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +211,12 @@ impl Session {
             .map(|(node, highlights)| (node.as_str().to_string(), highlights.clone()))
             .collect();
 
+        let todo_highlights = state
+            .todo_highlights
+            .iter()
+            .map(|(todo, highlights)| (todo.as_str().to_string(), highlights.clone()))
+            .collect();
+
         let view_start = state
             .pane_manager
             .window_stack
@@ -217,6 +232,7 @@ impl Session {
             conversation_expanded,
             conversation_query: state.tree_view.query.text().to_string(),
             discussion_highlights,
+            todo_highlights,
             mcp_servers: state.mcp_servers.clone(),
             aliases: state.project_aliases.clone(),
             trusted: state.trusted,
@@ -339,7 +355,11 @@ impl Session {
                     Window::CommitDiff(id)
                 }
 
-                PaneEntry::Discussion { node, draft } => {
+                PaneEntry::Discussion {
+                    node,
+                    draft,
+                    investigates,
+                } => {
                     let id = state.next_id();
                     state.discussions.insert(
                         id,
@@ -347,10 +367,20 @@ impl Session {
                             loaded: node.is_none(),
                             node: node.as_deref().map(NodeId::new),
                             draft: InputLine::with_text(draft),
+                            investigates: investigates.as_deref().map(crate::todo::TodoId::new),
                             ..Default::default()
                         },
                     );
                     Window::Discussion(id)
+                }
+
+                PaneEntry::Todo { todo } => {
+                    let id = state.next_id();
+                    state.todo_windows.insert(
+                        id,
+                        crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new(&todo)),
+                    );
+                    Window::Todo(id)
                 }
             };
             new_stack.push(window);
@@ -368,6 +398,11 @@ impl Session {
             .discussion_highlights
             .into_iter()
             .map(|(node, highlights)| (NodeId::new(&node), highlights))
+            .collect();
+        state.todo_highlights = self
+            .todo_highlights
+            .into_iter()
+            .map(|(todo, highlights)| (crate::todo::TodoId::new(&todo), highlights))
             .collect();
         state.mcp_servers = self.mcp_servers;
         state.project_aliases = self.aliases;
@@ -494,8 +529,15 @@ fn pane_entry_from_window(
                     .as_ref()
                     .map(|node| node.as_str().to_string()),
                 draft: discussion.draft.text().to_string(),
+                investigates: discussion
+                    .investigates
+                    .as_ref()
+                    .map(|todo| todo.as_str().to_string()),
             }
         }
+        Window::Todo(id) => PaneEntry::Todo {
+            todo: state.todo_windows.get(id)?.todo.as_str().to_string(),
+        },
         Window::Terminal(id) => 'terminal: {
             // Editor terminals save as FilePreview so restore brings back the preview.
             if let Some(file_key) = state.terminal_to_preview.get(id)
@@ -654,6 +696,7 @@ mod tests {
             conversation_expanded: Vec::new(),
             conversation_query: String::new(),
             discussion_highlights: HashMap::new(),
+            todo_highlights: HashMap::new(),
             mcp_servers: Vec::new(),
             aliases: Vec::new(),
             trusted: false,
@@ -747,6 +790,7 @@ mod tests {
                 PaneEntry::GitLog { .. } => "git_log",
                 PaneEntry::CommitDiff { .. } => "commit_diff",
                 PaneEntry::Discussion { .. } => "discussion",
+                PaneEntry::Todo { .. } => "todo",
             })
             .collect();
         assert_eq!(kinds, vec!["file_preview", "terminal"]);
@@ -892,6 +936,7 @@ mod tests {
                     entry: PaneEntry::Discussion {
                         node: None,
                         draft: String::new(),
+                        investigates: None,
                     },
                 },
             ],
@@ -1233,6 +1278,46 @@ mod tests {
         restored.apply(&mut fresh);
         assert_eq!(fresh.discussion_highlights.len(), 1);
         assert_eq!(fresh.discussion_highlights.get(&node), Some(&highlights));
+    }
+
+    #[test]
+    fn an_unsent_investigation_keeps_its_todo_link_through_the_session() {
+        use crate::todo::NewItem;
+        use crate::todo::Origin;
+        use crate::todo::Priority;
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let mut store = crate::todo::TodoStore::load(&root.join("todos"));
+        let todo = store
+            .create(
+                crate::util::time::now_secs(),
+                &NewItem {
+                    parent: None,
+                    title: "Investigated item",
+                    summary: "",
+                    body: "",
+                    priority: Priority::P2,
+                    priority_reason: None,
+                },
+                &Origin::user(),
+            )
+            .expect("create an item");
+        let json = format!(
+            r#"{{ "panes": [
+            {{ "pane_size": "full", "kind": "discussion", "node": null,
+              "draft": "Investigate", "investigates": "{}" }}
+        ], "view_start": null }}"#,
+            todo.as_str()
+        );
+        let session: Session = serde_json::from_str(&json).expect("deserialize session");
+        let mut state = AppState::for_test(root.clone());
+        *state.todos.write() = store;
+        session.apply(&mut state);
+        let discussion = state.discussions.values().next().expect("a discussion");
+        assert_eq!(discussion.investigates, Some(todo.clone()));
+
+        let saved = serde_json::to_string(&Session::from_state(&state)).expect("serialize");
+        assert!(saved.contains(todo.as_str()), "{saved}");
     }
 
     /// A pane record whose kind this build no longer knows — the record a window kind

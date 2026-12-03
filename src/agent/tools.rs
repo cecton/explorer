@@ -29,6 +29,8 @@ pub struct ToolContext {
     pub privileged: Option<camino::Utf8PathBuf>,
     /// What this turn may do with the knowledge base.
     pub knowledge: crate::knowledge::Access,
+    /// The todo list, and what the run may do with it.
+    pub todo: crate::agent::todo_tool::TodoHandle,
 }
 
 /// The process groups of an agent run's background commands, killed when the run ends.
@@ -84,6 +86,7 @@ fn base_specs(context: &ToolContext) -> Vec<crate::agent::llm::ToolSpec> {
             }),
         },
         knowledge_spec(context.knowledge),
+        crate::agent::todo_tool::spec(context.todo.access),
     ];
     specs.extend(rest_specs());
     specs
@@ -272,6 +275,9 @@ pub async fn try_run(
     use crate::agent::mcp::McpTools;
     let args = call.arguments.clone();
     let root = context.root.as_path();
+    if call.name == "todo" {
+        crate::agent::todo_tool::check_access(context.todo.access, &args)?;
+    }
     if let Some(socket) = &context.privileged
         && crate::agent::privileged::serves(&call.name, &args)
     {
@@ -282,6 +288,13 @@ pub async fn try_run(
             let tree = Arc::clone(&context.tree);
             let node = context.node.clone();
             blocking(move || conversation(&tree, &node, &args)).await
+        }
+        "todo" => {
+            let todo = context.todo.clone();
+            let tree = Arc::clone(&context.tree);
+            let node = (context.node.as_str() != crate::agent::serve::EXTERNAL_NODE)
+                .then(|| context.node.clone());
+            blocking(move || crate::agent::todo_tool::run(&todo, &tree, node.as_ref(), &args)).await
         }
         "read" => read(root, &args),
         "write" => write(root, &args, context.knowledge),
@@ -734,6 +747,7 @@ mod tests {
             background: Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         }
     }
@@ -950,6 +964,7 @@ mod tests {
             background: Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         };
         let start = std::time::Instant::now();
@@ -1047,6 +1062,7 @@ mod tests {
             [
                 "conversation",
                 "knowledge",
+                "todo",
                 "read",
                 "format_markdown",
                 "glob",
@@ -1211,6 +1227,7 @@ mod tests {
             background: Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         };
         let ask = |arguments| test_call("conversation", arguments);

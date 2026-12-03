@@ -21,6 +21,7 @@ pub enum Action {
     OpenThemePicker,
     OpenGitLog,
     OpenConversations,
+    OpenTodo,
     ToggleFavorite,
     OpenModelPicker,
     ClosePane,
@@ -46,6 +47,7 @@ impl Action {
             "open-theme-picker" => Action::OpenThemePicker,
             "open-git-log" => Action::OpenGitLog,
             "open-conversations" => Action::OpenConversations,
+            "open-todo" => Action::OpenTodo,
             "toggle-favorite" => Action::ToggleFavorite,
             "open-model-picker" => Action::OpenModelPicker,
             "close-pane" => Action::ClosePane,
@@ -82,10 +84,11 @@ impl Default for Keymap {
             leader_key: alt_char('`'),
             leader: vec![
                 (plain_char(' '), Action::OpenWindowPicker),
-                (plain_char('t'), Action::OpenTerminal),
+                (plain_special(SpecialKey::Enter), Action::OpenTerminal),
                 (plain_char('T'), Action::OpenThemePicker),
                 (plain_char('g'), Action::OpenGitLog),
                 (plain_char('c'), Action::OpenConversations),
+                (plain_char('t'), Action::OpenTodo),
                 (plain_char('f'), Action::ToggleFavorite),
                 (plain_char('m'), Action::OpenModelPicker),
                 (plain_char(':'), Action::OpenCommandLine),
@@ -327,6 +330,19 @@ mod tests {
             Some(Action::ResizeGrow)
         );
         assert_eq!(km.leader_action(&plain_char('g')), Some(Action::OpenGitLog));
+        assert_eq!(
+            km.leader_action(&plain_special(SpecialKey::Enter)),
+            Some(Action::OpenTerminal)
+        );
+        assert_eq!(
+            km.leader_action(&plain_char('c')),
+            Some(Action::OpenConversations)
+        );
+        assert_eq!(km.leader_action(&plain_char('t')), Some(Action::OpenTodo));
+        assert_eq!(
+            km.leader_action(&plain_char('T')),
+            Some(Action::OpenThemePicker)
+        );
         // Pressing the leader key inside leader mode grabs the terminal.
         assert_eq!(km.leader_action(&km.leader_key), Some(Action::GrabTerminal));
         assert_eq!(km.global_action(&plain_char('q')), None);

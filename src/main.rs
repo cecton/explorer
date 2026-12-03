@@ -18,6 +18,7 @@ mod model_spec;
 mod sandbox;
 mod scan;
 mod signal;
+mod todo;
 mod tui;
 mod usage;
 mod util;

@@ -12,6 +12,6 @@ The frame loop by file, and which signals repaint.
 
 The two flags come from git: `detached` and `dirty` are gix's answer, refreshed by a background `git::repo_status` check that `Housekeeping` runs and that the detach keys run themselves.
 
-Which signals repaint is a rule, not an accident. `Tick` (1 s) repaints for the countdown, a changed clock minute, or a terminal with unannounced output; `TurnTick` (100 ms) advances the spinner but repaints only while a turn runs **and** the conversation panel or a Discussion is visible; `Housekeeping` (5 s) never repaints — its results arrive as their own signals. A short-lived visual state ends on a task that sends `AppSignal::Redraw` when its moment passes, rather than waiting for the next `Tick`.
+Which signals repaint is a rule, not an accident. `Tick` (1 s) repaints for the countdown, a changed clock minute, a terminal with unannounced output, a queue it released, or the quota hold on the queue's head lifting; `TurnTick` (100 ms) advances the spinner but repaints only while a turn runs **and** the conversation panel or a Discussion is visible; `Housekeeping` (5 s) never repaints — its results arrive as their own signals. A short-lived visual state ends on a task that sends `AppSignal::Redraw` when its moment passes, rather than waiting for the next `Tick`.
 
 `AppMain` owns what is not UI state: the file `ArcSwap`, the picker channels, the LSP and watcher guards and the cached modal components.

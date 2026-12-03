@@ -55,6 +55,12 @@ pub(crate) fn utc_stamp(secs: i64) -> String {
     )
 }
 
+/// `YYYY-MM-DD-HH-MM` for a Unix time on the wall clock `offset_secs` away from UTC: what
+/// a person reading their own clock can compose.
+pub(crate) fn local_stamp(secs: i64, offset_secs: i32) -> String {
+    format_log_time(secs, offset_secs).replace([' ', ':'], "-")
+}
+
 /// Seconds since the Unix epoch of a UTC stamp: a node id's `2026-10-05T14-32-07Z`, a
 /// `created` metadata value, or an API's `2026-10-12T15:11:32.000Z` whose fraction is
 /// dropped.
@@ -149,6 +155,13 @@ mod tests {
         assert_eq!(parse_utc_stamp("too short"), None);
         assert_eq!(parse_utc_stamp("2026-10-12T15:11:32"), None);
         assert_eq!(parse_utc_stamp("2026-10-12T15:11:32.000X"), None);
+    }
+
+    #[test]
+    fn local_stamp_is_the_wall_clock_minute() {
+        assert_eq!(local_stamp(0, 0), "1970-01-01-00-00");
+        assert_eq!(local_stamp(0, 3_600), "1970-01-01-01-00");
+        assert_eq!(local_stamp(0, -60), "1969-12-31-23-59");
     }
 
     #[test]

@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 /// Whether a call goes through the socket; a knowledge read stays in the process's own view.
 pub fn serves(name: &str, arguments: &serde_json::Value) -> bool {
-    name == "conversation" || (name == "knowledge" && crate::knowledge::is_mutation(arguments))
+    name == "conversation"
+        || name == "todo"
+        || (name == "knowledge" && crate::knowledge::is_mutation(arguments))
 }
 
 /// The longest path a unix socket address takes, less the terminating NUL.
@@ -181,6 +183,7 @@ mod tests {
             background: Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         }
     }
@@ -230,6 +233,7 @@ mod tests {
             background: Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: access,
         })
         .unwrap()

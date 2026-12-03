@@ -138,6 +138,26 @@ pub(super) fn handle(
                     global_data.main_thread_channel_sender.clone(),
                 );
             }
+            AppSignal::TodosChanged => {
+                crate::tui::panes::todo::TodoComponent::todos_changed(state);
+                crate::tui::panes::todo::TodoComponent::refresh_summaries(
+                    state,
+                    &global_data.main_thread_channel_sender,
+                );
+            }
+            AppSignal::TodoTitleReady {
+                todo,
+                from_title,
+                body_hash,
+                answer,
+            } => crate::tui::panes::todo::TodoComponent::title_ready(
+                state,
+                &global_data.main_thread_channel_sender,
+                todo,
+                from_title.as_deref(),
+                body_hash,
+                answer.as_ref(),
+            ),
             AppSignal::NodeContentLoaded {
                 window_id,
                 node,

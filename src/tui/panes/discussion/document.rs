@@ -1,85 +1,13 @@
 use std::borrow::Cow;
 
-/// The texts a window shows, in the order it shows them.
-const SECTIONS: usize = 4;
+/// Indexes of the sections of a discussion document, in the order it shows them.
+const PROMPT: usize = 0;
+const THINKING: usize = 1;
+const WORK_LOG: usize = 2;
+const REPLY: usize = 3;
 
-#[derive(Clone)]
-pub(crate) struct DocLine {
-    /// Text the line shows a piece of; `None` for the blank line between two of them.
-    pub(crate) part: Option<crate::tui::selection::DocPart>,
-    /// Each span's `src` is a byte offset in the text of `part`.
-    pub(crate) spans: Vec<crate::tui::widgets::markdown::Span>,
-    /// Set on code block lines, painted instead of the surrounding background.
-    pub(crate) bg: Option<crate::tui::theme::Color>,
-}
-
-/// The document of one window: the wrapped lines of each text, in the order the window
-/// shows them. Each text is laid out on its own, so a running turn re-wraps what it
-/// changes and leaves the rest of the document alone.
-#[derive(Clone, Default)]
-pub(crate) struct Doc {
-    prompt: Vec<DocLine>,
-    thinking: Vec<DocLine>,
-    work_log: Vec<DocLine>,
-    reply: Vec<DocLine>,
-    /// Row the lines of each section start at.
-    starts: [usize; SECTIONS],
-    rows: usize,
-}
-
-impl Doc {
-    pub(crate) fn len(&self) -> usize {
-        self.rows
-    }
-
-    /// The line at `row` of the document.
-    pub(crate) fn line(&self, row: usize) -> Option<&DocLine> {
-        // Sections are cumulative, so the one holding `row` is the last that starts at
-        // or before it; an empty section holds nothing and the search goes on.
-        self.starts
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, start)| **start <= row)
-            .find_map(|(index, start)| self.section(index).get(row - start))
-    }
-
-    /// The last line before `row` that shows text.
-    pub(crate) fn text_before(&self, row: usize) -> Option<&DocLine> {
-        (0..row.min(self.rows))
-            .rev()
-            .find_map(|row| self.line(row).filter(|line| !line.spans.is_empty()))
-    }
-
-    /// The first line after `row` that shows text.
-    pub(crate) fn text_after(&self, row: usize) -> Option<&DocLine> {
-        (row + 1..self.rows).find_map(|row| self.line(row).filter(|line| !line.spans.is_empty()))
-    }
-
-    fn section(&self, index: usize) -> &[DocLine] {
-        match index {
-            0 => &self.prompt,
-            1 => &self.thinking,
-            2 => &self.work_log,
-            _ => &self.reply,
-        }
-    }
-
-    fn refresh(&mut self) {
-        let lens = [
-            self.prompt.len(),
-            self.thinking.len(),
-            self.work_log.len(),
-            self.reply.len(),
-        ];
-        let mut at = 0;
-        for (index, len) in lens.into_iter().enumerate() {
-            self.starts[index] = at;
-            at += len;
-        }
-        self.rows = at;
-    }
-}
+pub(crate) type Doc = crate::tui::document::Doc<crate::tui::selection::DocPart>;
+pub(crate) type DocLine = crate::tui::document::DocLine<crate::tui::selection::DocPart>;
 
 /// The lines a window was laid out from, so that a frame at the same width with the same
 /// texts takes the document as it is. It lives in the window's `DiscussionState`, so a
@@ -147,40 +75,6 @@ pub(crate) fn start_view(state: &mut crate::tui::state::AppState, id: usize) {
     state.pane_manager.set_window_scroll_max(&window, 0);
 }
 
-/// Wraps `text` into the lines of `part`, whose source offsets start at `base`.
-fn push_wrapped(
-    lines: &mut Vec<DocLine>,
-    text: &str,
-    base: usize,
-    width: usize,
-    part: crate::tui::selection::DocPart,
-    fg: crate::tui::theme::Color,
-) {
-    use crate::tui::widgets::markdown::Span;
-    for (start, text) in crate::tui::widgets::text_layout::wrap(text, width) {
-        lines.push(DocLine {
-            part: Some(part),
-            spans: vec![Span {
-                src: Some(base + start),
-                ..Span::plain(text, fg)
-            }],
-            bg: None,
-        });
-    }
-}
-
-fn blank_line() -> DocLine {
-    DocLine {
-        part: None,
-        spans: Vec::new(),
-        bg: None,
-    }
-}
-
-fn ends_with_blank(lines: &[DocLine]) -> bool {
-    lines.last().is_some_and(|line| line.part.is_none())
-}
-
 /// The document of `discussion` at `width`, laid out again only where its texts, the width
 /// or the theme changed since the last frame.
 pub(crate) fn doc_lines<'a>(
@@ -219,17 +113,20 @@ fn lay_out(
         || cache.node_shown != shown
         || cache.prompt_len != discussion.prompt.len()
     {
-        cache.doc.prompt.clear();
+        cache.doc.section_mut(PROMPT).clear();
         if shown {
-            push_wrapped(
-                &mut cache.doc.prompt,
+            crate::tui::document::push_wrapped(
+                cache.doc.section_mut(PROMPT),
                 &discussion.prompt,
                 0,
                 width,
                 DocPart::Prompt,
                 text_fg,
             );
-            cache.doc.prompt.push(blank_line());
+            cache
+                .doc
+                .section_mut(PROMPT)
+                .push(crate::tui::document::blank_line());
         }
         cache.node_shown = shown;
         cache.prompt_len = discussion.prompt.len();
@@ -240,17 +137,20 @@ fn lay_out(
     }
 
     if width_changed || replaced || cache.thinking_len != discussion.thinking.len() {
-        cache.doc.thinking.clear();
+        cache.doc.section_mut(THINKING).clear();
         if shown && !discussion.thinking.is_empty() {
-            push_wrapped(
-                &mut cache.doc.thinking,
+            crate::tui::document::push_wrapped(
+                cache.doc.section_mut(THINKING),
                 &discussion.thinking,
                 0,
                 width,
                 DocPart::Thinking,
                 dim_fg,
             );
-            cache.doc.thinking.push(blank_line());
+            cache
+                .doc
+                .section_mut(THINKING)
+                .push(crate::tui::document::blank_line());
         }
         cache.thinking_len = discussion.thinking.len();
         #[cfg(test)]
@@ -266,7 +166,7 @@ fn lay_out(
         || cache.work_log_shown != work_log_shown
         || cache.work_log_entries > discussion.shown_work_log().len()
     {
-        cache.doc.work_log.clear();
+        cache.doc.section_mut(WORK_LOG).clear();
         cache.work_log_entries = 0;
         cache.work_log_base = 0;
         cache.log_start = discussion.log_start;
@@ -280,12 +180,12 @@ fn lay_out(
     let entries = discussion.shown_work_log();
     if work_log_shown && !entries.is_empty() {
         // The entries are append-only, so only those not laid out yet are wrapped.
-        if ends_with_blank(&cache.doc.work_log) {
-            cache.doc.work_log.pop();
+        if crate::tui::document::ends_with_blank(cache.doc.section_mut(WORK_LOG)) {
+            cache.doc.section_mut(WORK_LOG).pop();
         }
         for entry in &entries[cache.work_log_entries..] {
-            push_wrapped(
-                &mut cache.doc.work_log,
+            crate::tui::document::push_wrapped(
+                cache.doc.section_mut(WORK_LOG),
                 entry,
                 cache.work_log_base,
                 width,
@@ -295,19 +195,23 @@ fn lay_out(
             cache.work_log_base += entry.len() + 1;
         }
         cache.work_log_entries = entries.len();
-        cache.doc.work_log.push(blank_line());
+        cache
+            .doc
+            .section_mut(WORK_LOG)
+            .push(crate::tui::document::blank_line());
     }
     cache.work_log_len = discussion.work_log.len();
 
     if width_changed || replaced || cache.reply_len != discussion.reply.len() {
-        cache.doc.reply = crate::tui::widgets::markdown::render(&discussion.reply, theme, width)
-            .into_iter()
-            .map(|line| DocLine {
-                part: Some(DocPart::Reply),
-                spans: line.spans,
-                bg: line.bg,
-            })
-            .collect();
+        *cache.doc.section_mut(REPLY) =
+            crate::tui::widgets::markdown::render(&discussion.reply, theme, width)
+                .into_iter()
+                .map(|line| DocLine {
+                    part: Some(DocPart::Reply),
+                    spans: line.spans,
+                    bg: line.bg,
+                })
+                .collect();
         cache.reply_len = discussion.reply.len();
         #[cfg(test)]
         {
@@ -322,20 +226,6 @@ fn lay_out(
     }
     cache.content_revision = discussion.content_revision;
     cache.doc.refresh();
-}
-
-#[cfg(test)]
-impl Doc {
-    /// A document of a prompt and a reply, for the selection tests.
-    pub(crate) fn of(prompt: Vec<DocLine>, reply: Vec<DocLine>) -> Self {
-        let mut doc = Self {
-            prompt,
-            reply,
-            ..Self::default()
-        };
-        doc.refresh();
-        doc
-    }
 }
 
 #[cfg(test)]

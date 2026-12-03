@@ -355,7 +355,7 @@ mod config_tests {
             theme "night_owl"
             keybindings {
                 quit "Q"
-                open-terminal "t"
+                open-terminal "enter"
                 resize-grow "ctrl+down"
                 leader "alt+`"
             }
@@ -366,7 +366,7 @@ mod config_tests {
             config.keybindings,
             vec![
                 ("quit".to_string(), "Q".to_string()),
-                ("open-terminal".to_string(), "t".to_string()),
+                ("open-terminal".to_string(), "enter".to_string()),
                 ("resize-grow".to_string(), "ctrl+down".to_string()),
                 ("leader".to_string(), "alt+`".to_string()),
             ]

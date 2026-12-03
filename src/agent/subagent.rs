@@ -358,6 +358,7 @@ impl Subagents {
                     compacted_parent: None,
                     parent_head: None,
                     feedback,
+                    todos: &[],
                 }
                 .message(&prompt)
             })

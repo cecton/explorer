@@ -1,13 +1,15 @@
 ---
 title: Prompts, notes and replay
-summary: What a model is told: the compiled prompts, the system prompt's composition, the notes a turn carries, and the one a compact turn omits.
-refs: src/agent/context.rs, system_prompt_with, claude_system_prompt, subagent_system_prompt, environment_note, replay, Notes, Feedback, src/agent/turn/mod.rs, message_to_send, prompts/feedback.md, prompts/commit.md
+summary: What a model is told: the compiled prompts, the system prompt's composition, the notes a turn carries, and the ones a compact turn omits.
+refs: src/agent/context.rs, system_prompt_with, claude_system_prompt, subagent_system_prompt, environment_note, replay, Notes, Feedback, linked_todos, src/agent/turn/mod.rs, message_to_send, prompts/feedback.md, prompts/commit.md, prompts/todo_tool.md, open_investigation
 ---
 
-`src/agent/context.rs` builds everything a model is told, and the prompts themselves are `prompts/*.md`, compiled into the binary with `include_str!`, so editing one changes agent behavior and is not a documentation change.
+`src/agent/context.rs` builds everything a model is told; the prompts are `prompts/*.md`, compiled in with `include_str!`, so editing one changes agent behavior.
 
-The Explorer backend's system prompt (`system_prompt_with`) is the mode's prompt (`feedback.md` or `commit.md`, absent when the command sets `system-prompt: off`), the conversation-tool and knowledge-tool prompts, `AGENTS.md` under a project-instructions heading, and the user's own fragments last so they win on a conflict. The Claude Code backend builds a shorter one in `claude_system_prompt`, without `AGENTS.md`, and sub-agents use `subagent_system_prompt`. None holds anything that changes between turns — no HEAD, no date — because HEAD moves on every commit and anything changing ahead of the replayed ancestors throws away the endpoint's prefix cache. That state travels in the first message instead, as an environment note.
+The Explorer backend's system prompt (`system_prompt_with`) is the mode's prompt (`feedback.md` or `commit.md`, absent with `system-prompt: off`), the conversation, knowledge and todo tool prompts, `AGENTS.md`, and the user's fragments last so they win. The Claude Code backend builds a shorter one in `claude_system_prompt` (knowledge and todo prompts, no `AGENTS.md`); sub-agents use `subagent_system_prompt`. None holds anything that changes between turns (no HEAD, no date), to keep the endpoint's prefix cache; that state travels in the first message as an environment note.
 
-The rest of the file is the notes a turn carries: the replay of the ancestors' transcripts (oldest first, with missing tool results repaired so the sequence stays valid), a handover preamble for a fresh session that cannot replay, the feedback note that tells the agent what will be discarded, a repository-moved note when HEAD changed under it, the compaction note, and the compact, continue and update requests.
+The todo list reaches the mode prompts: in `commit.md` the commit agent, never a reviewer, files unrelated issues as deduplicated backlog items, keeps a linked item's status true, and never writes a todo id in a commit. `feedback.md` allows todo writes (the list is outside the repository); an investigation moves a `backlog` item to `todo` or `closed`, changes any other item's status only if its findings call for it, and never sets `in-progress`. The investigation prompt `i` prefills (`open_investigation`) says the same, by the item's status.
 
-One note is deliberately absent from one kind of turn: a compact turn gets no feedback note, because it has no tools and nothing is discarded, so the note would promise a reset that never applies.
+The rest is the notes a turn carries: the replay of ancestors' transcripts (missing tool results repaired), a handover preamble for a session that cannot replay, the feedback note about what is discarded, a repository-moved note, the compaction note, and the compact, continue and update requests. A compact turn gets no feedback note: it has no tools and nothing is discarded.
+
+A todo note names the items linked to the turn's node or any ancestor (`linked_todos`, through the store's reverse index): id, status, priority, title, and what to do under it. It rides in the message like the other notes, so the own loop records it with the message. A compact turn gets none.

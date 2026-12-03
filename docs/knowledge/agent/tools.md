@@ -4,7 +4,7 @@ summary: The built-in tools, the three groups they fall into, the context they a
 refs: src/agent/tools.rs, ToolContext, specs, describe, Background
 ---
 
-The agent tools come in three groups. The ones only Explorer can answer — `conversation`, and the mutation half of `knowledge` — which go through the turn's private socket. The ones the agent process runs itself: `read`, `write`, `edit`, `glob`, `grep`, `shell`, `format_markdown`, and a reading `knowledge`. And the ones other programs provide: `agent` for sub-agents and every `mcp__<server>__<tool>` of the repository's MCP servers.
+The agent tools come in three groups. The ones only Explorer can answer — `conversation`, `todo`, and the mutation half of `knowledge` — which go through the turn's private socket. The ones the agent process runs itself: `read`, `write`, `edit`, `glob`, `grep`, `shell`, `format_markdown`, and a reading `knowledge`. And the ones other programs provide: `agent` for sub-agents and every `mcp__<server>__<tool>` of the repository's MCP servers.
 
 `ToolContext` is what a call acts on (the working directory, the turn's socket if it has one, the knowledge access); `Background` holds the shell commands a call left running. `knowledge` is one tool whose description depends on the access the turn has.
 

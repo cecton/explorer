@@ -128,6 +128,8 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
     use crate::tui::keymap::Action;
     use crate::tui::modal::Modal;
     use crate::tui::pane_manager::Window;
+    use crate::tui::state::TodoPending;
+    use crate::tui::state::TreeMode;
     // Two global keys sharing a modifier read as one chord: `Ctrl+↑/↓`, not `Ctrl+↑/Ctrl+↓`.
     let global_pair = |a: Action, b: Action| state.keymap.global_pair(a, b);
 
@@ -137,21 +139,31 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
             Modal::ConversationTree => conversation_tree_alert(state).map(Cow::Owned),
             _ => None,
         };
-        (
-            format!(" {} ", modal.title()),
-            hint.unwrap_or(Cow::Borrowed(modal.hint())),
-        )
+        let (title, keys) = match modal {
+            Modal::ConversationTree if state.tree_mode == TreeMode::Todo => {
+                match state.todo_view.pending {
+                    None => ("Todo", Modal::TODO_HINT),
+                    Some(TodoPending::Reason { .. }) => ("Todo", Modal::TODO_REASON_HINT),
+                    Some(TodoPending::Status(_) | TodoPending::Priority(_)) => {
+                        ("Todo", Modal::TODO_CHOICE_HINT)
+                    }
+                }
+            }
+            _ => (modal.title(), modal.hint()),
+        };
+        (format!(" {title} "), hint.unwrap_or(Cow::Borrowed(keys)))
     } else if state.leader_active {
         (
             " Leader ".to_string(),
             Cow::Owned(format!(
-                "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Quit  {}:Next/Prev  {}:Cancel",
+                "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Quit  {}:Next/Prev  {}:Cancel",
                 leader_label(state, Action::OpenWindowPicker),
                 leader_label(state, Action::OpenTerminal),
                 leader_label(state, Action::OpenCommandLine),
                 leader_label(state, Action::OpenThemePicker),
                 leader_label(state, Action::OpenGitLog),
                 leader_label(state, Action::OpenConversations),
+                leader_label(state, Action::OpenTodo),
                 leader_label(state, Action::ToggleFavorite),
                 leader_label(state, Action::OpenModelPicker),
                 leader_label(state, Action::SendToBack),
@@ -175,6 +187,28 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
                 Some(Window::Report(_)) => "Bksp:Send to back  Esc:Close",
+                Some(Window::Todo(id)) if state.todo_drafts.contains_key(id) => {
+                    "Enter:Create  Shift+Enter:New line  Esc:Discard"
+                }
+                Some(Window::Todo(id))
+                    if state
+                        .todo_windows
+                        .get(id)
+                        .is_some_and(|shown| shown.edit.is_some()) =>
+                {
+                    "Enter:Save  Shift+Enter:New line  Esc:Cancel"
+                }
+                Some(Window::Todo(id))
+                    if state
+                        .todo_windows
+                        .get(id)
+                        .is_some_and(|shown| shown.armed_delete.is_some()) =>
+                {
+                    "d:Delete the comment  any other key:Cancel"
+                }
+                Some(Window::Todo(_)) => {
+                    "Bksp:Send to back  Up/Down:Block  Enter:Open  e:Edit  c:Comment  d d:Delete  n,N:New  Esc:Close"
+                }
                 Some(Window::Terminal(_)) if !state.terminal_grabbed => {
                     "Bksp:Send to back  Enter:grab"
                 }
@@ -215,6 +249,7 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
     use crate::tui::modal::Modal;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::RowTarget;
+    use crate::tui::state::TreeMode;
     let window_endpoint =
         |id: &usize| Some(state.discussions.get(id)?.model.as_ref()?.endpoint.clone());
     if let Some(Modal::ModelPicker(_)) = state.modal {
@@ -225,6 +260,9 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
         return Some(state.models.specs.get(selected)?.endpoint.clone());
     }
     if let Some(Modal::ConversationTree) = state.modal {
+        if state.tree_mode == TreeMode::Todo {
+            return None;
+        }
         return match state.tree_view.selected.as_ref()? {
             RowTarget::Node(node) => state.conversations.read().node(node)?.meta.endpoint.clone(),
             RowTarget::Queued { window, .. } => window_endpoint(window),
@@ -275,13 +313,28 @@ pub(super) fn poll_openrouter_usage(
 /// A message that must not be cut off by the regular hints: the leader armed in the panel,
 /// a failure, or a pending delete confirmation.
 fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String> {
+    use crate::tui::state::TreeMode;
     if state.leader_active {
         use crate::tui::keymap::Action;
-        let key = leader_label(state, Action::OpenConversations);
-        return Some(format!("{key}:Close  any other key:Cancel"));
+        let chat = leader_label(state, Action::OpenConversations);
+        let todo = leader_label(state, Action::OpenTodo);
+        // Each chord toggles its own list, so the one of the mode in front is the close.
+        return Some(match state.tree_mode {
+            TreeMode::Conversations => {
+                format!("{chat}:Close  {todo}:Todo  any other key:Cancel")
+            }
+            TreeMode::Todo => format!("{chat}:Chat  {todo}:Close  any other key:Cancel"),
+        });
     }
     if let Some(notice) = &state.tree_view.notice {
         return Some(notice.clone());
+    }
+    if state.tree_mode == TreeMode::Todo {
+        let id = state.todo_view.armed_delete.as_ref()?;
+        let count = state.todos.read().subtree(id).len();
+        return Some(format!(
+            "d again: delete {count} item(s)  any other key: Cancel"
+        ));
     }
     let id = state.tree_view.armed_delete.as_ref()?;
     let count = state.conversations.read().subtree_len(id);
@@ -304,12 +357,51 @@ mod tests {
 
     #[test]
     fn an_armed_leader_in_the_panel_says_what_the_next_key_does() {
+        use crate::tui::state::TreeMode;
         let mut state = crate::tui::state::AppState::default();
         assert_eq!(conversation_tree_alert(&state), None);
         state.leader_active = true;
         assert_eq!(
             conversation_tree_alert(&state),
-            Some("c:Close  any other key:Cancel".to_string())
+            Some("c:Close  t:Todo  any other key:Cancel".to_string())
+        );
+        state.tree_mode = TreeMode::Todo;
+        assert_eq!(
+            conversation_tree_alert(&state),
+            Some("c:Chat  t:Close  any other key:Cancel".to_string())
+        );
+    }
+
+    #[test]
+    fn a_todo_window_with_an_armed_delete_says_what_the_next_key_does() {
+        use crate::tui::pane_manager::Window;
+        let mut state = crate::tui::state::AppState::default();
+        state.pane_manager.focused_window = Some(Window::Todo(7));
+        let mut shown = crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
+        state.todo_windows.insert(7, shown.clone());
+        assert!(!super::hints(&state).1.contains("Cancel"));
+        shown.armed_delete = Some(1);
+        state.todo_windows.insert(7, shown);
+        assert!(super::hints(&state).1.contains("d:Delete the comment"));
+    }
+
+    #[test]
+    fn an_armed_todo_row_says_how_many_items_the_next_d_deletes() {
+        use crate::todo::Priority;
+        use crate::todo::Status;
+        use crate::tui::state::TreeMode;
+        let (_tmp, store, ids) = crate::tui::modal::conversation_tree::test_support::todos_with(&[
+            ("parent", None, Status::Todo, Priority::P2),
+            ("child", Some(0), Status::Todo, Priority::P2),
+        ]);
+        let mut state = crate::tui::state::AppState::blank_for_test();
+        *state.todos.write() = store;
+        state.tree_mode = TreeMode::Todo;
+        assert_eq!(conversation_tree_alert(&state), None);
+        state.todo_view.armed_delete = Some(ids[0].clone());
+        assert_eq!(
+            conversation_tree_alert(&state).as_deref(),
+            Some("d again: delete 2 item(s)  any other key: Cancel")
         );
     }
 }

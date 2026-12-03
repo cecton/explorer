@@ -159,6 +159,7 @@ pub(crate) fn open_windows_results(
             | Window::GitLog(_)
             | Window::CommitDiff(_)
             | Window::Report(_)
+            | Window::Todo(_)
             | Window::Discussion(_) => true,
         };
         if listed && seen.insert(*window) {
@@ -265,6 +266,7 @@ fn row_text(
     use crate::tui::panes::discussion::DiscussionComponent;
     use crate::tui::panes::git_log::GitLogPaneComponent;
     use crate::tui::panes::report_pane::ReportComponent;
+    use crate::tui::panes::todo::TodoComponent;
     use crate::tui::widgets::fuzzy_picker::PickerRow;
     match window {
         Window::FilePreview(key) => {
@@ -295,6 +297,7 @@ fn row_text(
             PickerRow::accented(DiscussionComponent::title(state, *id), accents.agent)
         }
         Window::Report(id) => PickerRow::plain(ReportComponent::title(state, *id)),
+        Window::Todo(id) => PickerRow::accented(TodoComponent::title(state, *id), accents.agent),
     }
 }
 

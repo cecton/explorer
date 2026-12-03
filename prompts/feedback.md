@@ -37,6 +37,13 @@ verify what you claim — everything is allowed, and none of it survives the tur
 - The knowledge base is read-only here: the `knowledge` tool only reads it and refuses
   any change. When your turn found something worth recording, put it in the closing
   instruction of your reply, so the commit turn that carries it out records it.
+- The todo list is the exception: it lives outside the repository, so the `todo` tool
+  writes it for real here. Filing and updating its items are notes, not building. A turn
+  that investigates an item records its findings as a comment, then moves a `backlog` item to
+  `todo` or `closed` with a reason, and changes any other item's status only if its findings
+  call for it, with a reason; it never sets `in-progress`, which is for work that has
+  started. Sub-agents you start never write todo items: they report what they found and
+  you file it.
 - Stop a process you started with `kill <pid>`, using the PID you kept; never `pkill`
   or `killall` by name or pattern, since other processes of the same program may be the
   user's.

@@ -13,58 +13,6 @@ pub(crate) enum DragKind {
     },
 }
 
-/// The text and source offset under `row` and `col` of the document. A row without
-/// text (blank line, rule) stands for the end of the text above it, or else the start
-/// of the text below.
-pub(crate) fn locate(
-    doc: &crate::tui::panes::discussion::document::Doc,
-    row: usize,
-    col: usize,
-) -> Option<(crate::tui::selection::DocPart, usize)> {
-    use crate::tui::widgets::markdown::offset_at;
-    let last = doc.len().checked_sub(1)?;
-    let (row, col) = if row > last {
-        (last, usize::MAX)
-    } else {
-        (row, col)
-    };
-    let on = |line: &crate::tui::panes::discussion::document::DocLine, col: usize| {
-        Some((line.part?, offset_at(&line.spans, col)?))
-    };
-    on(doc.line(row)?, col)
-        .or_else(|| doc.text_before(row).and_then(|line| on(line, usize::MAX)))
-        .or_else(|| doc.text_after(row).and_then(|line| on(line, 0)))
-}
-
-/// `ranges` with `lo..hi` added, overlapping and touching ranges merged.
-pub(crate) fn add_range(ranges: &[(usize, usize)], lo: usize, hi: usize) -> Vec<(usize, usize)> {
-    let mut all = ranges.to_vec();
-    all.push((lo, hi));
-    all.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(all.len());
-    for (start, end) in all {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    merged
-}
-
-/// `ranges` with `lo..hi` removed, splitting the ranges it cuts through.
-pub(crate) fn remove_range(ranges: &[(usize, usize)], lo: usize, hi: usize) -> Vec<(usize, usize)> {
-    let mut kept = Vec::with_capacity(ranges.len() + 1);
-    for &(start, end) in ranges {
-        if start < lo.min(end) {
-            kept.push((start, lo.min(end)));
-        }
-        if hi.max(start) < end {
-            kept.push((hi.max(start), end));
-        }
-    }
-    kept
-}
-
 /// Whether `part` has lines in the document the window shows. The work log leaves it
 /// without a byte of its text changing, when `Ctrl+O` hides it or a round of it is
 /// dropped, and the offsets of a drag then name cells that are not painted.
@@ -109,10 +57,9 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             return;
         };
         let text = crate::tui::panes::discussion::document::part_text(discussion, part);
-        if anchor >= text.len() || !text.is_char_boundary(anchor) {
+        let Some(word) = crate::tui::document::word_at(&text, anchor) else {
             return;
-        }
-        let word = crate::util::text::word_bounds(&text, anchor);
+        };
         let (content_revision, shown_log_start) =
             (discussion.content_revision, discussion.shown_log_start());
         let laid_out = part_is_on_screen(state, discussion, part);
@@ -184,7 +131,6 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     /// Extends the drag to the word under the mouse. A drag never leaves the text it
     /// began in: past it, it reaches that text's start or end.
     pub(crate) fn update_drag(&mut self, state: &mut crate::tui::state::AppState, pos: VPPos) {
-        use crate::tui::selection::DragModifier;
         use crate::tui::selection::SelPoint;
         if !self.drag_stands(state) {
             return;
@@ -197,18 +143,9 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             return;
         };
         let text = crate::tui::panes::discussion::document::part_text(discussion, part);
-        // Found again on each move: the word under the click grows as a turn appends.
-        let word = crate::util::text::word_bounds(&text, anchor);
-        let (lo, hi) = match self.locate(state, discussion, window_id, pos) {
-            Some((cursor_part, cursor)) if cursor_part == part => {
-                if cursor >= text.len() || !text.is_char_boundary(cursor) {
-                    return;
-                }
-                crate::util::text::drag_range(&text, anchor, word, cursor)
-            }
-            Some((cursor_part, _)) if cursor_part < part => (0, word.1),
-            Some(_) => (word.0, text.len()),
-            None => return,
+        let cursor = self.locate(state, discussion, window_id, pos);
+        let Some((lo, hi)) = crate::tui::document::drag_span(&text, part, anchor, cursor) else {
+            return;
         };
         let Some(drag) = &self.drag else {
             return;
@@ -225,10 +162,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                 node,
                 snapshot,
             } => {
-                let ranges = match modifier {
-                    DragModifier::Shift => add_range(snapshot, lo, hi),
-                    DragModifier::Ctrl => remove_range(snapshot, lo, hi),
-                };
+                let ranges = crate::tui::document::dragged_ranges(*modifier, snapshot, lo, hi);
                 let highlights = state.discussion_highlights.entry(node.clone()).or_default();
                 let changed = highlights
                     .part_mut(part)
@@ -275,7 +209,6 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             state.discussions.get(&drag.window_id)?,
             drag.part,
         );
-        let selected = text.get(lo..hi).filter(|selected| !selected.is_empty())?;
-        Some(selected.to_string())
+        crate::tui::document::slice_of(&text, lo, hi)
     }
 }

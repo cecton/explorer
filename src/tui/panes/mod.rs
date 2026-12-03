@@ -4,3 +4,4 @@ pub(crate) mod git_log;
 pub(crate) mod preview;
 pub(crate) mod report_pane;
 pub(crate) mod terminal;
+pub(crate) mod todo;

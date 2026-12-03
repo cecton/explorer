@@ -74,7 +74,7 @@ impl FilterCache {
 
 /// Turns sorted char indices of `text`, a title of `title_len` bytes then a newline and
 /// a summary, into byte ranges of the title and of the summary.
-fn matched_ranges(text: &str, title_len: usize, indices: &[u32]) -> (Ranges, Ranges) {
+pub(crate) fn matched_ranges(text: &str, title_len: usize, indices: &[u32]) -> (Ranges, Ranges) {
     let mut title = Ranges::new();
     let mut summary = Ranges::new();
     let mut wanted = indices.iter().copied().peekable();

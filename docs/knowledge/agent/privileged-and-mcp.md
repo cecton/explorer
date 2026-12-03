@@ -4,7 +4,7 @@ summary: The two ways a turn reaches tools it does not host itself: the turn's p
 refs: src/agent/privileged.rs, src/agent/mcp.rs, serves, McpHost, McpTools
 ---
 
-A turn's tools run in the agent process, which cannot see what only Explorer holds: the conversation tree current down to nodes not yet flushed, and the real knowledge store — which a feedback turn's copy of the repository stands for but is not. `src/agent/privileged.rs` is the socket that closes that gap: a private Unix socket in a directory removed with its guard, one JSON line per request and one per reply, serving exactly `conversation` and the mutation half of `knowledge`.
+A turn's tools run in the agent process, which cannot see what only Explorer holds: the conversation tree current down to nodes not yet flushed, the todo list, and the real knowledge store — which a feedback turn's copy of the repository stands for but is not. `src/agent/privileged.rs` is the socket that closes that gap: a private Unix socket in a directory removed with its guard, one JSON line per request and one per reply, serving exactly `conversation`, `todo` and the mutation half of `knowledge`.
 
 A turn opens one socket, and what it offers is no more than the turn's own tool list already allows, so the socket is not a way around a mode's limits.
 

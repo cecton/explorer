@@ -18,10 +18,12 @@ pub(super) fn handle(
     use crate::tui::state::GitLogWindowState;
     use crate::tui::state::LogSource;
     use crate::tui::state::ModelPickerPurpose;
+    use crate::tui::state::TreeMode;
     let surface_size = crate::tui::app::surface_size(global_data.window_size);
     global_data.state.pane_manager.relayout(surface_size);
     // After the layout, which can move the view: the focused window's slot is read from it.
     crate::tui::app::sync_has_focus(&global_data.state, has_focus);
+    disarm_unfocused_todo_deletes(&mut global_data.state, &input_event);
 
     // A modal is in front of every pane and of every shortcut: it takes the event, and no
     // other path below this line runs. A resize still asks for the frame it moved.
@@ -45,6 +47,7 @@ pub(super) fn handle(
     }
 
     if crate::tui::after_agents::cancel_on_input(&mut global_data.state, &input_event) {
+        disarm_all_todo_deletes(&mut global_data.state);
         return Ok(EventPropagation::ConsumedRender);
     }
 
@@ -138,7 +141,14 @@ pub(super) fn handle(
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenConversations) => {
-                crate::tui::modal::conversation_tree::open(&mut global_data.state);
+                crate::tui::modal::conversation_tree::open(
+                    &mut global_data.state,
+                    TreeMode::Conversations,
+                );
+                return Ok(EventPropagation::ConsumedRender);
+            }
+            Some(Action::OpenTodo) => {
+                crate::tui::modal::conversation_tree::open(&mut global_data.state, TreeMode::Todo);
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::ToggleFavorite) => {
@@ -189,6 +199,7 @@ pub(super) fn handle(
         && let Some(action) = keyboard.and_then(|kp| global_data.state.keymap.global_action(&kp))
         && let Some(propagation) = crate::tui::app::input::apply_action(action, global_data)
     {
+        disarm_all_todo_deletes(&mut global_data.state);
         return Ok(propagation);
     }
 
@@ -293,8 +304,101 @@ fn apply_action(
         | Action::OpenThemePicker
         | Action::OpenGitLog
         | Action::OpenConversations
+        | Action::OpenTodo
         | Action::ToggleFavorite
         | Action::OpenModelPicker => return None,
     }
     Some(EventPropagation::ConsumedRender)
+}
+
+/// Keys that other paths take never reach the window, so its pending `d d` ends with focus.
+/// A hover is no action, so outside a modal or the leader it leaves the arms alone.
+fn disarm_unfocused_todo_deletes(
+    state: &mut crate::tui::state::AppState,
+    input_event: &InputEvent,
+) {
+    use crate::tui::pane_manager::Window;
+    let hover = matches!(
+        input_event,
+        InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::MouseMove,
+            ..
+        })
+    );
+    if hover && state.modal.is_none() && !state.leader_active {
+        return;
+    }
+    let keep = match state.pane_manager.focused_window {
+        Some(Window::Todo(id)) if state.modal.is_none() && !state.leader_active => Some(id),
+        _ => None,
+    };
+    for (id, shown) in state.todo_windows.iter_mut() {
+        if Some(*id) != keep {
+            shown.armed_delete = None;
+        }
+    }
+}
+
+/// Ends the pending `d d` of every todo window, for a key that another path took.
+fn disarm_all_todo_deletes(state: &mut crate::tui::state::AppState) {
+    for shown in state.todo_windows.values_mut() {
+        shown.armed_delete = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::pane_manager::Window;
+
+    fn key() -> InputEvent {
+        InputEvent::Keyboard(KeyPress::Plain {
+            key: Key::Character('x'),
+        })
+    }
+
+    fn state_with_armed_windows() -> crate::tui::state::AppState {
+        let mut state = crate::tui::state::AppState::default();
+        for id in [1, 2] {
+            let mut shown =
+                crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
+            shown.armed_delete = Some(3);
+            state.todo_windows.insert(id, shown);
+        }
+        state.pane_manager.focused_window = Some(Window::Todo(1));
+        state
+    }
+
+    fn hover() -> InputEvent {
+        InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::MouseMove,
+            pos: vp_col(0) + vp_row(0),
+            maybe_modifier_keys: None,
+        })
+    }
+
+    #[test]
+    fn only_the_focused_todo_window_keeps_its_armed_delete() {
+        let mut state = state_with_armed_windows();
+        disarm_unfocused_todo_deletes(&mut state, &key());
+        assert_eq!(state.todo_windows[&1].armed_delete, Some(3));
+        assert_eq!(state.todo_windows[&2].armed_delete, None);
+    }
+
+    #[test]
+    fn a_hover_outside_a_modal_or_the_leader_disarms_nothing() {
+        let mut state = state_with_armed_windows();
+        state.pane_manager.focused_window = Some(Window::Todo(2));
+        disarm_unfocused_todo_deletes(&mut state, &hover());
+        assert_eq!(state.todo_windows[&1].armed_delete, Some(3));
+        assert_eq!(state.todo_windows[&2].armed_delete, Some(3));
+    }
+
+    #[test]
+    fn a_leader_chord_disarms_the_focused_todo_window_too() {
+        let mut state = state_with_armed_windows();
+        state.leader_active = true;
+        disarm_unfocused_todo_deletes(&mut state, &key());
+        assert_eq!(state.todo_windows[&1].armed_delete, None);
+    }
 }

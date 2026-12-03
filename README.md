@@ -93,7 +93,7 @@ which cargo features to analyze.
 
 ### Terminals
 
-`<leader>t` opens a shell in a window like any other, with real terminal emulation, a
+`<leader>Enter` opens a shell in a window like any other, with real terminal emulation, a
 scrollback, and mouse selection. Keys go to the shell while the terminal is grabbed;
 scrolling releases it, and a click, `Enter` or `q` grabs it again. At the next start
 every terminal is reopened in its directory, and a terminal that was started for a
@@ -111,6 +111,7 @@ finish replacing `tig`.
 
 `<leader>c` opens the Conversation Tree panel, and each node of it opens in a Discussion
 window: the prompt, the reply rendered as Markdown, and an input for the next prompt.
+`<leader>t` opens the same panel on the todo list.
 
 **A tree, not a line.** Agent CLIs keep a conversation as one flat session. Work does
 not go in a line: it starts from a framing prompt and splits into a feature here, a bug
@@ -171,6 +172,36 @@ repository in `~/.local/share/explorer/conversations/`. It can be read, searched
 backed up without Explorer, and the agent itself can consult all of it, not only the
 branch it is in, to find an earlier decision and the reason behind it.
 
+**A todo list.** Agents file what they notice but is out of scope, and read it back, with
+the `todo` tool; the items are personal notes kept outside the repository in
+`~/.local/share/explorer/todos/`, not issues. An item opens in a window: a header card
+with the title, the dates, the id, the status, the priority and the parent (a click copies a
+date, the id, the status, the priority reason or the parent id), a body and comments
+shown as Markdown, sub-items, the conversations linked to it and a log of every change.
+Selecting copies, as in a conversation, and `Shift`+drag highlights text,
+`Ctrl`+drag removes the highlight, and `j` and `k` move a cursor from block
+to block, Enter opening a sub-item or a linked conversation. `e` edits the block under the
+cursor in place (the title, body or a comment; Enter saves, `Shift`+Enter adds a
+line, Esc cancels), `c` adds a comment, `d` twice deletes one, `s` and `p` set the item's status and
+priority, `i` investigates it, and `n` or `N` writes a new
+item or a sub-item. With a summary model configured, that model writes each item's
+summary, and writes it again whenever the body changes, whoever changes it; for a new item
+it also writes the title.
+
+`<leader>c` opens the Conversation Tree panel on the conversation tree and `<leader>t` on
+the todo list, whatever list was shown last. While the panel is open each of the two keys
+toggles its own list: the key of the list in front closes the panel, the other one brings
+its list forward, leaving both lists' filter, cursor and scroll alone, and does nothing
+while a filter is being typed or a status, priority or reason is being chosen. `Tab`
+switches between the two (and back, with `Shift`+`Tab`): the items as a
+hierarchy, by status then priority, the selected one showing its summary; `/` filters,
+the closed and done ones stay listed last, `s` and `p` set the status and the priority, with an
+optional reason, `n` and `N` add an item or a sub-item, `d` twice deletes the item with its
+sub-items (never the conversations linked to them), and Enter opens the item. `i`, in
+the list or in an item's window, opens a new conversation asking an agent to investigate
+the item; edit the prompt or change the model first, and the conversation is linked to the
+item once sent. A conversation under a linked one is told which items it works under.
+
 **Any model.** An endpoint is an OpenAI-compatible server, an OpenCode Go, Kimi Code or Cline
 subscription, an OpenRouter key, or a Claude subscription through the local `claude` CLI. The model is
 picked per prompt (`<leader>m`) as `endpoint/model/effort`, and a branch can change model
@@ -203,9 +234,14 @@ submodule in `vendor/r3bl-open-core`. Run the binary from anywhere inside a git
 repository; `--theme <name>` overrides the theme.
 
 The leader key is `` Alt+` ``. Press it and the status bar lists every shortcut of the
-window in focus; `Esc` closes it without doing anything. Four of them are enough to
-begin: `<leader>Space` for the window picker (files included), `<leader>t` for a
-terminal, `<leader>g` for the git log, `<leader>c` for the conversation tree.
+window in focus; `Esc` closes it without doing anything. Five of them are enough to
+begin: `<leader>Space` for the window picker (files included), `<leader>Enter` for a
+terminal, `<leader>g` for the git log, `<leader>c` for the conversation tree and
+`<leader>t` for the todo list.
+
+The conversation tree panel covers the column just right of the one you were in, so the
+window you were working in stays in view; from the last column it covers the one on its
+left.
 
 ### Configuration
 
@@ -252,7 +288,7 @@ agent {
 - `theme`: one of the bundled Helix themes. `<leader>T` picks one with a live preview
   and saves it for the repository.
 - `keybindings`: rebinds a shortcut by the name of its action (`open-git-log`,
-  `send-to-back`, …). The names are listed at the top of `src/keymap.rs`.
+  `send-to-back`, …). The names are the slugs in `Action::from_slug` (`src/tui/keymap.rs`).
 - `after-agents`: `grace-seconds` is the time during which a key press, paste or mouse
   event cancels the command once the agents are done. The default is 5, and 0 runs it at once.
 - `alias`: each `alias <name> "<command>"` line names a command for the shell commands

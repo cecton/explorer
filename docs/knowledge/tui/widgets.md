@@ -6,7 +6,7 @@ refs: src/tui/widgets/mod.rs, src/tui/widgets/markdown.rs, Span, paint_row, row_
 
 `src/tui/widgets/` is the drawing layer: a widget may name only other widgets, `crate::tui::theme` and `util`, never `AppState` or a window. It is handed text, colors and a box and paints.
 
-`markdown.rs` renders markdown into rows of styled spans, each keeping the byte offset it came from (`Span.src`), so a Discussion, a report or a commit's description can map a click back to the text. `offset_at` is that map, standing for the nearest text cell when the column is a marker or padding. Only strikethrough, task lists and tables are enabled.
+`markdown.rs` renders markdown into rows of styled spans, each keeping the byte offset it came from (`Span.src`), so a Discussion, a report or a commit's description can map a click back to the text. `offset_at` is that map, standing for the nearest text cell when the column is a marker or padding. Only strikethrough, task lists and tables are enabled. `render_inline` is for a one-run text such as a todo title: it keeps only inline events, and text that parses as a block (list, heading, quote, several paragraphs) is shown as typed.
 
 `Rendered` is the layout cache and `paint_rows` the painter markdown windows share. `Rendered::of` lays out again only when the width, the theme name or the `source` key moves. A Discussion keeps its own `DocCache`: four texts laid out separately, only the part a running turn changed re-wrapped.
 

@@ -3,8 +3,10 @@ use std::time::Duration;
 const FEEDBACK_PROMPT: &str = include_str!("../../prompts/feedback.md");
 const COMMIT_PROMPT: &str = include_str!("../../prompts/commit.md");
 const CONVERSATION_TOOL_PROMPT: &str = include_str!("../../prompts/conversation_tool.md");
+const TODO_TOOL_PROMPT: &str = include_str!("../../prompts/todo_tool.md");
 const KNOWLEDGE_TOOL_PROMPT: &str = include_str!("../../prompts/knowledge_tool.md");
 pub const TITLE_SUMMARY_PROMPT: &str = include_str!("../../prompts/title_summary.md");
+pub const TODO_TITLE_PROMPT: &str = include_str!("../../prompts/todo_title.md");
 const COMPACT_PROMPT: &str = include_str!("../../prompts/compact.md");
 const UPDATE_PROMPT: &str = include_str!("../../prompts/update.md");
 /// System prompt of a sub-agent called without a role.
@@ -49,6 +51,8 @@ fn with_project(lead: Option<&str>, root: &camino::Utf8Path, extra: Option<&str>
     out.push_str(CONVERSATION_TOOL_PROMPT.trim_end());
     out.push_str("\n\n");
     out.push_str(KNOWLEDGE_TOOL_PROMPT.trim_end());
+    out.push_str("\n\n");
+    out.push_str(TODO_TOOL_PROMPT.trim_end());
     if let Ok(agents) = std::fs::read_to_string(root.join("AGENTS.md")) {
         out.push_str("\n\n## Project instructions (AGENTS.md)\n\n");
         out.push_str(agents.trim());
@@ -76,6 +80,7 @@ pub fn claude_system_prompt(
         parts.push(extra.to_string());
     }
     parts.push(KNOWLEDGE_TOOL_PROMPT.trim_end().to_string());
+    parts.push(TODO_TOOL_PROMPT.trim_end().to_string());
     parts
         .iter()
         .map(|part| part.trim())
@@ -383,6 +388,61 @@ pub fn update_request(instructions: &str) -> String {
     }
 }
 
+/// A todo item the turn works under, as the turn is told about it.
+pub struct LinkedTodo {
+    pub id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub priority: &'static str,
+}
+
+/// The todo items linked to `node` or one of its ancestors, each once, oldest id first.
+pub fn linked_todos(
+    store: &crate::todo::TodoStore,
+    tree: &crate::conversation::ConversationTree,
+    node: &crate::conversation::NodeId,
+) -> Vec<LinkedTodo> {
+    let mut ids: Vec<&crate::todo::TodoId> = tree
+        .lineage(node)
+        .iter()
+        .flat_map(|each| store.linked_to(each))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let item = store.item(id)?;
+            Some(LinkedTodo {
+                id: id.to_string(),
+                title: item.title.clone(),
+                status: item.status.as_str(),
+                priority: item.priority.as_str(),
+            })
+        })
+        .collect()
+}
+
+fn todo_note(todos: &[LinkedTodo]) -> Option<String> {
+    if todos.is_empty() {
+        return None;
+    }
+    let mut note = String::from(
+        "[Note from Explorer: this conversation works under todo items of the personal list:\n",
+    );
+    for todo in todos {
+        note.push_str(&format!(
+            "- {} ({}, {}): {}\n",
+            todo.id, todo.status, todo.priority, todo.title
+        ));
+    }
+    note.push_str(
+        "Read an item with the todo tool before acting on it. If you contribute to it and this \
+         conversation is not linked yet, `link` it; record progress as comments; update the \
+         status with a reason when it changes.]",
+    );
+    Some(note)
+}
+
 /// The notes that open a message rather than its system prompt, because HEAD moves on
 /// every commit and anything that changes ahead of the replayed ancestors throws the
 /// endpoint's prefix cache away. Only the fields a caller has apply. Reads files and runs
@@ -399,6 +459,8 @@ pub struct Notes<'a> {
     pub parent_head: Option<&'a str>,
     /// How the turn runs when it is a feedback one, which may not commit.
     pub feedback: Option<Feedback>,
+    /// The todo items this conversation works under.
+    pub todos: &'a [LinkedTodo],
 }
 
 impl Notes<'_> {
@@ -411,7 +473,8 @@ impl Notes<'_> {
         });
         let moved = self.moved_note();
         let feedback = self.feedback.map(|feedback| feedback.note().to_string());
-        with_notes(&[environment, summary, moved, feedback], prompt)
+        let todos = todo_note(self.todos);
+        with_notes(&[environment, summary, moved, feedback, todos], prompt)
     }
 
     /// What changed in the repository since the message this one continues, when HEAD
@@ -554,6 +617,7 @@ mod tests {
             compacted_parent: None,
             parent_head: None,
             feedback,
+            todos: &[],
         };
         // The state of the repository opens every message, and a feedback turn adds its
         // own note; nothing else applies when no HEAD moved and no parent was compacted.
@@ -583,6 +647,58 @@ mod tests {
             ..bare(None)
         };
         assert!(!same.message("do it").contains("the repository has changed"));
+    }
+
+    #[test]
+    fn a_turn_is_told_of_the_items_linked_to_its_node_or_an_ancestor_once() {
+        use crate::conversation::ConversationTree;
+        use crate::conversation::metadata::Metadata;
+        use crate::todo::NewItem;
+        use crate::todo::Origin;
+        use crate::todo::Priority;
+        let (_tmp, root) = crate::util::test_support::temp_root();
+        let mut tree = ConversationTree::load(&root.join("conversations"));
+        let first = tree
+            .create_node(None, 1_700_000_000, Metadata::default(), "p", None)
+            .unwrap();
+        let second = tree
+            .create_node(Some(&first), 1_700_000_100, Metadata::default(), "q", None)
+            .unwrap();
+        let other = tree
+            .create_node(None, 1_700_000_200, Metadata::default(), "r", None)
+            .unwrap();
+        let mut store = crate::todo::TodoStore::load(&root.join("todos"));
+        let todo = store
+            .create(
+                1_700_000_000,
+                &NewItem {
+                    parent: None,
+                    title: "Fix the thing",
+                    summary: "",
+                    body: "b",
+                    priority: Priority::P1,
+                    priority_reason: Some("blocks"),
+                },
+                &Origin::user(),
+            )
+            .unwrap();
+        for node in [&first, &second] {
+            store
+                .link_node(&todo, node, &Origin::user(), 1_700_000_300)
+                .unwrap();
+        }
+        let linked = linked_todos(&store, &tree, &second);
+        assert_eq!(linked.len(), 1);
+        let note = todo_note(&linked).unwrap();
+        let item = store.item(&todo).unwrap();
+        assert!(note.contains(&format!(
+            "- {} ({}, {}): Fix the thing\n",
+            todo.as_str(),
+            item.status.as_str(),
+            item.priority.as_str()
+        )));
+        assert!(linked_todos(&store, &tree, &other).is_empty());
+        assert!(todo_note(&[]).is_none());
     }
 
     #[test]
@@ -680,10 +796,14 @@ mod tests {
         assert!(!prompt.contains("You are the coding agent inside Explorer"));
         assert!(prompt.contains("## Project instructions (AGENTS.md)\n\nUse tabs."));
 
-        // Claude reads AGENTS.md itself, so it gets the knowledge prompt alone.
+        // Claude reads AGENTS.md itself, so it gets the knowledge and todo prompts alone.
         assert_eq!(
             claude_system_prompt(None, 3, None),
-            KNOWLEDGE_TOOL_PROMPT.trim_end()
+            format!(
+                "{}\n\n{}",
+                KNOWLEDGE_TOOL_PROMPT.trim_end(),
+                TODO_TOOL_PROMPT.trim_end()
+            )
         );
     }
 

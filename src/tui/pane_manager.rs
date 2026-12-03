@@ -28,6 +28,9 @@ pub enum Window {
     Discussion(usize),
     /// Markdown to read and nothing else: not part of the conversation, never saved.
     Report(usize),
+    /// One todo item: its fields, children, linked conversations and log. Identified by a
+    /// window id; the item it shows is in `AppState::todo_windows`.
+    Todo(usize),
 }
 
 /// Relative height of a pane within the available vertical space.

@@ -1,6 +1,7 @@
 mod after_agents;
 pub(crate) mod app;
 mod command_line;
+mod document;
 mod focus;
 pub(crate) mod keymap;
 mod modal;

@@ -14,6 +14,7 @@ pub mod privileged;
 pub mod serve;
 pub mod sink;
 pub mod subagent;
+pub mod todo_tool;
 pub mod tools;
 pub mod turn;
 pub mod wire;

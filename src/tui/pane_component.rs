@@ -10,6 +10,7 @@ pub struct PaneComponent {
     git_log: crate::tui::panes::git_log::GitLogPaneComponent,
     commit_diff: crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent,
     report: crate::tui::panes::report_pane::ReportComponent,
+    todo: crate::tui::panes::todo::TodoComponent,
     discussion: crate::tui::panes::discussion::DiscussionComponent,
     preview: crate::tui::panes::preview::FilePreviewComponent,
     terminal: crate::tui::panes::terminal::TerminalPaneComponent,
@@ -44,12 +45,14 @@ impl PaneComponent {
         use crate::tui::panes::preview::FilePreviewComponent;
         use crate::tui::panes::report_pane::ReportComponent;
         use crate::tui::panes::terminal::TerminalPaneComponent;
+        use crate::tui::panes::todo::TodoComponent;
         Self {
             id,
             slot,
             git_log: GitLogPaneComponent::new(id),
             commit_diff: CommitDiffPaneComponent::new(id),
             report: ReportComponent::new(id),
+            todo: TodoComponent::new(id),
             discussion: DiscussionComponent::new(id),
             preview: FilePreviewComponent::new(id),
             terminal: TerminalPaneComponent::new(id, slot),
@@ -126,6 +129,7 @@ impl PaneComponent {
                 .discussion
                 .render_title_row(ops, pane_box, focused, state),
             Window::Report(_) => self.report.render_title_row(ops, pane_box, focused, state),
+            Window::Todo(_) => self.todo.render_title_row(ops, pane_box, focused, state),
         }
     }
 }
@@ -143,6 +147,7 @@ fn scroll_to(
         | Window::GitLog(_)
         | Window::CommitDiff(_)
         | Window::Report(_)
+        | Window::Todo(_)
         | Window::Discussion(_) => {
             state.pane_manager.set_window_scroll(window, target);
             state.pane_manager.clamp_scroll(window);
@@ -243,6 +248,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         if !matches!(active_window.as_ref(), Some(Window::Discussion(_))) {
             self.discussion.cancel_drag(&mut global_data.state);
         }
+        if !matches!(active_window.as_ref(), Some(Window::Todo(_))) {
+            self.todo.cancel_drag(&mut global_data.state);
+        }
         if !matches!(active_window.as_ref(), Some(Window::GitLog(_))) {
             self.git_log.cancel_drag(&mut global_data.state);
         }
@@ -277,6 +285,15 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             && let Some(ref window) = active_window
             && self.scrollbar.takes(&mouse)
         {
+            // The bar takes its events before the todo component sees them.
+            let _ = match window {
+                Window::Todo(id) => crate::tui::panes::todo::TodoComponent::take_armed_delete(
+                    &mut global_data.state,
+                    *id,
+                    &input_event,
+                ),
+                _ => None,
+            };
             return Ok(self.handle_scrollbar(&mouse, global_data, window));
         }
 
@@ -356,6 +373,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             ),
             Some(Window::Report(_)) => r3bl_tui::Component::handle_event(
                 &mut self.report,
+                global_data,
+                input_event,
+                has_focus,
+            ),
+            Some(Window::Todo(_)) => r3bl_tui::Component::handle_event(
+                &mut self.todo,
                 global_data,
                 input_event,
                 has_focus,
@@ -452,6 +475,10 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 Some(Window::Discussion(_)) => {
                     self.discussion
                         .render(global_data, content_box, surface_bounds, has_focus)?
+                }
+                Some(Window::Todo(_)) => {
+                    self.todo
+                        .render(global_data, inner_bounds, surface_bounds, has_focus)?
                 }
                 None => {}
             };

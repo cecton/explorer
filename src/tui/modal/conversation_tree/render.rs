@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-const GUTTER_GAP: &str = "   ";
+pub(crate) const GUTTER_GAP: &str = "   ";
 
 /// One column, nine digits.
 fn queue_glyph(position: usize) -> char {
@@ -47,27 +47,29 @@ fn state_marker(meta: &crate::conversation::metadata::Metadata, spinner_tick: u8
 /// The tree prefix of a row's head line, split where the color changes: the rails
 /// and arm (gutter color) and the fold column (`+`/`-` in the row's type color,
 /// but a leaf's `─` stays gutter color as part of the arm).
-fn row_prefix_parts(
-    row: &crate::tui::modal::conversation_tree::layout::TreeRow,
+pub(crate) fn row_prefix_parts(
+    rails: &[bool],
+    branch: crate::tui::modal::conversation_tree::layout::Branch,
+    fold: crate::tui::modal::conversation_tree::layout::Fold,
 ) -> (String, &'static str) {
     use crate::tui::modal::conversation_tree::layout::Branch;
     use crate::tui::modal::conversation_tree::layout::Fold;
     let mut prefix = String::new();
-    let (own, above) = match row.rails.split_last() {
+    let (own, above) = match rails.split_last() {
         Some((own, above)) => (Some(*own), above),
-        None => (None, &row.rails[..]),
+        None => (None, rails),
     };
     for rail in above {
         prefix.push_str(if *rail { "│ " } else { "  " });
     }
-    match (row.branch, own) {
+    match (branch, own) {
         (Branch::Start, _) => prefix.push_str("├─"),
         (Branch::LastStart, _) => prefix.push_str("└─"),
         (Branch::None, Some(true)) => prefix.push_str("│ "),
         (Branch::None, Some(false)) => prefix.push_str("  "),
         (Branch::None, None) => {}
     }
-    let fold = match (row.branch, row.fold) {
+    let fold = match (branch, fold) {
         (_, Fold::Collapsed) => "+ ",
         (_, Fold::Expanded) => "- ",
         (Branch::None, Fold::Leaf) => "  ",
@@ -77,7 +79,7 @@ fn row_prefix_parts(
 }
 
 fn row_prefix(row: &crate::tui::modal::conversation_tree::layout::TreeRow) -> String {
-    let (mut prefix, fold) = row_prefix_parts(row);
+    let (mut prefix, fold) = row_prefix_parts(&row.rails, row.branch, row.fold);
     prefix.push_str(fold);
     prefix
 }
@@ -85,12 +87,9 @@ fn row_prefix(row: &crate::tui::modal::conversation_tree::layout::TreeRow) -> St
 /// The prefix of the wrapped title and summary lines under a selected row's head:
 /// rails only, plus a `│` in the fold column when rows hang from it (`hangs`: the next
 /// row is one level deeper), so the drop connects to them.
-fn row_continuation_prefix(
-    row: &crate::tui::modal::conversation_tree::layout::TreeRow,
-    hangs: bool,
-) -> String {
+pub(crate) fn row_continuation_prefix(rails: &[bool], hangs: bool) -> String {
     let mut prefix = String::new();
-    for rail in &row.rails {
+    for rail in rails {
         prefix.push_str(if *rail { "│ " } else { "  " });
     }
     prefix.push_str(if hangs { "│ " } else { "  " });
@@ -109,23 +108,27 @@ fn commit_label(node: &crate::conversation::Node) -> Option<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LineKind {
+pub(crate) enum LineKind {
     Head,
     TitleRest,
     Summary,
 }
 
-struct Line {
-    row: usize,
-    kind: LineKind,
+pub(crate) struct Line {
+    pub row: usize,
+    pub kind: LineKind,
     /// Byte offset of `text` in the title or the summary it is cut from.
-    offset: usize,
-    text: String,
+    pub offset: usize,
+    pub text: String,
 }
 
 /// Cuts `text`, which starts at byte `offset` of its source, where it enters and leaves
 /// the matched `ranges` of that source. Each piece says whether it is matched.
-fn segments<'a>(text: &'a str, offset: usize, ranges: &[(usize, usize)]) -> Vec<(&'a str, bool)> {
+pub(crate) fn segments<'a>(
+    text: &'a str,
+    offset: usize,
+    ranges: &[(usize, usize)],
+) -> Vec<(&'a str, bool)> {
     let mut pieces = Vec::new();
     let mut at = 0;
     for &(start, end) in ranges {
@@ -147,25 +150,28 @@ fn segments<'a>(text: &'a str, offset: usize, ranges: &[(usize, usize)]) -> Vec<
 }
 
 /// The colors a frame of the tree is painted with.
-struct TreeColors {
-    pane_bg: crate::tui::theme::Color,
-    selected_bg: crate::tui::theme::Color,
-    text: crate::tui::theme::Color,
-    dim: crate::tui::theme::Color,
-    gutter: crate::tui::theme::Color,
-    selected_gutter: crate::tui::theme::Color,
-    commit: crate::tui::theme::Color,
-    hash: crate::tui::theme::Color,
-    running: crate::tui::theme::Color,
-    error: crate::tui::theme::Color,
+pub(crate) struct TreeColors {
+    pub(crate) pane_bg: crate::tui::theme::Color,
+    pub(crate) selected_bg: crate::tui::theme::Color,
+    pub(crate) text: crate::tui::theme::Color,
+    pub(crate) dim: crate::tui::theme::Color,
+    pub(crate) gutter: crate::tui::theme::Color,
+    pub(crate) selected_gutter: crate::tui::theme::Color,
+    pub(crate) commit: crate::tui::theme::Color,
+    pub(crate) hash: crate::tui::theme::Color,
+    pub(crate) running: crate::tui::theme::Color,
+    pub(crate) error: crate::tui::theme::Color,
     /// Favorite nodes and the matched text of a filter.
-    matched: crate::tui::theme::Color,
+    pub(crate) matched: crate::tui::theme::Color,
 }
 
 impl TreeColors {
     /// The colors over `surface`, a selection bar being the first of the theme's that
     /// is not the surface itself.
-    fn of(theme: &crate::tui::theme::HelixTheme, surface: crate::tui::theme::Color) -> Self {
+    pub(crate) fn of(
+        theme: &crate::tui::theme::HelixTheme,
+        surface: crate::tui::theme::Color,
+    ) -> Self {
         let selected_bg = [
             theme.ui.selection,
             theme.ui.overlay_selected,
@@ -190,7 +196,7 @@ impl TreeColors {
     }
 }
 
-fn paint_at(
+pub(crate) fn paint_at(
     ops: &mut RenderOpIRVec,
     origin: VPPos,
     row_offset: usize,
@@ -207,7 +213,7 @@ fn paint_at(
 }
 
 /// A blank pane with `message` on its first row.
-fn paint_message(
+pub(crate) fn paint_message(
     ops: &mut RenderOpIRVec,
     origin: VPPos,
     size: (usize, usize),
@@ -342,7 +348,8 @@ impl LinePainter<'_> {
         let paint_plain = |ops: &mut RenderOpIRVec, column: usize, text: &str, fg: Color| {
             paint_at(ops, origin, row_offset, column, text, fg.on(bg));
         };
-        let (rail_prefix, fold_text) = row_prefix_parts(row_info);
+        let (rail_prefix, fold_text) =
+            row_prefix_parts(&row_info.rails, row_info.branch, row_info.fold);
         let fold_column =
             gutter_width + crate::tui::widgets::text_layout::display_width(&rail_prefix);
         let text_column = fold_column + crate::tui::widgets::text_layout::display_width(fold_text);
@@ -422,7 +429,7 @@ impl LinePainter<'_> {
                     .rows
                     .get(line.row + 1)
                     .is_some_and(|next| next.rails.len() > row_info.rails.len());
-                let continuation = row_continuation_prefix(row_info, hangs);
+                let continuation = row_continuation_prefix(&row_info.rails, hangs);
                 paint_plain(ops, gutter_width, &continuation, colors.selected_gutter);
                 let fg = match line.kind {
                     LineKind::Summary if armed => colors.error,
@@ -917,14 +924,17 @@ mod tests {
                 "└── ", // b2: last branch, leaf
             ]
         );
-        assert_eq!(row_continuation_prefix(&layout_rows[1], false), "│   ");
+        assert_eq!(
+            row_continuation_prefix(&layout_rows[1].rails, false),
+            "│   "
+        );
     }
 
     #[test]
     fn continuation_prefix_hangs_under_an_expanded_fork() {
         let (_tmp, tree) = tree_with(&["a1/a2/b3", "a1/a2/c3"]);
         let rows = layout_rows(&tree, &ids(&["a2"]));
-        assert_eq!(row_continuation_prefix(&rows[1], true), "  │ ");
+        assert_eq!(row_continuation_prefix(&rows[1].rails, true), "  │ ");
     }
 
     #[test]

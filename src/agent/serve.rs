@@ -1,10 +1,10 @@
 //! Explorer's own agent tools, offered to other MCP clients over standard input and
-//! output: the `conversation`, `format_markdown` and `knowledge` tools, plus the MCP
+//! output: the `conversation`, `format_markdown`, `knowledge` and `todo` tools, plus the MCP
 //! servers the repository's session lists.
 //!
 //! The tools here are the ones a client has no way to do itself: the conversation tree is
 //! Explorer's own data, markdown goes through Explorer's formatter, and the knowledge base
-//! is a store only Explorer lays out. Reading, globbing, grepping, editing and running a
+//! and the todo list are stores only Explorer lays out. Reading, globbing, grepping, editing and running a
 //! shell are the client's own business, and serving them would put a shell behind anything
 //! able to start this process.
 
@@ -24,10 +24,10 @@ pub const KNOWLEDGE_READ_ONLY: &str = "--knowledge-read-only";
 
 /// A client outside Explorer has no node of its own, so the pages it reads mark nothing
 /// as "this turn" or "your branch".
-const EXTERNAL_NODE: &str = "external";
+pub(crate) const EXTERNAL_NODE: &str = "external";
 
 /// The tools this server advertises, by the names the agent tools use.
-const SERVED: [&str; 3] = ["conversation", "format_markdown", "knowledge"];
+const SERVED: [&str; 4] = ["conversation", "format_markdown", "knowledge", "todo"];
 
 /// What one client's requests act on.
 struct Server {
@@ -39,6 +39,8 @@ struct Server {
     /// server runs; their tools are forwarded under their own `mcp__<server>__<tool>`
     /// names. Empty when the client already has them.
     mcp: std::sync::Arc<crate::agent::mcp::McpHost>,
+    /// The repository's todo list, read again for every call for the same reason.
+    todos: std::sync::Arc<parking_lot::RwLock<crate::todo::TodoStore>>,
     /// The turn's socket, which answers the privileged tools; without one they read the disk.
     privileged_socket: Option<camino::Utf8PathBuf>,
     /// What the client's turn may do with the knowledge base.
@@ -63,6 +65,7 @@ impl Server {
         Self {
             root,
             tree: std::sync::Arc::default(),
+            todos: std::sync::Arc::default(),
             mcp,
             privileged_socket,
             knowledge,
@@ -70,6 +73,7 @@ impl Server {
     }
 
     fn context(&self, mcp: crate::agent::mcp::McpTools) -> crate::agent::tools::ToolContext {
+        use crate::agent::todo_tool::Access as TodoAccess;
         crate::agent::tools::ToolContext {
             root: self.root.clone(),
             tree: std::sync::Arc::clone(&self.tree),
@@ -78,6 +82,17 @@ impl Server {
             background: std::sync::Arc::default(),
             mcp,
             privileged: None,
+            todo: crate::agent::todo_tool::TodoHandle {
+                store: std::sync::Arc::clone(&self.todos),
+                // Only the Explorer process writes the list: a copy of it held in memory
+                // would be written back over what another process changed.
+                access: if self.privileged_socket.is_some() {
+                    TodoAccess::Full
+                } else {
+                    TodoAccess::ReadOnly
+                },
+                ..Default::default()
+            },
             knowledge: self.knowledge,
         }
     }
@@ -111,6 +126,9 @@ impl Server {
             None => crate::conversation::ConversationTree::default(),
         };
         *self.tree.write() = tree;
+        if let Some(dir) = crate::todo::todos_dir(&self.root) {
+            *self.todos.write() = crate::todo::TodoStore::load(&dir);
+        }
         let call = crate::agent::ToolCall {
             id: String::new(),
             name: name.to_string(),
@@ -314,7 +332,10 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["conversation", "knowledge", "format_markdown"]);
+        assert_eq!(
+            names,
+            ["conversation", "knowledge", "todo", "format_markdown"]
+        );
         for absent in ["read", "glob", "grep", "shell", "write", "edit"] {
             assert!(!names.contains(&absent), "{absent} must not be served");
         }
@@ -443,6 +464,7 @@ done
             [
                 "conversation",
                 "knowledge",
+                "todo",
                 "format_markdown",
                 "mcp__fake__echo"
             ]
@@ -466,6 +488,7 @@ done
             background: std::sync::Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         })
         .unwrap();
@@ -585,6 +608,7 @@ done
             background: std::sync::Arc::default(),
             mcp: McpTools::default(),
             privileged: None,
+            todo: Default::default(),
             knowledge: Access::Write,
         })
         .unwrap();

@@ -13,6 +13,14 @@ pub enum DocPart {
     Reply,
 }
 
+/// One of the texts a Todo window shows: the item's own fields, or one entry of its log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TodoPart {
+    Title,
+    Body,
+    Log(u32),
+}
+
 /// A point in a window's content used as a text-selection anchor or endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelPoint {
@@ -34,6 +42,13 @@ pub enum SelPoint {
     Discussion {
         /// Text the point lies in.
         part: DocPart,
+        /// Byte offset within that text.
+        offset: usize,
+    },
+    /// Point inside a Todo window.
+    Todo {
+        /// Text the point lies in.
+        part: TodoPart,
         /// Byte offset within that text.
         offset: usize,
     },

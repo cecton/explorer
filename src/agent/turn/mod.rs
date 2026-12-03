@@ -184,6 +184,8 @@ pub struct TurnRequest {
     pub update: bool,
     /// Directory of the parent when it is a compact node: its reply opens the context.
     pub compacted_parent: Option<camino::Utf8PathBuf>,
+    /// The todo list, for the `todo` tool; `spawn` fills in how it tells the UI.
+    pub todos: crate::agent::todo_tool::TodoHandle,
     /// The conversation tree, for the `conversation` tool.
     pub tree: Arc<parking_lot::RwLock<crate::conversation::ConversationTree>>,
     /// The MCP servers of the repository; the turn takes the tools of those running
@@ -210,6 +212,15 @@ fn message_to_send(request: &TurnRequest, sandboxed: bool) -> String {
         Some(_) => None,
         None => Feedback::of(request.mode, sandboxed),
     };
+    // A compact turn summarizes and does nothing under an item.
+    let todos = match request.compact {
+        Some(_) => Vec::new(),
+        None => crate::agent::context::linked_todos(
+            &request.todos.store.read(),
+            &request.tree.read(),
+            &request.node,
+        ),
+    };
     let notes = Notes {
         root: &request.root,
         head: request.head.as_deref(),
@@ -217,6 +228,7 @@ fn message_to_send(request: &TurnRequest, sandboxed: bool) -> String {
         compacted_parent: request.compacted_parent.as_deref(),
         parent_head: request.parent_head.as_deref(),
         feedback,
+        todos: &todos,
     };
     let ask = match &request.compact {
         Some(instructions) => crate::agent::context::compact_request(instructions),
@@ -265,12 +277,16 @@ pub fn report_usage(
 }
 
 /// Starts the turn of a node already on disk; its outcome is `AppSignal::TurnFinished`.
-pub fn spawn(request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHandle {
+pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHandle {
     use crate::agent::Mode;
     use crate::agent::turn::live::LiveTurn;
     use crate::agent::workspace::Sandbox;
     use crate::conversation::NodeStatus;
     use crate::signal::AppSignal;
+    let todos_tx = main_tx.clone();
+    request.todos.changed = Some(Arc::new(move || {
+        crate::signal::send(&todos_tx, AppSignal::TodosChanged);
+    }));
     let live = Arc::new(parking_lot::Mutex::new(LiveTurn::new()));
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let claim = Claim::of(request.workspace.as_ref(), request.compact.is_some());
@@ -606,6 +622,7 @@ async fn run_claude_code(
         background: Arc::default(),
         mcp: McpTools::default(),
         privileged: None,
+        todo: request.todos.clone(),
         knowledge: knowledge_of(request.mode),
     })?;
     let socket_path = socket.path();
@@ -732,6 +749,7 @@ async fn run_own_loop(
             background: Arc::default(),
             mcp: mcp.clone(),
             privileged: None,
+            todo: request.todos.clone(),
             knowledge: knowledge_of(request.mode),
         })?)
     };
@@ -988,6 +1006,7 @@ mod tests {
                 compact: None,
                 compacted_parent: None,
                 update: false,
+                todos: Default::default(),
                 tree: std::sync::Arc::new(parking_lot::RwLock::new(
                     crate::conversation::ConversationTree::default(),
                 )),

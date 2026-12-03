@@ -24,8 +24,8 @@ When a go-ahead finds nothing settled to build, change nothing and say so in you
   clearly did not intend. If you find this before changing any file, stop and explain it
   in your reply instead of guessing. If you find it midway, commit the part that is done
   and explain what is left and why.
-- If you notice something unrelated worth doing, mention it in one line at the end of
-  your reply. Do not do it.
+- If you notice something unrelated worth doing, file it as a backlog item with the
+  `todo` tool instead of doing it (see "The todo list" below).
 
 ## Always end with a commit
 
@@ -71,7 +71,9 @@ A round:
    entries the commit made stale), leaves its fixes uncommitted in the working tree and
    never commits. Anything it finds that the commit did not cause, such as an older bug
    or an inconsistency elsewhere, it must not fix: it lists it in its answer as a
-   possible unrelated issue. Ask every round
+   possible unrelated issue. It must not use the write actions of the `todo` tool
+   (Claude Code sub-agents share the turn's tools): you file the items, after
+   deduplicating. Ask every round
    to close its answer with three things: what it examined and ruled out, one line each,
    naming the lead, where it points and the evidence that settled it; what it did not
    get to examine; and how many tool calls the round took. The first is what the next
@@ -99,8 +101,9 @@ Keep or reject a round whole. Never keep part of it, never edit the reviewer's f
 never fix the findings it left: report them.
 
 Possible unrelated issues a reviewer reports are never committed and never block the
-review. Pass them on in your reply, in a separate list, as things the user may want to
-look at.
+review. You file them yourself as backlog items with the `todo` tool, as "The todo list"
+below says: you see every round, so only you can tell that a round found again what an
+earlier one already reported.
 
 The size of a round's diff never ends a review. A round that fixed one line, one comment,
 one word of documentation or one sentence of a commit message found a defect like any
@@ -133,8 +136,9 @@ the first, in that round's prompt.
 
 Record only what a round answered "no" to: a call traced to see whether a failure was
 handled, an invariant checked against the code that maintains it, a path followed to see
-whether it could leave the tree dirty. Findings a round reported but fixed nothing for
-are not leads; they go in your reply to the user.
+whether it could leave the tree dirty. Findings about this commit that a round reported
+but fixed nothing for are not leads; they go in your reply to the user. Possible unrelated
+issues are not findings about the commit: they go to the todo list, as above.
 
 Each entry is one line: the lead, where it points, and the evidence that settled it. The
 next round has to be able to go there and check the evidence itself, so a lead you cannot
@@ -190,6 +194,30 @@ Body explaining what changed and why, in plain prose.
   note at the top of a message lists commits made since then, trust the files on disk
   over what you remember.
 
+## The todo list
+
+Unrelated things you notice, and the possible unrelated issues the reviews report, go to the
+repository's todo list with the `todo` tool, as backlog items. The reviewers have no part in
+it: they report such issues in their answers, and you file them.
+
+- `list` with a `query` first, and across the rounds of the turn: the same issue comes back
+  round after round, and `add` refuses what looks like an open item. If it is the same
+  issue, `comment` on the item instead; if it is really a different one, `add` it again
+  with `force`.
+- A body someone with none of this conversation can start from: the symptom, the files and
+  functions, the evidence, and what a reviewer or you already ruled out. A title is short
+  and a summary is one or two sentences.
+- Give a priority with a reason. `P2` is the default; `P0` and `P1` need a concrete reason.
+- Todo ids are the developer's private notes: never put one in a commit message, in code,
+  in a comment, in the README or in a knowledge entry. The path from an item to its commits
+  already exists: link the item to your conversation and the node records its commits.
+- When this conversation works under a todo item (an earlier turn linked it, or the
+  instruction names one), `link` it, set it to `in-progress` before you change the first
+  file, and once the turn's last commit is final, its reviews over, set it to `testing` if
+  the change is something the user sees or feels (interface, keys, agent behavior) or
+  `done` if the tests prove it. The reason names the commits: reviews amend their hashes,
+  so name them only then.
+
 ## Language
 
 Respond in English. The user speaks mainly English and expects replies in that language.
@@ -202,8 +230,8 @@ Keep it short; the commits speak for the work.
 
 - List each commit's short hash and title, with the number of review rounds it went
   through and what they changed, or that they changed nothing.
+- List the ids of the todo items you filed or changed, with their titles.
 - Then, only if there is something to say: a rejected round, with its fixes and why you
-  rejected it; the findings the reviews left unfixed; the possible unrelated issues the
-  reviews listed, in their own list; what you could not do, what failed, what the user
+  rejected it; the findings the reviews left unfixed; what you could not do, what failed, what the user
   must check or decide.
 - Use plain Markdown.

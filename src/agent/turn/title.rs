@@ -42,6 +42,63 @@ pub(crate) fn parse_title_and_summary(answer: &str) -> Option<(String, String)> 
     (!title.is_empty()).then(|| (title, crate::util::text::single_line(rest)))
 }
 
+/// The title of a todo item before the summary model has described it: the first line of its
+/// body.
+pub(crate) fn fallback_todo_title(body: &str) -> String {
+    let first = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    crate::util::text::single_line(first)
+        .chars()
+        .take(TITLE_MAX_CHARS)
+        .collect()
+}
+
+/// Asks the summary model for the title and summary of a todo item from its body, and hands
+/// them to the main loop with the hash of the body it read, which decides what to apply.
+pub async fn title_todo(
+    todo: &crate::todo::TodoId,
+    from_title: Option<String>,
+    body_hash: String,
+    body: &str,
+    backend: &crate::agent::Backend,
+    main_tx: &crate::signal::MainTx,
+) {
+    use crate::signal::AppSignal;
+    let input = format!(
+        "<body>\n{}\n</body>\n\nWrite the title and the summary of the todo item recorded above.\n",
+        body.trim()
+    );
+    let answer = match backend
+        .complete(
+            todo.as_str(),
+            crate::agent::context::TODO_TITLE_PROMPT,
+            &input,
+        )
+        .await
+    {
+        Ok(answer) => parse_title_and_summary(&answer),
+        Err(e) => {
+            tracing::warn!("todo title generation failed: {e}");
+            None
+        }
+    };
+    if answer.is_none() {
+        tracing::warn!("todo title generation gave nothing for {todo}");
+    }
+    crate::signal::send(
+        main_tx,
+        AppSignal::TodoTitleReady {
+            todo: todo.clone(),
+            from_title,
+            body_hash,
+            answer,
+        },
+    );
+}
+
 /// Writes the title and summary of a node from its prompt, reply and commits.
 #[allow(clippy::too_many_arguments)]
 pub async fn retitle(

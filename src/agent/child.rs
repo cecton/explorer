@@ -216,13 +216,29 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
         background: Arc::default(),
         mcp,
         privileged: socket,
+        todo: Default::default(),
         knowledge,
     });
     let agent_tool = agents.as_ref().map(|agents| agents.tool.clone());
+    use crate::agent::todo_tool::Access;
+    let subagent_context = Arc::new(ToolContext {
+        root: context.root.clone(),
+        tree: Arc::clone(&context.tree),
+        node: context.node.clone(),
+        node_dir: context.node_dir.clone(),
+        background: Arc::clone(&context.background),
+        mcp: context.mcp.clone(),
+        privileged: context.privileged.clone(),
+        todo: crate::agent::todo_tool::TodoHandle {
+            access: Access::ReadOnly,
+            ..Default::default()
+        },
+        knowledge: context.knowledge,
+    });
     sink.agents = agents.map(|agents| {
         Subagents::new(
             agents,
-            Arc::clone(&context),
+            subagent_context,
             format!("{session}-{node}"),
             repeat_limit,
         )

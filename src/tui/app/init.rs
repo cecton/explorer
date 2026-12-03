@@ -172,6 +172,15 @@ pub(super) fn background_services(
         });
     }
 
+    if let Some(dir) = crate::todo::todos_dir(&global_data.state.root) {
+        let todos = Arc::clone(&global_data.state.todos);
+        let main_tx = notify_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            *todos.write() = crate::todo::TodoStore::load(&dir);
+            crate::signal::send(&main_tx, AppSignal::TodosChanged);
+        });
+    }
+
     for endpoint in &global_data.state.agent.endpoints {
         crate::tui::modal::model_picker::fetch_models(endpoint, notify_tx.clone());
     }

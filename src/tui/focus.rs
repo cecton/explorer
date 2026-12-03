@@ -70,6 +70,10 @@ pub(crate) fn close_window(
         Window::Report(id) => {
             state.reports.remove(&id);
         }
+        Window::Todo(id) => {
+            state.todo_windows.remove(&id);
+            state.todo_drafts.remove(&id);
+        }
     }
     state.pane_manager.remove_window(&window);
     // The caches keep what an open window shows, so the prune comes after the removal:

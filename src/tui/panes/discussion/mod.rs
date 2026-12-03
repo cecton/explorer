@@ -117,7 +117,7 @@ impl DiscussionComponent {
         let scroll = state
             .pane_manager
             .window_scroll(&Window::Discussion(window_id));
-        crate::tui::panes::discussion::selection::locate(&cache.doc, scroll + row, col)
+        crate::tui::document::locate(&cache.doc, scroll + row, col)
     }
 
     pub(crate) fn show(state: &mut crate::tui::state::AppState, id: usize) {
@@ -227,17 +227,61 @@ impl DiscussionComponent {
 
     /// Opens a window for a new conversation, offering the model last picked.
     pub(crate) fn open_new_root(state: &mut crate::tui::state::AppState) {
-        use crate::tui::state::DiscussionState;
+        Self::show_new(state, crate::tui::state::DiscussionState::default());
+    }
+
+    /// Shows `discussion` as a new window, offering the model last picked.
+    fn show_new(
+        state: &mut crate::tui::state::AppState,
+        discussion: crate::tui::state::DiscussionState,
+    ) {
         let id = state.next_id();
         state.discussions.insert(
             id,
-            DiscussionState {
+            crate::tui::state::DiscussionState {
                 loaded: true,
                 model: state.last_picked_model.clone(),
-                ..Default::default()
+                ..discussion
             },
         );
         Self::show(state, id);
+    }
+
+    /// Opens a window for a new conversation whose prompt asks to investigate `todo`, unless
+    /// the list lacks it.
+    pub(crate) fn open_investigation(
+        state: &mut crate::tui::state::AppState,
+        todo: &crate::todo::TodoId,
+    ) {
+        use crate::todo::Status;
+        use crate::tui::state::DiscussionState;
+        use crate::tui::widgets::input_line::InputLine;
+        let Some((title, status)) = state
+            .todos
+            .read()
+            .item(todo)
+            .map(|item| (item.title.clone(), item.status))
+        else {
+            return;
+        };
+        let ending = if status == Status::Backlog {
+            "and reclassify it (todo or closed, with a reason)."
+        } else {
+            "and change its status only if your findings call for it, with a reason."
+        };
+        let prompt = format!(
+            "Investigate todo {todo} \u{2014} {title}. Read it with the todo tool, find out \
+             whether it is real and what it would take, record your findings as a comment, \
+             {ending}"
+        );
+        Self::show_new(
+            state,
+            DiscussionState {
+                draft: InputLine::with_text(prompt),
+                investigates: Some(todo.clone()),
+                ..Default::default()
+            },
+        );
     }
 
     /// Reads the prompt and reply of window `id`'s node off the UI thread.
@@ -880,6 +924,7 @@ pub(crate) fn content_loaded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::document::locate;
     use crate::tui::panes::discussion::document::DocLine;
     use crate::tui::panes::discussion::document::part_text;
     use crate::tui::panes::discussion::launch::Launch;
@@ -893,9 +938,6 @@ mod tests {
     use crate::tui::panes::discussion::queue::ordinal;
     use crate::tui::panes::discussion::queue::queue_hint;
     use crate::tui::panes::discussion::queue::take_back;
-    use crate::tui::panes::discussion::selection::add_range;
-    use crate::tui::panes::discussion::selection::locate;
-    use crate::tui::panes::discussion::selection::remove_range;
     use crate::tui::panes::discussion::status::fmt_elapsed;
     use crate::tui::panes::discussion::status::fmt_tokens;
     use crate::tui::panes::discussion::status::marker_bg;
@@ -968,23 +1010,25 @@ mod tests {
     fn locate_sends_a_row_without_text_to_the_text_around_it() {
         use crate::tui::panes::discussion::document::Doc;
         use crate::tui::selection::DocPart;
-        let doc = Doc::of(
+        let doc = Doc::from_sections(vec![
             vec![
                 doc_line(Some(DocPart::Prompt), vec![span("hi", Some(0))]),
                 doc_line(None, Vec::new()),
             ],
+            Vec::new(),
+            Vec::new(),
             vec![
                 doc_line(Some(DocPart::Reply), vec![span("one", Some(0))]),
                 doc_line(Some(DocPart::Reply), Vec::new()),
                 doc_line(Some(DocPart::Reply), vec![span("two", Some(5))]),
             ],
-        );
+        ]);
         assert_eq!(locate(&doc, 0, 1), Some((DocPart::Prompt, 1)));
         assert_eq!(locate(&doc, 1, 0), Some((DocPart::Prompt, 1)));
         assert_eq!(locate(&doc, 3, 0), Some((DocPart::Reply, 2)));
         assert_eq!(locate(&doc, 4, 1), Some((DocPart::Reply, 6)));
         assert_eq!(locate(&doc, 99, 0), Some((DocPart::Reply, 7)));
-        let blank = Doc::of(vec![doc_line(None, Vec::new())], Vec::new());
+        let blank = Doc::from_sections(vec![vec![doc_line(None, Vec::new())]]);
         assert_eq!(locate(&blank, 0, 0), None);
         assert_eq!(locate(&Doc::default(), 0, 0), None);
     }
@@ -998,23 +1042,6 @@ mod tests {
         assert_eq!(crate::util::text::drag_range(text, 5, word, 15), (4, 18));
         assert_eq!(&text[4..18], "two\nthree four");
         assert_eq!(crate::util::text::drag_range(text, 5, word, 1), (0, 7));
-    }
-
-    #[test]
-    fn add_range_merges_overlapping_and_touching_ranges() {
-        assert_eq!(add_range(&[], 3, 6), [(3, 6)]);
-        assert_eq!(add_range(&[(0, 3), (10, 12)], 3, 6), [(0, 6), (10, 12)]);
-        assert_eq!(add_range(&[(0, 3), (10, 12)], 2, 11), [(0, 12)]);
-        assert_eq!(add_range(&[(8, 9)], 0, 2), [(0, 2), (8, 9)]);
-    }
-
-    #[test]
-    fn remove_range_trims_splits_and_drops_ranges() {
-        assert_eq!(remove_range(&[(0, 10)], 3, 6), [(0, 3), (6, 10)]);
-        assert_eq!(remove_range(&[(0, 5), (8, 12)], 4, 9), [(0, 4), (9, 12)]);
-        assert_eq!(remove_range(&[(2, 4), (6, 8)], 0, 5), [(6, 8)]);
-        assert_eq!(remove_range(&[(2, 4)], 4, 9), [(2, 4)]);
-        assert_eq!(remove_range(&[(2, 4)], 0, 2), [(2, 4)]);
     }
 
     #[test]
@@ -1159,6 +1186,7 @@ mod tests {
             kind: TurnKind::Prompt(Mode::Feedback),
             command: None,
             spec: ModelSpec::parse("mock/m/low").unwrap(),
+            investigates: None,
         }
     }
 
@@ -1198,6 +1226,108 @@ mod tests {
         state.trusted = true;
         let started = start_turn(&mut state, main_tx, feedback_launch());
         assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn an_investigation_is_prefilled_and_links_the_node_it_starts_even_when_edited() {
+        use crate::model_spec::ModelSpec;
+        use crate::todo::NewItem;
+        use crate::todo::Origin;
+        use crate::todo::Priority;
+        let (tmp, mut state) = state_with_failed_child();
+        state.agent = agent_with_endpoint();
+        state.trusted = true;
+        let store_dir = Utf8PathBuf::from_path_buf(tmp.path().join("todos")).unwrap();
+        let todo = {
+            let mut store = crate::todo::TodoStore::load(&store_dir);
+            let todo = store
+                .create(
+                    1_700_000_000,
+                    &NewItem {
+                        parent: None,
+                        title: "Flaky scroll",
+                        summary: "",
+                        body: "b",
+                        priority: Priority::P2,
+                        priority_reason: None,
+                    },
+                    &Origin::user(),
+                )
+                .unwrap();
+            *state.todos.write() = store;
+            todo
+        };
+        DiscussionComponent::open_investigation(&mut state, &todo);
+        let id = state.next_id() - 1;
+        let discussion = state.discussions.get_mut(&id).unwrap();
+        let prompt = discussion.draft.text().to_string();
+        assert!(prompt.contains(todo.as_str()) && prompt.contains("Flaky scroll"));
+        discussion.draft = crate::tui::widgets::input_line::InputLine::with_text("look at it");
+        discussion.model = Some(ModelSpec::parse("mock/m/low").unwrap());
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        let launched = launch::launch_window(&mut state, main_tx, id);
+        assert!(matches!(launched, Some(Ok(()))), "{launched:?}");
+        let node = state.discussions[&id].node.clone().unwrap();
+        assert_eq!(
+            state.todos.read().linked_to(&node),
+            std::slice::from_ref(&todo)
+        );
+        assert_eq!(state.discussions[&id].investigates, None);
+    }
+
+    fn investigation_prompt(status: crate::todo::Status) -> String {
+        use crate::todo::NewItem;
+        use crate::todo::Origin;
+        use crate::todo::Priority;
+        let (tmp, mut state) = state_with_failed_child();
+        let mut store = crate::todo::TodoStore::load(
+            &Utf8PathBuf::from_path_buf(tmp.path().join("todos")).unwrap(),
+        );
+        let todo = store
+            .create(
+                1_700_000_000,
+                &NewItem {
+                    parent: None,
+                    title: "Flaky scroll",
+                    summary: "",
+                    body: "b",
+                    priority: Priority::P2,
+                    priority_reason: None,
+                },
+                &Origin::user(),
+            )
+            .unwrap();
+        store
+            .set_status(&todo, status, None, &Origin::user(), 1_700_000_100)
+            .unwrap();
+        *state.todos.write() = store;
+        let first = state.next_id() + 1;
+        DiscussionComponent::open_investigation(&mut state, &todo);
+        state.discussions[&first].draft.text().to_string()
+    }
+
+    #[test]
+    fn a_backlog_investigation_asks_for_a_reclassification() {
+        use crate::todo::Status;
+        let prompt = investigation_prompt(Status::Backlog);
+        assert!(prompt.contains("reclassify it (todo or closed, with a reason)"));
+    }
+
+    #[test]
+    fn an_investigation_of_a_started_item_does_not_ask_to_demote_it() {
+        use crate::todo::Status;
+        let prompt = investigation_prompt(Status::InProgress);
+        assert!(prompt.contains("only if your findings call for it"));
+        assert!(!prompt.contains("reclassify"));
+    }
+
+    #[test]
+    fn investigating_a_missing_item_opens_nothing() {
+        let (_tmp, mut state) = state_with_failed_child();
+        let first = state.next_id();
+        let missing = crate::todo::TodoId::new("todo-2000-01-01-00-00");
+        DiscussionComponent::open_investigation(&mut state, &missing);
+        assert_eq!(state.next_id(), first + 1, "no window id was taken");
     }
 
     fn queue(state: &mut crate::tui::state::AppState, windows: &[usize]) {

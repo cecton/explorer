@@ -116,6 +116,8 @@ pub enum AppSignal {
     GitHistoryChanged,
     /// The startup load filled `AppState::conversations`.
     ConversationsLoaded,
+    /// An agent changed the todo list.
+    TodosChanged,
     /// Result of fetching the model list of `endpoint`.
     ModelsFetched {
         endpoint: String,
@@ -146,6 +148,15 @@ pub enum AppSignal {
     /// The copy of a feedback turn is made: a turn working in the repository itself may
     /// start now, without waiting for the turn that works in it.
     TurnCopyMade,
+    /// The summary model read the body of a todo item whose hash is `body_hash` and answered
+    /// with a title and a summary, or failed (`None`). `from_title` is the first line the
+    /// user's new item was titled with, so the model's title may replace it.
+    TodoTitleReady {
+        todo: crate::todo::TodoId,
+        from_title: Option<String>,
+        body_hash: String,
+        answer: Option<(String, String)>,
+    },
     /// `title.md` of `node` was written.
     NodeTitleReady {
         node: crate::conversation::NodeId,

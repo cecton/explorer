@@ -379,11 +379,77 @@ pub(crate) fn render(
     theme: &crate::tui::theme::HelixTheme,
     width: usize,
 ) -> Vec<MdLine> {
-    let mut r = Renderer::new(theme, width);
-    let options = pulldown_cmark::Options::ENABLE_STRIKETHROUGH
+    render_with(source, theme, width, false)
+}
+
+/// Text that parses as a block is shown as typed, so a title starting with `-` or `#` keeps it.
+pub(crate) fn render_inline(
+    source: &str,
+    theme: &crate::tui::theme::HelixTheme,
+    width: usize,
+    bold: bool,
+) -> Vec<MdLine> {
+    use pulldown_cmark::Event;
+    use pulldown_cmark::Tag;
+    use pulldown_cmark::TagEnd;
+    let mut paragraphs = 0;
+    let inline_only = pulldown_cmark::Parser::new_ext(source, inline_options()).all(|event| {
+        match event {
+            Event::Start(Tag::Paragraph) => paragraphs += 1,
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. })
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link,
+            )
+            | Event::Text(_)
+            | Event::Code(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::InlineHtml(_) => {}
+            _ => return false,
+        }
+        paragraphs <= 1
+    });
+    if inline_only {
+        let lines = render_with(source, theme, width, bold);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+    let style = Renderer::new(theme, width).plain;
+    crate::tui::widgets::text_layout::wrap(source, width)
+        .into_iter()
+        .map(|(start, text)| MdLine {
+            spans: vec![Span {
+                src: Some(start),
+                ..Span::of(text, InlineStyle { bold, ..style })
+            }],
+            bg: None,
+        })
+        .collect()
+}
+
+fn inline_options() -> pulldown_cmark::Options {
+    pulldown_cmark::Options::ENABLE_STRIKETHROUGH
         | pulldown_cmark::Options::ENABLE_TASKLISTS
-        | pulldown_cmark::Options::ENABLE_TABLES;
-    for (event, range) in pulldown_cmark::Parser::new_ext(source, options).into_offset_iter() {
+        | pulldown_cmark::Options::ENABLE_TABLES
+}
+
+fn render_with(
+    source: &str,
+    theme: &crate::tui::theme::HelixTheme,
+    width: usize,
+    bold: bool,
+) -> Vec<MdLine> {
+    let mut r = Renderer::new(theme, width);
+    r.plain.bold = bold;
+    r.style = r.plain;
+    for (event, range) in
+        pulldown_cmark::Parser::new_ext(source, inline_options()).into_offset_iter()
+    {
         let verbatim =
             |text: &str| (source.get(range.clone()) == Some(text)).then_some(range.start);
         match event {
@@ -1198,6 +1264,42 @@ mod tests {
 
     fn texts(src: &str, width: usize) -> Vec<String> {
         render_md(src, width).iter().map(text).collect()
+    }
+
+    #[test]
+    fn an_inline_title_styles_code_and_bold_and_keeps_source_offsets() {
+        let lines = render_inline("Fix `parse_all` in **core**", &theme(), 80, true);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(text(&lines[0]), "Fix parse_all in core");
+        let code = lines[0]
+            .spans
+            .iter()
+            .find(|s| s.text == "parse_all")
+            .unwrap();
+        assert_eq!(code.src, Some(5));
+        assert!(code.style.bold, "the title is bold throughout");
+        let core = lines[0].spans.iter().find(|s| s.text == "core").unwrap();
+        assert_eq!(core.src, Some(21));
+        assert_ne!(code.style.fg, lines[0].spans[0].style.fg);
+    }
+
+    #[test]
+    fn an_inline_title_that_parses_as_a_block_is_shown_as_typed() {
+        for title in [
+            "- foo",
+            "# foo",
+            "> foo",
+            "1. foo",
+            "---",
+            "one\n\ntwo",
+            "[bug]: crash",
+            "[](x)",
+        ] {
+            let lines = render_inline(title, &theme(), 80, false);
+            let shown: Vec<String> = lines.iter().map(text).collect();
+            assert_eq!(shown.join("\n"), title);
+            assert_eq!(lines[0].spans[0].src, Some(0), "{title}");
+        }
     }
 
     const TABLE: &str = "\

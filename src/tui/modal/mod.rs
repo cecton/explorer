@@ -39,6 +39,10 @@ impl Modal {
         }
     }
 
+    pub const TODO_HINT: &'static str = "Esc:Close  Tab:Conversations  Enter:Open  /:Search  n:New  i:Investigate  s:Status  p:Priority";
+    pub const TODO_CHOICE_HINT: &'static str = "Esc:Cancel  Up,Down:Choose  Enter:Next";
+    pub const TODO_REASON_HINT: &'static str = "Esc:Cancel  Enter:Save";
+
     /// The keys the modal takes, for the status bar. A modal takes every key there is, so
     /// this is the whole of what the bar says while one is open.
     pub fn hint(&self) -> &'static str {
@@ -48,7 +52,7 @@ impl Modal {
             Modal::ModelPicker(_) => "Esc:Cancel  Tab:Effort  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
             Modal::ConversationTree => {
-                "Esc,Tab:Close  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
+                "Esc:Close  Tab:Todo  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
             }
         }
     }
