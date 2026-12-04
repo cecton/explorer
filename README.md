@@ -107,8 +107,25 @@ which cargo features to analyze.
 scrollback, and mouse selection. Keys go to the shell while the terminal is grabbed;
 scrolling releases it, and a click, `Enter` or `q` grabs it again. At the next start
 every terminal is reopened in its directory, and a terminal that was started for a
-command runs that command again. Processes do not survive quitting Explorer: there is
-no detach.
+command runs that command again. Terminal processes survive closing the window Explorer
+runs in (see Sessions), but not quitting Explorer.
+
+### Sessions
+
+Explorer keeps one background session per repository. The first `explorer` started in a
+repository starts it and attaches to it; closing the terminal only detaches, so terminals
+and running agent turns carry on. Running `explorer` again, from any terminal, takes the
+session over: the terminal that had it is detached and told so. Quitting Explorer ends the
+session.
+
+- `--no-session` runs a separate instance, as Explorer did before sessions.
+- `--replace` ends the running session and starts a new one with the arguments you gave.
+  Without it, the arguments of a launch that attaches are ignored.
+- A session started by another build of the binary refuses to be attached; end it with
+  `--replace`.
+- The session keeps the environment of the launch that started it (`TERM`, `SHELL`,
+  `SSH_AUTH_SOCK`, `WAYLAND_DISPLAY`, ...), whatever terminal attaches later.
+- Anything started below Explorer (panes, agents) runs standalone.
 
 ### Git
 

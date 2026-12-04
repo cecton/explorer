@@ -1,0 +1,591 @@
+//! The background process that owns the pty Explorer runs on and hands its bytes to the
+//! attached client, if any.
+
+/// How long a write to a client, or the wait for its `Hello`, may block: a frozen terminal
+/// must not keep another one from taking the session.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+const TAIL_CAPACITY: usize = 8 * 1024;
+
+pub(crate) struct Config {
+    pub(crate) socket: std::path::PathBuf,
+    pub(crate) pid_file: std::path::PathBuf,
+    pub(crate) args_file: std::path::PathBuf,
+    pub(crate) args: Vec<u8>,
+    pub(crate) command: Vec<std::ffi::OsString>,
+    pub(crate) cwd: std::path::PathBuf,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) build_id: String,
+}
+
+struct Attached {
+    id: u64,
+    stream: std::os::unix::net::UnixStream,
+}
+
+struct Shared {
+    client: parking_lot::Mutex<Option<Attached>>,
+    master: parking_lot::Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    input: parking_lot::Mutex<Box<dyn std::io::Write + Send>>,
+    pid: Option<u32>,
+    /// The end of what the app printed, for the client to show when the app fails.
+    tail: parking_lot::Mutex<Vec<u8>>,
+    /// Set right after the socket is removed: an attach that gets past the socket is refused,
+    /// and its client retries into a new session.
+    exited: std::sync::atomic::AtomicBool,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl Shared {
+    fn send(&self, frame: &crate::session_daemon::protocol::ToClient) {
+        let mut client = self.client.lock();
+        let Some(attached) = client.as_mut() else {
+            return;
+        };
+        if frame.write(&mut attached.stream).is_err() {
+            // Shut down as a steal does, so the client learns of it instead of waiting on a
+            // socket nobody writes to.
+            let _ = attached.stream.shutdown(std::net::Shutdown::Both);
+            *client = None;
+        }
+    }
+
+    fn remember(&self, bytes: &[u8]) {
+        let mut tail = self.tail.lock();
+        tail.extend_from_slice(bytes);
+        if tail.len() > TAIL_CAPACITY {
+            let excess = tail.len() - TAIL_CAPACITY;
+            tail.drain(..excess);
+        }
+    }
+
+    fn is_current(&self, id: u64) -> bool {
+        self.client.lock().as_ref().is_some_and(|c| c.id == id)
+    }
+
+    /// Checked and applied under the client lock, so a client that was just replaced cannot
+    /// apply its size after the new one's.
+    fn resize_for(&self, id: u64, cols: u16, rows: u16) {
+        let client = self.client.lock();
+        if client.as_ref().is_some_and(|c| c.id == id) {
+            self.resize(cols, rows);
+            self.winch();
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.master.lock().resize(portable_pty::PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+
+    /// The kernel signals the inner process only when the size changed, and a client that
+    /// attaches with the same size still needs the full repaint a resize makes.
+    fn winch(&self) {
+        // Once the app is reaped its pid may belong to another process.
+        if self.exited.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Some(pid) = self.pid {
+            // SAFETY: plain syscall; a pid that is gone is ignored by the kernel.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGWINCH);
+            }
+        }
+    }
+}
+
+/// The pid file goes first: once the socket is gone a new session may write its own.
+fn remove_files(config: &Config) {
+    remove_session_files(&config.pid_file, &config.args_file, &config.socket);
+}
+
+fn remove_session_files(
+    pid_file: &std::path::Path,
+    args_file: &std::path::Path,
+    socket: &std::path::Path,
+) {
+    let _ = std::fs::remove_file(pid_file);
+    let _ = std::fs::remove_file(args_file);
+    let _ = std::fs::remove_file(socket);
+}
+
+pub(crate) fn serve(config: Config) -> i32 {
+    use crate::session_daemon::protocol::ToClient;
+    use std::os::unix::fs::PermissionsExt;
+    let listener = match std::os::unix::net::UnixListener::bind(&config.socket) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("could not open {}: {error}", config.socket.display());
+            return 1;
+        }
+    };
+    let _ = std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600));
+    // Before any client can be welcomed, so the one that reads it never finds it missing.
+    let _ = std::fs::write(&config.args_file, &config.args);
+
+    let remove_socket = || remove_files(&config);
+    let pair = match portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+        rows: config.rows,
+        cols: config.cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }) {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("could not open a pty: {error}");
+            remove_socket();
+            return 1;
+        }
+    };
+    let Some((program, args)) = config.command.split_first() else {
+        remove_socket();
+        return 1;
+    };
+    let mut command = portable_pty::CommandBuilder::new(program);
+    command.args(args);
+    command.cwd(&config.cwd);
+    // The daemon inherits it from the client, which is what keeps nested instances
+    // standalone; stated here so the app never depends on how it was started.
+    command.env(crate::cli::NESTED_VAR, "1");
+    if std::env::var_os("TERM").is_none() {
+        command.env("TERM", "xterm-256color");
+    }
+    let mut child = match pair.slave.spawn_command(command) {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("could not start {}: {error}", program.to_string_lossy());
+            remove_socket();
+            return 1;
+        }
+    };
+    if let Some(pid) = child.process_id() {
+        let _ = std::fs::write(&config.pid_file, pid.to_string());
+    }
+    // Held open, the slave end would keep the master from ever reading end of file.
+    drop(pair.slave);
+    let (Ok(mut reader), Ok(writer)) = (pair.master.try_clone_reader(), pair.master.take_writer())
+    else {
+        let _ = child.kill();
+        remove_socket();
+        return 1;
+    };
+    let shared = std::sync::Arc::new(Shared {
+        client: parking_lot::Mutex::new(None),
+        master: parking_lot::Mutex::new(pair.master),
+        input: parking_lot::Mutex::new(writer),
+        pid: child.process_id(),
+        tail: parking_lot::Mutex::new(Vec::new()),
+        exited: std::sync::atomic::AtomicBool::new(false),
+        next_id: std::sync::atomic::AtomicU64::new(1),
+    });
+
+    // Read while nobody is attached too: a full pty buffer would block the inner process
+    // in the middle of a render.
+    let (drained_tx, drained_rx) = std::sync::mpsc::channel::<()>();
+    let pump = std::sync::Arc::clone(&shared);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buffer = vec![0u8; 16 * 1024];
+        while let Ok(n) = reader.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+            pump.remember(&buffer[..n]);
+            pump.send(&ToClient::Output(buffer[..n].to_vec()));
+        }
+        let _ = drained_tx.send(());
+    });
+
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel::<i32>();
+    let waiter = std::sync::Arc::clone(&shared);
+    let (socket, pid_file, args_file) = (
+        config.socket.clone(),
+        config.pid_file.clone(),
+        config.args_file.clone(),
+    );
+    std::thread::spawn(move || {
+        let code = child
+            .wait()
+            .map(|status| status.exit_code() as i32)
+            .unwrap_or(1);
+        // Removed now rather than when this process ends: a launch right after the quit must
+        // start a new session, and the one that ends here must not remove its socket later.
+        remove_session_files(&pid_file, &args_file, &socket);
+        waiter
+            .exited
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = drained_rx.recv_timeout(DRAIN_GRACE);
+        let tail = match code {
+            0 => Vec::new(),
+            _ => waiter.tail.lock().clone(),
+        };
+        if code != 0 {
+            // A crash while nobody is attached would leave no trace otherwise.
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(&tail);
+        }
+        waiter.send(&ToClient::Exited { code, tail });
+        let _ = exit_tx.send(code);
+    });
+
+    let build_id = config.build_id.clone();
+    let acceptor = std::sync::Arc::clone(&shared);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let shared = std::sync::Arc::clone(&acceptor);
+            let build_id = build_id.clone();
+            std::thread::spawn(move || attach(stream, &shared, &build_id));
+        }
+    });
+
+    exit_rx.recv().unwrap_or(1)
+}
+
+fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id: &str) {
+    use crate::session_daemon::protocol::{Refusal, ToClient, ToDaemon};
+    let _ = stream.set_read_timeout(Some(WRITE_TIMEOUT));
+    let (cols, rows, theirs) = match ToDaemon::read(&mut stream) {
+        Ok(ToDaemon::Hello {
+            cols,
+            rows,
+            build_id,
+        }) => (cols, rows, build_id),
+        _ => return,
+    };
+    if theirs != build_id {
+        let pid = shared.pid;
+        let owner = pid.map_or_else(String::new, |pid| format!(" (pid {pid})"));
+        let _ = ToClient::Refused {
+            reason: Refusal::OtherBuild { pid },
+            message: format!(
+                "a session from another build of Explorer is running here{owner}; \
+                 use --no-session for a separate instance or --replace to end it"
+            ),
+        }
+        .write(&mut stream);
+        return;
+    }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let id = shared
+        .next_id
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        // Held across the `Welcome`, so no output reaches the client before it.
+        let mut client = shared.client.lock();
+        if shared.exited.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = ToClient::Refused {
+                reason: Refusal::Ending,
+                message: "the session is ending".into(),
+            }
+            .write(&mut writer);
+            return;
+        }
+        if let Some(mut old) = client.take() {
+            let _ = ToClient::Detached.write(&mut old.stream);
+            let _ = old.stream.shutdown(std::net::Shutdown::Both);
+        }
+        if ToClient::Welcome.write(&mut writer).is_err() {
+            return;
+        }
+        *client = Some(Attached { id, stream: writer });
+        // Under the lock too, so a client replaced in the meantime cannot apply its size last.
+        shared.resize(cols, rows);
+        shared.winch();
+    }
+    while let Ok(frame) = ToDaemon::read(&mut stream) {
+        // A client that was replaced is shut down, but may still have a frame in flight.
+        if !shared.is_current(id) {
+            break;
+        }
+        match frame {
+            ToDaemon::Input(bytes) => {
+                use std::io::Write;
+                // A write fails once the app has exited; its `Exited` must still reach this
+                // client, so the connection stays up.
+                let mut input = shared.input.lock();
+                let _ = input.write_all(&bytes).and_then(|()| input.flush());
+            }
+            ToDaemon::Resize { cols, rows } => {
+                shared.resize_for(id, cols, rows);
+            }
+            ToDaemon::Hello { .. } => {}
+        }
+    }
+    let mut client = shared.client.lock();
+    if client.as_ref().is_some_and(|c| c.id == id) {
+        *client = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_daemon::protocol::{Refusal, ToClient, ToDaemon};
+
+    fn start(script: &str, socket: &std::path::Path) -> std::thread::JoinHandle<i32> {
+        let config = Config {
+            socket: socket.to_path_buf(),
+            pid_file: socket.with_extension("pid"),
+            args_file: socket.with_extension("args"),
+            args: Vec::new(),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            cols: 100,
+            rows: 30,
+            build_id: "build-1".into(),
+        };
+        let handle = std::thread::spawn(move || serve(config));
+        for _ in 0..200 {
+            if socket.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        handle
+    }
+
+    fn connect(
+        socket: &std::path::Path,
+        build_id: &str,
+    ) -> (std::os::unix::net::UnixStream, ToClient) {
+        let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        ToDaemon::Hello {
+            cols: 100,
+            rows: 30,
+            build_id: build_id.into(),
+        }
+        .write(&mut stream)
+        .unwrap();
+        let first = ToClient::read(&mut stream).unwrap();
+        (stream, first)
+    }
+
+    fn read_until(stream: &mut std::os::unix::net::UnixStream, needle: &str) -> ToClient {
+        let mut seen = String::new();
+        loop {
+            match ToClient::read(stream)
+                .unwrap_or_else(|e| panic!("{e}: seen {seen:?} wanted {needle:?}"))
+            {
+                ToClient::Output(bytes) => {
+                    seen.push_str(&String::from_utf8_lossy(&bytes));
+                    if seen.contains(needle) {
+                        return ToClient::Output(seen.into_bytes());
+                    }
+                }
+                other => panic!("expected {needle:?}, got {other:?} after {seen:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn input_reaches_the_process_and_its_exit_ends_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start("read line; echo got:$line; exit 3", &socket);
+        let (mut stream, first) = connect(&socket, "build-1");
+        assert_eq!(first, ToClient::Welcome);
+        ToDaemon::Input(b"hi\n".to_vec())
+            .write(&mut stream)
+            .unwrap();
+        read_until(&mut stream, "got:hi");
+        loop {
+            match ToClient::read(&mut stream).unwrap() {
+                ToClient::Exited { code, tail } => {
+                    assert_eq!(code, 3);
+                    assert!(String::from_utf8_lossy(&tail).contains("got:hi"));
+                    break;
+                }
+                ToClient::Output(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(handle.join().unwrap(), 3);
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn another_build_is_refused_and_the_session_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start("read line; exit 0", &socket);
+        let (_, first) = connect(&socket, "build-2");
+        assert!(matches!(
+            first,
+            ToClient::Refused {
+                reason: Refusal::OtherBuild { pid: Some(_) },
+                ..
+            }
+        ));
+        let (mut stream, first) = connect(&socket, "build-1");
+        assert_eq!(first, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn an_unknown_build_id_is_welcomed_only_for_the_same_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let config = Config {
+            socket: socket.clone(),
+            pid_file: socket.with_extension("pid"),
+            args_file: socket.with_extension("args"),
+            args: Vec::new(),
+            command: vec!["/bin/sh".into(), "-c".into(), "read line; exit 0".into()],
+            cwd: std::env::temp_dir(),
+            cols: 100,
+            rows: 30,
+            build_id: "unknown:1".into(),
+        };
+        let handle = std::thread::spawn(move || serve(config));
+        for _ in 0..200 {
+            if socket.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (_, first) = connect(&socket, "unknown:2");
+        assert!(matches!(
+            first,
+            ToClient::Refused {
+                reason: Refusal::OtherBuild { .. },
+                ..
+            }
+        ));
+        let (mut stream, first) = connect(&socket, "unknown:1");
+        assert_eq!(first, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_new_client_steals_the_session_and_forces_a_repaint() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        // The pty starts at 100x30, as both clients ask: only the explicit signal can
+        // make the process report its size.
+        let stop = dir.path().join("stop");
+        let ready = dir.path().join("ready");
+        let handle = start(
+            &format!(
+                "trap 'stty size' WINCH; : > '{}'; \
+                 while :; do sleep 0.05; [ -e '{}' ] && exit 0; done",
+                ready.display(),
+                stop.display()
+            ),
+            &socket,
+        );
+        // A signal sent before the trap is set would end the shell.
+        while !ready.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (mut first, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        read_until(&mut first, "30 100");
+
+        // A signal right behind the first one was lost by the shell in this test.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (mut second, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        // The shell's line end after `stty size` may still be in flight.
+        loop {
+            match ToClient::read(&mut first).unwrap() {
+                ToClient::Output(_) => {}
+                other => {
+                    assert_eq!(other, ToClient::Detached);
+                    break;
+                }
+            }
+        }
+        read_until(&mut second, "30 100");
+
+        // A signal right behind the previous one was lost by the shell in this test.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ToDaemon::Resize { cols: 90, rows: 20 }
+            .write(&mut second)
+            .unwrap();
+        read_until(&mut second, "20 90");
+        std::fs::write(&stop, "").unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_app_sees_the_nesting_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start("read line; echo nested:$EXPLORER_NESTED", &socket);
+        let (mut stream, first) = connect(&socket, "build-1");
+        assert_eq!(first, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        read_until(&mut stream, "nested:1");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_refused_pid_is_the_app_and_ending_it_ends_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start("sleep 30", &socket);
+        let (_, first) = connect(&socket, "build-2");
+        let ToClient::Refused {
+            reason: Refusal::OtherBuild { pid: Some(pid) },
+            message,
+        } = first
+        else {
+            panic!("expected a refusal, got {first:?}");
+        };
+        assert!(message.contains(&format!("pid {pid}")));
+        // SAFETY: plain syscall on the process the daemon started.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        handle.join().unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_session_whose_app_exited_refuses_and_frees_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        // The background process keeps the pty open, so the session drains for its whole
+        // grace after the app has exited.
+        let handle = start("sleep 2 & sleep 0.3; exit 0", &socket);
+        let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        while socket.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        ToDaemon::Hello {
+            cols: 100,
+            rows: 30,
+            build_id: "build-1".into(),
+        }
+        .write(&mut stream)
+        .unwrap();
+        assert!(matches!(
+            ToClient::read(&mut stream).unwrap(),
+            ToClient::Refused {
+                reason: Refusal::Ending,
+                ..
+            }
+        ));
+        handle.join().unwrap();
+    }
+}

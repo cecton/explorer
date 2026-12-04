@@ -17,9 +17,6 @@ pub fn serves(name: &str, arguments: &serde_json::Value) -> bool {
         || (name == "knowledge" && crate::knowledge::is_mutation(arguments))
 }
 
-/// The longest path a unix socket address takes, less the terminating NUL.
-const SOCKET_PATH_MAX: usize = 107;
-
 /// `/explorer-turn-` and six random characters, then `/tools.sock`.
 const SOCKET_PATH_SUFFIX: usize = 32;
 
@@ -45,7 +42,7 @@ impl PrivilegedSocket {
             .map_err(|e| format!("could not make the tool socket's directory: {e}"))?;
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("tools.sock"))
             .map_err(|path| format!("the tool socket's path is not UTF-8: {}", path.display()))?;
-        if path.as_str().len() > SOCKET_PATH_MAX {
+        if path.as_str().len() > crate::util::socket::PATH_MAX {
             return Err(format!("the tool socket's path is too long: {path}"));
         }
         let listener = tokio::net::UnixListener::bind(&path)
@@ -85,14 +82,11 @@ impl Drop for PrivilegedSocket {
     }
 }
 
-/// `$XDG_RUNTIME_DIR` when it is a directory with room for the path, else the temp dir.
 fn socket_base(
     runtime_dir: Option<std::path::PathBuf>,
     temp_dir: std::path::PathBuf,
 ) -> std::path::PathBuf {
-    runtime_dir
-        .filter(|dir| dir.is_dir() && dir.as_os_str().len() + SOCKET_PATH_SUFFIX <= SOCKET_PATH_MAX)
-        .unwrap_or(temp_dir)
+    crate::util::socket::base(runtime_dir, temp_dir, SOCKET_PATH_SUFFIX)
 }
 
 /// Answers the requests of one connection until the client closes it.

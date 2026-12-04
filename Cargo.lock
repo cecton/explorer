@@ -1254,6 +1254,7 @@ dependencies = [
  "nucleo",
  "parking_lot 0.12.5",
  "pico-args",
+ "portable-pty",
  "pulldown-cmark",
  "r3bl_tui",
  "rayon",

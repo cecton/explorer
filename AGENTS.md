@@ -29,9 +29,11 @@ cargo check --release                            # never plain `cargo check`
 cargo xtask update-themes                        # after touching themes/*.toml
 ```
 
-- Running the app: prefix every invocation with `EXPLORER_NO_LSP=1` unless you need
-  colors or symbol references; each instance spawns its own rust-analyzer otherwise.
-  The variable does not persist between shell tool calls.
+- Running the app: `EXPLORER_NO_LSP=1 cargo run --release -- --no-session`. The variable
+  only skips rust-analyzer: pass it unless you need colors or symbol references. It does
+  not persist between shell tool calls. `--no-session` runs a separate instance; without
+  it a run from outside Explorer attaches to the repository's session. Anything started
+  below another Explorer (panes, agents, sandboxes) runs standalone automatically.
 - Tests need `git` on `PATH`. Agent-loop tests run against a scripted local server
   (`src/agent/fake_llm.rs`) and re-exec the test binary as the agent process
   (`as_agent` in `src/agent/child.rs`): no network or real model is involved.
@@ -62,7 +64,8 @@ Layers, each importing only from itself or below:
 4. `src/tui/`: everything on screen, plus `session.rs`.
 
 - `src/main.rs`: sync `main` dispatches subcommands (`agent`, `sandbox-exec`,
-  `mcp-serve`, `fmt-md`, `--scan`) before the tokio runtime exists; `run` is the app.
+  `session-daemon`, `mcp-serve`, `fmt-md`, `--scan`) before the tokio runtime exists;
+  `run` is the app.
 - `explorer agent` and `mcp-serve` speak JSON lines / JSON-RPC on stdout: any
   `println!` reachable from them corrupts the protocol. Diagnostics go to stderr.
 - The whole repository is loaded into memory (`src/loader.rs`); preview and search

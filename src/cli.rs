@@ -1,3 +1,63 @@
+/// Set in every Explorer process for the ones it starts: panes, agents and sandboxes run
+/// standalone, since a sandbox copy is mounted at the real root path and would otherwise
+/// compute the user's session socket.
+pub const NESTED_VAR: &str = "EXPLORER_NESTED";
+
+static NESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Records whether this process was started below another Explorer, then marks it for its
+/// own children. Called at the top of `main`, before any thread starts.
+pub fn mark_nested() {
+    let _ = NESTED.set(std::env::var_os(NESTED_VAR).is_some());
+    // SAFETY: `main` calls this before it starts any thread, so nothing reads the
+    // environment concurrently.
+    unsafe {
+        std::env::set_var(NESTED_VAR, "1");
+    }
+}
+
+fn is_standalone(no_session: bool, inner: bool, nested: bool) -> bool {
+    no_session || inner || nested
+}
+
+/// What a later launch hands the session's daemon: this process's arguments, with the
+/// ones only the client reads removed and a relative `--log-file` made absolute, since the
+/// daemon runs from the repository root, not from where the command was typed.
+pub fn forwarded_args() -> Vec<std::ffi::OsString> {
+    let cwd = std::env::current_dir().ok();
+    let absolute = |path: &std::ffi::OsStr| match &cwd {
+        Some(cwd) => cwd.join(path).into_os_string(),
+        None => path.to_os_string(),
+    };
+    forward(std::env::args_os().skip(1), absolute)
+}
+
+fn forward(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    absolute: impl Fn(&std::ffi::OsStr) -> std::ffi::OsString,
+) -> Vec<std::ffi::OsString> {
+    let mut forwarded = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--replace" {
+            continue;
+        }
+        if arg == "--log-file" {
+            forwarded.push(arg);
+            if let Some(path) = args.next() {
+                forwarded.push(absolute(&path));
+            }
+        } else if let Some(path) = arg.to_str().and_then(|a| a.strip_prefix("--log-file=")) {
+            let mut joined = std::ffi::OsString::from("--log-file=");
+            joined.push(absolute(std::ffi::OsStr::new(path)));
+            forwarded.push(joined);
+        } else {
+            forwarded.push(arg);
+        }
+    }
+    forwarded
+}
+
 pub struct Args {
     pub log_file: Option<String>,
     pub log_level: tracing_core::LevelFilter,
@@ -10,6 +70,9 @@ pub struct Args {
     pub mcp_serve: Option<McpServe>,
     /// `agent`: runs the own agent loop of the turn that started it (`src/agent/child.rs`).
     pub agent: bool,
+    pub standalone: bool,
+    /// End the running session, whatever build it is from, and start a new one.
+    pub replace: bool,
 }
 
 /// What an `mcp-serve` subcommand was asked for.
@@ -61,6 +124,13 @@ pub fn parse_args() -> Args {
     };
     let theme: Option<String> = args.opt_value_from_str("--theme").expect("invalid --theme");
     let scan = args.contains("--scan");
+    // `--inner` is how the session runs the app on its pty.
+    let standalone = is_standalone(
+        args.contains("--no-session"),
+        args.contains("--inner"),
+        NESTED.get().copied().unwrap_or(false),
+    );
+    let replace = args.contains("--replace");
     // Both subcommands take their own options after their name, so they are read from
     // what is left once the global ones are gone. Only `mcp-serve` knows this one.
     let own_tools_only = serving && args.contains("--own-tools-only");
@@ -115,5 +185,47 @@ pub fn parse_args() -> Args {
         fmt_md,
         mcp_serve,
         agent,
+        standalone,
+        replace,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nesting_makes_the_run_standalone() {
+        assert!(is_standalone(false, false, true));
+        assert!(is_standalone(true, false, false));
+        assert!(is_standalone(false, true, false));
+        assert!(!is_standalone(false, false, false));
+    }
+
+    #[test]
+    fn a_log_file_is_made_absolute_and_replace_is_dropped() {
+        let args = [
+            "--theme",
+            "x",
+            "--replace",
+            "--log-file",
+            "a.log",
+            "--log-file=b.log",
+        ]
+        .map(std::ffi::OsString::from);
+        let forwarded = forward(args, |path| {
+            std::path::Path::new("/here").join(path).into_os_string()
+        });
+        assert_eq!(
+            forwarded,
+            [
+                "--theme",
+                "x",
+                "--log-file",
+                "/here/a.log",
+                "--log-file=/here/b.log"
+            ]
+            .map(std::ffi::OsString::from)
+        );
     }
 }

@@ -17,6 +17,7 @@ mod markdown_format;
 mod model_spec;
 mod sandbox;
 mod scan;
+mod session_daemon;
 mod signal;
 mod todo;
 mod tui;
@@ -81,12 +82,17 @@ fn resolve_git_root() -> Option<camino::Utf8PathBuf> {
 
 fn main() {
     util::process::remember_exe();
+    cli::mark_nested();
     let mut raw = std::env::args_os();
     let _binary = raw.next();
-    // `unshare` refuses once a thread exists, so both run before the runtime and never return.
+    // `unshare` refuses once a thread exists, so the sandbox arms run before the runtime. The
+    // session daemon is dispatched here too, as it needs no runtime. None of them returns.
     match raw.next().as_deref() {
         Some(arg) if arg == "sandbox-exec" => sandbox::run(&raw.collect::<Vec<_>>()),
         Some(arg) if arg == "sandbox-child" => sandbox::child(&raw.collect::<Vec<_>>()),
+        Some(arg) if arg == "session-daemon" => {
+            session_daemon::run_daemon(&raw.collect::<Vec<_>>())
+        }
         _ => {}
     }
 
@@ -167,6 +173,17 @@ async fn run() {
 
     if let Some(paths) = &args.fmt_md {
         std::process::exit(fmt_md(&root, paths));
+    }
+
+    if !args.standalone {
+        let forwarded = cli::forwarded_args();
+        // The relay blocks for the whole session; the signal tasks need the other workers.
+        let attached = tokio::task::block_in_place(|| {
+            session_daemon::client::attach(&root, &forwarded, args.replace)
+        });
+        if let Some(code) = attached {
+            std::process::exit(code);
+        }
     }
 
     let config = match config::Config::load() {
