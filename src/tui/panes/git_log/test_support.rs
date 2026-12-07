@@ -107,7 +107,7 @@ pub(crate) fn log_in_a_frame() -> (
     let id = [7u8; 20];
     let mut state = AppState::blank_for_test();
     state.pane_manager.push_window(Window::GitLog(0));
-    state.pane_manager.focused_window = Some(Window::GitLog(0));
+    state.pane_manager.set_focus(Window::GitLog(0));
     state.git_logs.insert(
         0,
         GitLogWindowState {
@@ -164,7 +164,7 @@ pub(crate) fn log_in_a_dirty_repo() -> (
     std::fs::write(root.join("a.txt"), "two\n").expect("the change");
     let mut state = AppState::for_test(root);
     state.pane_manager.push_window(Window::GitLog(0));
-    state.pane_manager.focused_window = Some(Window::GitLog(0));
+    state.pane_manager.set_focus(Window::GitLog(0));
     state.git_logs.insert(0, window_of(&["feat: one"]));
     let global = crate::tui::test_support::global_data(state);
     (

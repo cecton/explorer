@@ -185,7 +185,7 @@ pub(crate) fn open(
 
         let window = Window::Terminal(id);
         if !restore {
-            let old = state.pane_manager.focused_window;
+            let old = state.pane_manager.focused_window();
             if let Some(old_window) = replace_window {
                 if let Window::FilePreview(file_key) = old_window {
                     state.terminal_to_preview.insert(id, file_key);
@@ -202,7 +202,7 @@ pub(crate) fn open(
                     .or_default()
                     .pane_size = size;
             }
-            state.pane_manager.focused_window = Some(window);
+            state.pane_manager.set_focus(window);
             crate::tui::focus::refocus(state, old);
             state.terminal_grabbed = true;
             state.mark_session_dirty();

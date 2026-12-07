@@ -200,7 +200,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
                 InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::SpecialKey(SpecialKey::Backspace),
                 }) => {
-                    state.pane_manager.send_to_back(&window);
+                    crate::tui::focus::send_to_back(state, window);
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Mouse(mouse) if self.handle_mouse(state, id, mouse) => {
@@ -298,7 +298,7 @@ mod tests {
                 .contains(&Window::Report(first))
         );
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::Report(first))
         );
         assert_eq!(state.reports[&first].markdown, "# found");
@@ -488,8 +488,8 @@ mod tests {
         }
     }
 
-    /// A window pushed in front moves the report to the next pane slot; the markdown it
-    /// had laid out goes with it rather than staying with the slot.
+    /// A report moved to the next pane slot, behind a window opened beside it, keeps the
+    /// markdown it had laid out rather than staying with the slot.
     #[test]
     fn a_report_moved_to_another_slot_is_not_laid_out_again() {
         use crate::tui::pane_manager::Window;
@@ -516,11 +516,20 @@ mod tests {
             .unwrap();
         assert_eq!(renders(&global_data.state), 1);
 
+        // Both panes fit side by side, so opening the second one does not scroll the view.
+        global_data
+            .state
+            .pane_manager
+            .relayout(r3bl_tui::vp_width(200) + r3bl_tui::vp_height(24));
         let other = global_data.state.next_id();
         global_data
             .state
             .pane_manager
             .push_window(Window::Discussion(other));
+        global_data
+            .state
+            .pane_manager
+            .move_backward(&Window::Report(id));
         assert_eq!(
             global_data.state.pane_manager.slot_window(1),
             Some(Window::Report(id))

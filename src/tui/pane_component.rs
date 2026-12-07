@@ -580,7 +580,7 @@ mod tests {
             );
             let window = Window::FilePreview(FileKey(0));
             state.pane_manager.push_window(window);
-            state.pane_manager.focused_window = Some(window);
+            state.pane_manager.set_focus(window);
             let size = vp_width(80) + vp_height(24);
             state.pane_manager.relayout(size);
             let pane_box = *state.pane_manager.slot_box(0).unwrap();
@@ -653,7 +653,7 @@ mod tests {
             .terminal_panes
             .insert(0, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
         state.pane_manager.push_window(Window::Terminal(0));
-        state.pane_manager.focused_window = Some(Window::Terminal(0));
+        state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
         let size = vp_width(80) + vp_height(24);
         state.pane_manager.relayout(size);
@@ -708,7 +708,7 @@ mod tests {
             let commit = [7u8; 20];
             let mut state = AppState::blank_for_test();
             state.pane_manager.push_window(Window::GitLog(id));
-            state.pane_manager.focused_window = Some(Window::GitLog(id));
+            state.pane_manager.set_focus(Window::GitLog(id));
             let win = GitLogWindowState {
                 list: Some(std::sync::Arc::new(crate::git::LogHistory {
                     entries: vec![crate::git::LogEntry {
@@ -854,7 +854,7 @@ mod tests {
         for window in [right, left].iter() {
             state.pane_manager.push_window(*window);
         }
-        state.pane_manager.focused_window = Some(left);
+        state.pane_manager.set_focus(left);
         let size = vp_width(80) + vp_height(24);
         state.pane_manager.relayout(size);
         let pane_box = *state.pane_manager.slot_box(0).unwrap();
@@ -926,7 +926,7 @@ mod tests {
             "title".to_string(),
             "body".to_string(),
         );
-        state.pane_manager.focused_window = Some(window);
+        state.pane_manager.set_focus(window);
         let size = vp_width(40) + vp_height(10);
         state.pane_manager.relayout(size);
         let theme = state.theme.clone();

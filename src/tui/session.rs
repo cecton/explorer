@@ -443,11 +443,14 @@ impl Session {
             state.pane_manager.window_states = new_states;
             // The first layout reveals the focused window, so focus must start at the window
             // the restored view starts at: the front of the stack would scroll it away again.
-            state.pane_manager.focused_window = state
+            if let Some(window) = state
                 .pane_manager
                 .window_stack
                 .get(view_start.unwrap_or(0))
-                .copied();
+                .copied()
+            {
+                state.pane_manager.set_focus(window);
+            }
         }
         if let Some(start) = view_start {
             state.pane_manager.restore_view_start(start);

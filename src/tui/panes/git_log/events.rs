@@ -100,7 +100,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Backspace),
             }) if !win.search_active => {
-                pane_manager.send_to_back(&Window::GitLog(window_id));
+                crate::tui::focus::send_to_back(state, Window::GitLog(window_id));
                 return Ok(EventPropagation::ConsumedRender);
             }
             // Enter on a `/` query only closes it, so the same key cannot open a window

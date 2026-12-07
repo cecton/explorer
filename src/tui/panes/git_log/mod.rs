@@ -115,7 +115,8 @@ impl GitLogPaneComponent {
     }
 
     /// Opens a git log window showing the history starting at `hash`: a new one, unless a
-    /// window already sits on that exact commit, which comes to the front untouched.
+    /// window already sits on that exact commit, which is moved after the focused column and
+    /// focused, its content untouched.
     pub(crate) fn open_log_at_commit(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
@@ -534,7 +535,7 @@ mod tests {
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
         state.pane_manager.push_window(Window::GitLog(0));
-        state.pane_manager.focused_window = Some(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
         // The log has to point at the commit whose header the test loads.
         let mut win = window_of(&["feat: one"]);
         let id = [7u8; 20];
@@ -829,7 +830,7 @@ mod tests {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::blank_for_test();
         state.pane_manager.push_window(Window::GitLog(0));
-        state.pane_manager.focused_window = Some(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
         let win = two_named_commits();
         state.git_logs.insert(
             0,
@@ -883,7 +884,7 @@ mod tests {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::blank_for_test();
         state.pane_manager.push_window(Window::GitLog(0));
-        state.pane_manager.focused_window = Some(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
         let win = two_named_commits();
         state.git_logs.insert(
             0,

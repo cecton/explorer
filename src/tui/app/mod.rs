@@ -190,10 +190,12 @@ mod scroll_tests {
         let surface = vp_width(200) + vp_height(24);
         let tab = key(Key::SpecialKey(SpecialKey::Tab));
         let back_tab = key(Key::SpecialKey(SpecialKey::BackTab));
-        state.pane_manager.focused_window = state.pane_manager.window_stack.first().copied();
+        state
+            .pane_manager
+            .set_focus(state.pane_manager.window_stack[0]);
         state.pane_manager.relayout(surface);
 
-        let mut seen = vec![state.pane_manager.focused_window];
+        let mut seen = vec![state.pane_manager.focused_window()];
         for _ in 0..5 {
             let action = state.keymap.global_action(&match &tab {
                 InputEvent::Keyboard(kp) => *kp,
@@ -201,7 +203,7 @@ mod scroll_tests {
             });
             assert_eq!(action, Some(Action::FocusNext));
             state.pane_manager.focus_along(1);
-            let focused = state.pane_manager.focused_window;
+            let focused = state.pane_manager.focused_window();
             state.pane_manager.relayout(surface);
             seen.push(focused);
             assert!(
@@ -232,7 +234,7 @@ mod scroll_tests {
 
         state.pane_manager.focus_along(1);
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             state.pane_manager.window_stack.last().copied(),
             "a sixth Tab at the end of the stack does nothing"
         );
@@ -244,7 +246,7 @@ mod scroll_tests {
         assert_eq!(back, Some(Action::FocusPrev));
         state.pane_manager.focus_along(-1);
         assert_ne!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             state.pane_manager.window_stack.last().copied(),
             "Shift+Tab steps back from the last window"
         );

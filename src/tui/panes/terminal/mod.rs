@@ -445,9 +445,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Termin
                 }) => {
                     drop(pane);
                     let window = Window::Terminal(id);
-                    global_data.state.pane_manager.send_to_back(&window);
-                    crate::tui::focus::refocus(&mut global_data.state, Some(window));
-                    global_data.state.mark_session_dirty();
+                    crate::tui::focus::send_to_back(&mut global_data.state, window);
                     EventPropagation::ConsumedRender
                 }
 
@@ -567,7 +565,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Termin
 
             let cursor_pos = if scroll_offset == 0 {
                 let is_active = matches!(
-                    global_data.state.pane_manager.focused_window,
+                    global_data.state.pane_manager.focused_window(),
                     Some(Window::Terminal(focused_id)) if focused_id == id
                 );
                 let cursor_visible = pane.ofs_buf.get_parser_global_state().cursor_visibility

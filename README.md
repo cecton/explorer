@@ -55,10 +55,12 @@ hides slides the columns along, one at a time, the way a scrolling window manage
 until the window is in the leftmost or the rightmost column. The stack does not wrap: at
 either end, the key does nothing.
 
-Picking a window brings it to the front of the view rather than the front of the stack,
-so the screen holds still while you look around. Whatever is open stays open: windows
-the view does not show keep their place, and `Tab` reaches them. The session remembers
-where the view was, so the next start puts it back there.
+A window opened from the one you are looking at lands in the column right after it, so it
+appears beside what you were reading, and closing it while it still has the keyboard
+gives the keyboard back to that window. Picking a window that is already open leaves it
+where it is and slides the view to it. Whatever is open stays open: windows the view does
+not show keep their place, and `Tab` reaches them. The session remembers where the view
+was, so the next start puts it back there.
 
 The window picker (`<leader>Space`) lists the open windows and, once you type, every
 file of the repository by fuzzy name. It is the way to open a file and the way to get

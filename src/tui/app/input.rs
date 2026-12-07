@@ -84,7 +84,7 @@ pub(super) fn handle(
                 // other arms this deliberately does not return: the event still falls
                 // through to the focused component (matching the original behavior).
                 if matches!(
-                    global_data.state.pane_manager.focused_window,
+                    global_data.state.pane_manager.focused_window(),
                     Some(Window::Terminal(_))
                 ) {
                     global_data.state.terminal_grabbed = true;
@@ -110,7 +110,7 @@ pub(super) fn handle(
             }
             Some(Action::OpenCommandLine) => {
                 let state = &mut global_data.state;
-                state.command_line = Some(CommandLine::new(state.pane_manager.focused_window));
+                state.command_line = Some(CommandLine::new(state.pane_manager.focused_window()));
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenThemePicker) => {
@@ -153,7 +153,7 @@ pub(super) fn handle(
             }
             Some(Action::ToggleFavorite) => {
                 let state = &mut global_data.state;
-                if let Some(Window::Discussion(id)) = state.pane_manager.focused_window
+                if let Some(Window::Discussion(id)) = state.pane_manager.focused_window()
                     && let Some(node) = state
                         .discussions
                         .get(&id)
@@ -168,7 +168,8 @@ pub(super) fn handle(
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenModelPicker) => {
-                if let Some(Window::Discussion(id)) = global_data.state.pane_manager.focused_window
+                if let Some(Window::Discussion(id)) =
+                    global_data.state.pane_manager.focused_window()
                     && global_data.state.discussions.contains_key(&id)
                 {
                     let main_tx = global_data.main_thread_channel_sender.clone();
@@ -191,7 +192,7 @@ pub(super) fn handle(
     // Skipped for Terminal panes so Tab reaches the PTY (e.g. shell completion).
     // When a terminal is ungrabbed Tab moves focus.
     let shortcuts_reach_here = (!matches!(
-        global_data.state.pane_manager.focused_window,
+        global_data.state.pane_manager.focused_window(),
         Some(Window::Terminal(_))
     ) || !global_data.state.terminal_grabbed)
         && !global_data.state.mouse_drag_active;
@@ -223,9 +224,9 @@ pub(super) fn handle(
                 && pos.row_index < oy + h
             {
                 let window = slot.window;
-                if global_data.state.pane_manager.focused_window != Some(window) {
-                    let old = global_data.state.pane_manager.focused_window;
-                    global_data.state.pane_manager.focused_window = Some(window);
+                if global_data.state.pane_manager.focused_window() != Some(window) {
+                    let old = global_data.state.pane_manager.focused_window();
+                    global_data.state.pane_manager.set_focus(window);
                     crate::tui::focus::focus_pointer(&mut global_data.state, old);
                     return Ok(EventPropagation::ConsumedRender);
                 }
@@ -254,7 +255,7 @@ fn apply_action(
     let state = &mut global_data.state;
     match action {
         Action::FocusNext | Action::FocusPrev => {
-            let old = state.pane_manager.focused_window;
+            let old = state.pane_manager.focused_window();
             let direction = if action == Action::FocusNext { 1 } else { -1 };
             state.pane_manager.focus_along(direction);
             crate::tui::focus::refocus(state, old);
@@ -269,7 +270,7 @@ fn apply_action(
             state.mark_session_dirty();
         }
         Action::MovePaneForward | Action::MovePaneBackward => {
-            let Some(focused) = state.pane_manager.focused_window else {
+            let Some(focused) = state.pane_manager.focused_window() else {
                 return Some(EventPropagation::ConsumedRender);
             };
             if action == Action::MovePaneForward {
@@ -280,18 +281,16 @@ fn apply_action(
             state.mark_session_dirty();
         }
         Action::ClosePane => {
-            let Some(old) = state.pane_manager.focused_window else {
+            let Some(old) = state.pane_manager.focused_window() else {
                 return Some(EventPropagation::ConsumedRender);
             };
             crate::tui::focus::close_window(state, old);
         }
         Action::SendToBack => {
-            let Some(focused) = state.pane_manager.focused_window else {
+            let Some(focused) = state.pane_manager.focused_window() else {
                 return Some(EventPropagation::ConsumedRender);
             };
-            state.pane_manager.send_to_back(&focused);
-            crate::tui::focus::refocus(state, Some(focused));
-            state.mark_session_dirty();
+            crate::tui::focus::send_to_back(state, focused);
         }
         // Only the leader table binds this, so the global path can never reach it.
         Action::Quit => return Some(EventPropagation::ExitMainEventLoop),
@@ -328,7 +327,7 @@ fn disarm_unfocused_todo_deletes(
     if hover && state.modal.is_none() && !state.leader_active {
         return;
     }
-    let keep = match state.pane_manager.focused_window {
+    let keep = match state.pane_manager.focused_window() {
         Some(Window::Todo(id)) if state.modal.is_none() && !state.leader_active => Some(id),
         _ => None,
     };
@@ -365,7 +364,7 @@ mod tests {
             shown.armed_delete = Some(3);
             state.todo_windows.insert(id, shown);
         }
-        state.pane_manager.focused_window = Some(Window::Todo(1));
+        state.pane_manager.set_focus(Window::Todo(1));
         state
     }
 
@@ -388,7 +387,7 @@ mod tests {
     #[test]
     fn a_hover_outside_a_modal_or_the_leader_disarms_nothing() {
         let mut state = state_with_armed_windows();
-        state.pane_manager.focused_window = Some(Window::Todo(2));
+        state.pane_manager.set_focus(Window::Todo(2));
         disarm_unfocused_todo_deletes(&mut state, &hover());
         assert_eq!(state.todo_windows[&1].armed_delete, Some(3));
         assert_eq!(state.todo_windows[&2].armed_delete, Some(3));

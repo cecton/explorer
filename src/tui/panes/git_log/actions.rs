@@ -590,7 +590,7 @@ mod tests {
                 .contains(&Window::CommitDiff(id))
         );
         assert_eq!(
-            global.state.pane_manager.focused_window,
+            global.state.pane_manager.focused_window(),
             Some(Window::CommitDiff(id))
         );
     }

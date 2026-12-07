@@ -2825,8 +2825,9 @@ mod tests {
         crate::tui::test_support::global_data(state)
     }
 
-    /// A window pushed in front moves a Discussion to the next pane slot; the document it
-    /// had laid out goes with it rather than staying with the slot.
+    /// A window opened with nothing focused lands at the view start and moves a Discussion
+    /// to the next pane slot; the document it had laid out goes with it rather than staying
+    /// with the slot.
     #[test]
     fn a_discussion_moved_to_another_slot_is_not_laid_out_again() {
         use crate::tui::pane_manager::Window;

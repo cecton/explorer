@@ -1,17 +1,19 @@
 ---
 title: Windows, the stack and the tiling
 summary: The window stack, the scrolling view over it, and the invariant everything rests on: a pane slot is its index in the view.
-refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, MAX_PANES, relayout, slot_window, slot_box, focus_along, focused_slot, restore_view_start, src/tui/app/render.rs, src/tui/app/input.rs
+refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, MAX_PANES, relayout, slot_window, slot_box, focus_along, focused_slot, restore_view_start, push_window, remove_window, set_focus, src/tui/app/render.rs, src/tui/app/input.rs
 ---
 
-`src/tui/pane_manager.rs` keeps the windows in one stack and a `view_start`: the stack index of the window at the top of the leftmost visible column, so the view scrolls over the stack by columns. The invariant: a pane slot is its index **in the view**, so slot `s` holds `window_stack[view_start + s]`, because every pane draws the box of its own slot. `slot_window` reads the stack (correct before any frame), `slot_box` reads the layout (only asked during a frame).
+`src/tui/pane_manager.rs` keeps the windows in one stack and a `view_start`: the stack index of the window at the top of the leftmost visible column. The invariant: a pane slot is its index **in the view**, so slot `s` holds `window_stack[view_start + s]`. `slot_window` reads the stack (correct before any frame), `slot_box` reads the layout (only asked during a frame).
 
-`relayout` is the only writer of the layout: once per event (`app/input.rs`) and once per frame (`app/render.rs`). It reveals the focused window first, scrolling the view back onto it if a resize or a pane moved off left it hidden.
+`relayout` is the only writer of the layout: once per event (`app/input.rs`) and once per frame (`app/render.rs`). It reveals the focused window first.
 
-`focus_along` moves focus one window along the whole stack, on screen or not, and calls `reveal` to scroll by whole columns onto wherever focus landed. It does **not** wrap: at either end of the stack it does nothing. `clamp_view_start` snaps the view to a column start. `push_window` inserts at `view_start`, so a new window comes to the front of the view while the view holds still. `remove_window` refocuses the window that took the closed one's place.
+`focus_along` moves focus one window along the whole stack and calls `reveal` to scroll by whole columns onto it; it does **not** wrap. `clamp_view_start` snaps the view to a column start.
 
-The session saves and restores the view through `view_start`/`restore_view_start` (see `tui/session`), which names the window rather than its index.
+Placement follows niri: `push_window` puts a new window at the start of the column after the focused one (`view_start` with nothing focused) and reveals it. A window already open keeps its place and the view scrolls to it; pushing the focused window does nothing. A window newly opened from a focused pane remembers it in `return_focus`, and `remove_window` goes back there if it is closed while still focused. Any other `set_focus`, pushing an open window, sending the focused one to the back, or removing or replacing the opener forgets it; then `remove_window` refocuses the window that took the closed one's place. Outside code changes focus only through `set_focus` or the stack operations.
 
-Every variant of `Window` is unique: one `FilePreview` per file, one `CommitDiff` per commit id, the others by id. The conversation tree is not a window but a modal panel (see `tui/modals`); it reads `visible()` to choose the column it covers.
+The session saves the view through `view_start`/`restore_view_start` (see `tui/session`), naming the window rather than its index.
 
-Explorer tiles with columns: the surface width over `TARGET_PANE_WIDTH` (100), rounded to the nearest, split evenly. Panes stack by `PaneSize`, the last absorbing the leftover rows. `MAX_PANES` is 16, whole columns only.
+Every `Window` is unique: one `FilePreview` per file, one `CommitDiff` per commit id, the others by id. The conversation tree is a modal panel, not a window (see `tui/modals`); it reads `visible()` to choose the column it covers.
+
+Columns: the last `relayout`'s surface width over `TARGET_PANE_WIDTH` (100), rounded, split evenly. Panes stack by `PaneSize`, the last absorbing leftover rows. `MAX_PANES` is 16, whole columns only.

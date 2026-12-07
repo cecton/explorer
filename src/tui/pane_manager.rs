@@ -113,10 +113,12 @@ pub struct PaneSlot {
 /// Owns the ordered window stack, per-window state, and focus.
 #[derive(Clone, Default)]
 pub struct PaneManager {
-    /// Stack of open windows, most-recently-opened first at the front of the view.
+    /// Open windows in stack order; the view shows them from `view_start`, columns at a time.
     pub window_stack: Vec<Window>,
-    /// The window that currently receives keyboard input.
-    pub focused_window: Option<Window>,
+    /// The window that currently receives keyboard input. Private so code outside this module
+    /// cannot write it: focus moves through `set_focus` or the stack operations, which keep
+    /// `return_focus` in step.
+    focused_window: Option<Window>,
     /// Per-window scroll, page-size, and pane-size state.
     pub window_states: HashMap<Window, WindowState>,
     /// Index in `window_stack` of the window at the top of the leftmost visible column: the
@@ -127,6 +129,10 @@ pub struct PaneManager {
     /// moved to a column before the next layout runs.
     surface_rows: u16,
     surface_cols: u16,
+    /// The pane a window was opened from, as `(opened, opened_from)`, until focus moves or that
+    /// pane leaves the stack. Closing `opened` while it still has the focus goes back there; a
+    /// move elsewhere through `set_focus` forgets it, so a later close follows the slot rule.
+    return_focus: Option<(Window, Window)>,
     /// The panes of the last `relayout`, empty until the first one.
     visible: Vec<PaneSlot>,
 }
@@ -137,21 +143,67 @@ impl PaneManager {
         Self::default()
     }
 
-    /// Moves `window` to the front of the view. If it is not present, inserts it there.
+    /// Opens `window` at the start of the column after the focused pane's column, as niri does.
     ///
-    /// The view holds still: the window comes to `view_start`, the top of the leftmost
-    /// visible column, so picking a window never scrolls the stack out from under you.
-    /// With the view at the front this is the front of the stack, as it always was.
+    /// A pane opened from another one lands next to where the user is looking. When the
+    /// focused column was the last visible one the view slides one column right to show it.
+    /// With nothing focused it comes to `view_start`, the top of the leftmost visible column.
+    ///
+    /// A window already open keeps its place, chosen by the user, and the view scrolls to it
+    /// instead. It was not opened from the focused pane, so closing it does not return there.
     pub fn push_window(&mut self, window: Window) {
-        if let Some(pos) = self.window_stack.iter().position(|w| w == &window) {
-            self.window_stack.remove(pos);
-            if pos < self.view_start {
-                self.view_start = self.view_start.saturating_sub(1);
-            }
+        if self.focused_window.as_ref() == Some(&window) && self.window_stack.contains(&window) {
+            return;
         }
-        let at = self.view_start.min(self.window_stack.len());
+        if let Some(pos) = self.window_stack.iter().position(|w| w == &window) {
+            self.return_focus = None;
+            self.reveal(pos);
+            return;
+        }
+        let focused = self
+            .focused_window
+            .as_ref()
+            .and_then(|focused| self.window_stack.iter().position(|w| w == focused));
+        self.return_focus = None;
+        let at = match focused {
+            Some(pos) => {
+                let columns = self.columns();
+                columns
+                    .iter()
+                    .find(|(start, _)| *start > pos)
+                    .map_or(self.window_stack.len(), |(start, _)| *start)
+            }
+            None => self.view_start,
+        }
+        .min(self.window_stack.len());
         self.window_stack.insert(at, window);
+        if at < self.view_start {
+            self.view_start += 1;
+        }
         self.window_states.entry(window).or_default();
+        if focused.is_some() {
+            self.return_focus = self.focused_window.map(|from| (window, from));
+        }
+        // The insert re-packs the columns after it, so the shifted view may sit mid-column,
+        // where `reveal` does nothing.
+        self.clamp_view_start();
+        self.reveal(at);
+    }
+
+    /// Moves focus to `window`, forgetting where the last opened window came from unless
+    /// `window` is that opened window.
+    pub fn set_focus(&mut self, window: Window) {
+        if self
+            .return_focus
+            .is_some_and(|(opened, _)| opened != window)
+        {
+            self.return_focus = None;
+        }
+        self.focused_window = Some(window);
+    }
+
+    pub fn focused_window(&self) -> Option<Window> {
+        self.focused_window
     }
 
     /// The index in the stack of the top of the leftmost visible column, which the session
@@ -167,8 +219,10 @@ impl PaneManager {
         self.clamp_view_start();
     }
 
-    /// Removes `window` from the stack entirely. Focus falls on the window that takes its
-    /// place rather than on the front of the stack: the front can be scrolled out of view.
+    /// Removes `window` from the stack entirely. Focus falls on the pane `window` was opened
+    /// from when it still has focus and focus has not moved since it was opened; otherwise on
+    /// the window that takes its place rather than on the front of the stack: the front can be
+    /// scrolled out of view. When focus moves, the view scrolls to show it.
     pub fn remove_window(&mut self, window: &Window) {
         let Some(pos) = self.window_stack.iter().position(|w| w == window) else {
             return;
@@ -178,14 +232,42 @@ impl PaneManager {
         if pos < self.view_start {
             self.view_start = self.view_start.saturating_sub(1);
         }
-        if self.focused_window.as_ref() == Some(window) {
-            self.focused_window = self
-                .window_stack
-                .get(pos)
-                .or_else(|| pos.checked_sub(1).and_then(|p| self.window_stack.get(p)))
-                .copied();
+        let opened_from = match self.return_focus {
+            Some((opened, from)) if opened == *window => {
+                self.return_focus = None;
+                Some(from)
+            }
+            // The opener can come back without `push_window` (`replace_window`), and closing
+            // the opened window would then jump to it although focus left it long ago.
+            Some((_, from)) if from == *window => {
+                self.return_focus = None;
+                None
+            }
+            _ => None,
+        };
+        let return_to = opened_from.filter(|from| {
+            self.focused_window.as_ref() == Some(window) && self.window_stack.contains(from)
+        });
+        let was_focused = self.focused_window.as_ref() == Some(window);
+        if was_focused {
+            match return_to
+                .or_else(|| self.window_stack.get(pos).copied())
+                .or_else(|| {
+                    pos.checked_sub(1)
+                        .and_then(|p| self.window_stack.get(p))
+                        .copied()
+                }) {
+                Some(next) => self.set_focus(next),
+                None => self.focused_window = None,
+            }
         }
         self.clamp_view_start();
+        if was_focused
+            && let Some(focused) = self.focused_window
+            && let Some(at) = self.window_stack.iter().position(|w| *w == focused)
+        {
+            self.reveal(at);
+        }
     }
 
     /// Moves `window` to the back of the stack (last position).
@@ -199,6 +281,7 @@ impl PaneManager {
             self.view_start = self.view_start.saturating_sub(1);
         }
         if self.focused_window.as_ref() == Some(window) {
+            self.return_focus = None;
             // Focus the pane that took the sent pane's place.
             self.focused_window = self
                 .window_stack
@@ -208,6 +291,12 @@ impl PaneManager {
                 .copied();
         }
         self.clamp_view_start();
+        // Signal handlers read the focused slot without laying out first.
+        if let Some(focused) = self.focused_window
+            && let Some(at) = self.window_stack.iter().position(|w| *w == focused)
+        {
+            self.reveal(at);
+        }
     }
 
     /// Replaces `old` with `new` at the same position in the stack, preserving window state
@@ -215,7 +304,7 @@ impl PaneManager {
     ///
     /// A terminal closing gives back the preview it replaced, and that preview can be open
     /// elsewhere in the stack: it moves into `old`'s slot and keeps its own state, where
-    /// `push_window` would have brought it to the front of the view instead.
+    /// `push_window` would only scroll to it and leave it elsewhere.
     pub fn replace_window(&mut self, old: &Window, new: Window) {
         let Some(pos) = self.window_stack.iter().position(|w| w == old) else {
             return;
@@ -234,6 +323,9 @@ impl PaneManager {
             None => pos,
         };
         self.window_stack[pos] = new;
+        if self.return_focus.is_some_and(|(_, from)| from == *old) {
+            self.return_focus = None;
+        }
         let moved = self.window_states.remove(old);
         match (moved, self.window_states.contains_key(&new)) {
             (Some(_), true) => {}
@@ -246,7 +338,7 @@ impl PaneManager {
             (None, true) => {}
         }
         if self.focused_window.as_ref() == Some(old) {
-            self.focused_window = Some(new);
+            self.set_focus(new);
         }
         self.clamp_view_start();
     }
@@ -366,7 +458,7 @@ impl PaneManager {
             Some(next) if next < len => next,
             _ => return,
         };
-        self.focused_window = Some(self.window_stack[next]);
+        self.set_focus(self.window_stack[next]);
         self.reveal(next);
     }
 
@@ -1522,58 +1614,34 @@ mod tests {
     }
 
     #[test]
-    fn push_window_moves_existing_to_front() {
+    fn push_window_with_nothing_focused_goes_to_the_view_start() {
         let mut manager = PaneManager::new();
         manager.push_window(Window::Terminal(0));
         manager.push_window(Window::Terminal(1));
         manager.push_window(Window::Terminal(2));
+        let opened = vec![
+            Window::Terminal(2),
+            Window::Terminal(1),
+            Window::Terminal(0),
+        ];
+        assert_eq!(manager.window_stack, opened);
+
         manager.push_window(Window::Terminal(0));
+
         assert_eq!(
-            manager.window_stack,
-            vec![
-                Window::Terminal(0),
-                Window::Terminal(2),
-                Window::Terminal(1)
-            ]
+            manager.window_stack, opened,
+            "an open window keeps its place"
         );
     }
 
-    /// The view holds still when a window is pushed: the window comes to `view_start`, the
-    /// leftmost visible pane. With nothing scrolled that is the front of the stack.
     #[test]
-    fn push_window_brings_the_window_to_the_front_of_the_view() {
-        let mut manager = make_manager(&[
-            Window::Terminal(0),
-            Window::Terminal(1),
-            Window::Terminal(2),
-            Window::Terminal(3),
-        ]);
-        manager.set_view_start(2);
-
-        manager.push_window(Window::Terminal(3));
-
-        assert_eq!(
-            manager.window_stack,
-            vec![
-                Window::Terminal(0),
-                Window::Terminal(1),
-                Window::Terminal(3),
-                Window::Terminal(2)
-            ],
-            "the picked window takes the place of the leftmost visible pane"
-        );
-        assert_eq!(manager.view_start(), 2, "the view did not scroll");
-        assert_eq!(manager.slot_window(0), Some(Window::Terminal(3)));
-    }
-
-    #[test]
-    fn push_window_opens_a_new_window_at_the_front_of_the_view() {
+    fn push_window_opens_after_the_focused_column() {
         let mut manager = make_manager(&[
             Window::Terminal(0),
             Window::Terminal(1),
             Window::Terminal(2),
         ]);
-        manager.set_view_start(1);
+        manager.focused_window = Some(Window::Terminal(1));
 
         manager.push_window(Window::Terminal(9));
 
@@ -1581,18 +1649,35 @@ mod tests {
             manager.window_stack,
             vec![
                 Window::Terminal(0),
-                Window::Terminal(9),
                 Window::Terminal(1),
+                Window::Terminal(9),
                 Window::Terminal(2)
             ]
         );
-        assert_eq!(manager.view_start(), 1);
     }
 
-    /// A window scrolled off to the left is out of the view, not out of the stack: picking it
-    /// brings it over the hidden ones, which keep their order behind it.
     #[test]
-    fn push_window_keeps_the_windows_hidden_left_of_the_view() {
+    fn push_window_scrolls_to_an_existing_window_without_moving_it() {
+        let stack = [
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+            Window::Terminal(3),
+        ];
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, PaneSize::Full);
+        manager.relayout(size(80, 24));
+        manager.set_view_start(1);
+        manager.focused_window = Some(Window::Terminal(1));
+
+        manager.push_window(Window::Terminal(3));
+
+        assert_eq!(manager.window_stack, stack.to_vec());
+        assert_eq!(manager.view_start(), 3, "the view scrolls to the window");
+    }
+
+    #[test]
+    fn push_window_after_a_focused_window_hidden_left_of_the_view_reveals_it() {
         let mut manager = make_manager(&[
             Window::Terminal(0),
             Window::Terminal(1),
@@ -1600,27 +1685,83 @@ mod tests {
             Window::Terminal(3),
         ]);
         manager.set_view_start(2);
+        manager.focused_window = Some(Window::Terminal(0));
 
-        manager.push_window(Window::Terminal(0));
+        manager.push_window(Window::Terminal(9));
+
+        assert_eq!(manager.window_stack[0], Window::Terminal(0));
+        assert_eq!(manager.window_stack[1], Window::Terminal(9));
+        assert!(
+            manager.view_start() <= 1,
+            "the new pane is scrolled into view"
+        );
+    }
+
+    #[test]
+    fn push_window_of_the_focused_window_changes_nothing() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ]);
+        manager.set_view_start(1);
+        manager.focused_window = Some(Window::Terminal(2));
+
+        manager.push_window(Window::Terminal(2));
 
         assert_eq!(
             manager.window_stack,
             vec![
-                Window::Terminal(1),
                 Window::Terminal(0),
-                Window::Terminal(2),
-                Window::Terminal(3)
+                Window::Terminal(1),
+                Window::Terminal(2)
             ]
         );
+        assert_eq!(manager.view_start(), 1);
+    }
+
+    #[test]
+    fn opening_after_a_focused_column_left_of_the_view_reveals_it_from_a_mid_column_view() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+            Window::Terminal(3),
+            Window::Terminal(4),
+            Window::Terminal(5),
+        ]);
+        let sizes = [
+            PaneSize::Full,
+            PaneSize::Quarter,
+            PaneSize::Quarter,
+            PaneSize::Half,
+            PaneSize::Full,
+            PaneSize::Full,
+        ];
+        for (id, pane_size) in sizes.into_iter().enumerate() {
+            manager
+                .window_states
+                .get_mut(&Window::Terminal(id))
+                .unwrap()
+                .pane_size = pane_size;
+        }
+        manager.focused_window = None;
+        manager.relayout(size(80, 24));
+        manager.set_view_start(4);
+        manager.focused_window = Some(Window::Terminal(0));
+        manager
+            .window_states
+            .entry(Window::Terminal(9))
+            .or_default()
+            .pane_size = PaneSize::Half;
+
+        manager.push_window(Window::Terminal(9));
+
+        assert_eq!(manager.window_stack[1], Window::Terminal(9));
         assert_eq!(
             manager.view_start(),
             1,
-            "the view still shows the leftmost pane it did"
-        );
-        assert_eq!(
-            manager.slot_window(0),
-            Some(Window::Terminal(0)),
-            "and the picked window is its leftmost pane"
+            "the new pane's column is a column the view starts on"
         );
     }
 
@@ -1648,6 +1789,183 @@ mod tests {
             "focus takes the closed window's place, not the front of the stack"
         );
         assert!(!manager.window_states.contains_key(&Window::Terminal(1)));
+    }
+
+    fn opened_from_terminal_1() -> PaneManager {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ]);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(Window::Terminal(1));
+        manager.push_window(Window::Terminal(9));
+        manager.set_focus(Window::Terminal(9));
+        manager
+    }
+
+    #[test]
+    fn closing_an_opened_window_returns_to_the_pane_it_was_opened_from() {
+        let mut manager = opened_from_terminal_1();
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(1)));
+    }
+
+    #[test]
+    fn closing_an_opened_window_after_moving_focus_elsewhere_follows_the_slot() {
+        let mut manager = opened_from_terminal_1();
+        manager.set_focus(Window::Terminal(0));
+        manager.set_focus(Window::Terminal(9));
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(2)));
+    }
+
+    #[test]
+    fn closing_an_unrelated_window_leaves_focus_alone() {
+        let mut manager = opened_from_terminal_1();
+
+        manager.remove_window(&Window::Terminal(0));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(9)));
+    }
+
+    #[test]
+    fn closing_an_unrelated_window_keeps_the_return_for_the_opened_one() {
+        let mut manager = opened_from_terminal_1();
+        manager.remove_window(&Window::Terminal(0));
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(1)));
+    }
+
+    #[test]
+    fn closing_an_opened_window_scrolls_back_to_the_pane_it_returns_to() {
+        let mut manager = opened_from_terminal_1();
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(1)));
+        assert_eq!(
+            manager.view_start(),
+            1,
+            "the view shows the returned-to pane"
+        );
+    }
+
+    #[test]
+    fn closing_a_focused_window_by_the_slot_rule_scrolls_to_the_new_focus() {
+        let stack: Vec<Window> = (0..8).map(Window::Terminal).collect();
+        let mut manager = make_manager(&stack);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(Window::Terminal(7));
+
+        manager.remove_window(&Window::Terminal(7));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(6)));
+        assert!(
+            manager.view_start() > 0,
+            "the view follows focus to the off-screen pane"
+        );
+    }
+
+    #[test]
+    fn focusing_an_open_window_does_not_make_closing_it_return_focus() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ]);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(Window::Terminal(0));
+        manager.push_window(Window::Terminal(1));
+        manager.set_focus(Window::Terminal(1));
+
+        manager.remove_window(&Window::Terminal(1));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(2)));
+    }
+
+    #[test]
+    fn closing_an_opened_window_that_is_not_focused_leaves_the_view_alone() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+            Window::Terminal(3),
+        ]);
+        manager.focused_window = Some(Window::Terminal(1));
+        manager.push_window(Window::Terminal(9));
+        manager.focused_window = Some(Window::Terminal(0));
+        manager.set_view_start(2);
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(0)));
+        assert_eq!(manager.view_start(), 2);
+    }
+
+    #[test]
+    fn sending_an_opened_window_to_the_back_forgets_where_it_came_from() {
+        let mut manager = opened_from_terminal_1();
+        manager.send_to_back(&Window::Terminal(9));
+        manager.set_focus(Window::Terminal(9));
+
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(2)));
+    }
+
+    #[test]
+    fn closing_the_pane_a_window_was_opened_from_forgets_it() {
+        let mut manager = make_manager(&[Window::Terminal(0)]);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(Window::Terminal(0));
+        manager.push_window(Window::Terminal(1));
+        manager.set_focus(Window::Terminal(1));
+        manager.push_window(Window::Terminal(2));
+
+        manager.remove_window(&Window::Terminal(1));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(2)));
+        assert_eq!(manager.return_focus, None);
+    }
+
+    #[test]
+    fn replacing_the_pane_a_window_was_opened_from_forgets_it() {
+        let preview = Window::FilePreview(crate::loader::FileKey(1));
+        let mut manager = make_manager(&[preview, Window::Terminal(0)]);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(preview);
+        manager.push_window(Window::Terminal(9));
+        manager.set_focus(Window::Terminal(9));
+
+        manager.replace_window(&preview, Window::Terminal(5));
+        manager.replace_window(&Window::Terminal(5), preview);
+        manager.remove_window(&Window::Terminal(9));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(0)));
+    }
+
+    #[test]
+    fn opening_after_the_last_column_appends_and_slides_the_view_to_it() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ]);
+        set_all_pane_sizes(&mut manager, PaneSize::Full);
+        manager.relayout(size(80, 24));
+        manager.focused_window = Some(Window::Terminal(2));
+
+        manager.push_window(Window::Terminal(9));
+
+        assert_eq!(manager.window_stack.last(), Some(&Window::Terminal(9)));
+        assert_eq!(manager.view_start(), 3, "the view slides to the new pane");
     }
 
     /// With the view scrolled, the front of the stack is off screen: focus must fall on a
@@ -1739,6 +2057,24 @@ mod tests {
     }
 
     #[test]
+    fn send_to_back_scrolls_to_the_pane_that_takes_the_focus() {
+        let stack: Vec<Window> = (0..6).map(Window::Report).collect();
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, PaneSize::Full);
+        manager.relayout(size(200, 24));
+        manager.focused_window = Some(Window::Report(5));
+        manager.set_view_start(5);
+
+        manager.send_to_back(&Window::Report(5));
+
+        assert_eq!(manager.focused_window, Some(Window::Report(4)));
+        assert!(
+            manager.focused_slot().is_some(),
+            "the new focus is on screen"
+        );
+    }
+
+    #[test]
     fn layout_zero_surface_returns_empty() {
         let manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         let slots = manager.layout(size(0, 0));
@@ -1807,8 +2143,8 @@ mod tests {
         assert_eq!(slots.len(), MAX_PANES);
     }
 
-    /// A terminal closing gives its preview back in the place it replaced, not at the front of
-    /// the view: `push_window` would move it over the hidden windows instead.
+    /// A terminal closing gives its preview back in the place it replaced, not after the
+    /// focused column where `push_window` would open it.
     #[test]
     fn replacing_a_window_puts_it_back_in_its_place() {
         let preview = Window::FilePreview(crate::loader::FileKey(1));

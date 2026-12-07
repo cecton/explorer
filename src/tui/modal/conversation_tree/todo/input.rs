@@ -616,14 +616,14 @@ mod tests {
         open_panel(&mut state);
         send(&mut state, &mut component, character('n'));
         assert_eq!(state.modal, None);
-        let Some(Window::Todo(root)) = state.pane_manager.focused_window else {
+        let Some(Window::Todo(root)) = state.pane_manager.focused_window() else {
             panic!("a draft window is focused");
         };
         assert_eq!(state.todo_drafts[&root].parent, None);
 
         open_panel(&mut state);
         send(&mut state, &mut component, character('N'));
-        let Some(Window::Todo(child)) = state.pane_manager.focused_window else {
+        let Some(Window::Todo(child)) = state.pane_manager.focused_window() else {
             panic!("a draft window is focused");
         };
         assert_eq!(state.todo_drafts[&child].parent.as_ref(), Some(&ids[0]));
@@ -749,7 +749,7 @@ mod tests {
             .map(|(id, _)| *id)
             .unwrap();
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::Todo(window))
         );
     }

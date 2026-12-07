@@ -336,8 +336,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                 key: Key::SpecialKey(SpecialKey::Backspace),
             }) = input_event
             {
-                state.pane_manager.send_to_back(&window);
-                state.mark_session_dirty();
+                crate::tui::focus::send_to_back(state, window);
                 return Ok(EventPropagation::ConsumedRender);
             }
 
@@ -901,7 +900,7 @@ mod tests {
         let id = [7u8; 20];
         let mut state = AppState::blank_for_test();
         state.pane_manager.push_window(Window::CommitDiff(id));
-        state.pane_manager.focused_window = Some(Window::CommitDiff(id));
+        state.pane_manager.set_focus(Window::CommitDiff(id));
         state.commit_diffs.finish(
             id,
             Ok(Arc::new(CommitDiff {

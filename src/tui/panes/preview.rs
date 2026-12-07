@@ -936,8 +936,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 key: Key::SpecialKey(SpecialKey::Backspace),
             }) = input_event
             {
-                global_data.state.pane_manager.send_to_back(&window);
-                global_data.state.mark_session_dirty();
+                crate::tui::focus::send_to_back(&mut global_data.state, window);
                 return Ok(EventPropagation::ConsumedRender);
             }
 

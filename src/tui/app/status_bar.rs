@@ -177,7 +177,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
         )
     } else {
         let pane = {
-            let rest: &'static str = match state.pane_manager.focused_window.as_ref() {
+            let rest: &'static str = match state.pane_manager.focused_window().as_ref() {
                 Some(Window::FilePreview(key)) if state.is_markdown(*key) => {
                     "e:Edit  m:Rendered/Source  Bksp:Send to back  ::Command"
                 }
@@ -218,8 +218,10 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 Some(Window::Terminal(_)) | None => "",
             };
             // Global shortcuts.
-            if (!matches!(state.pane_manager.focused_window, Some(Window::Terminal(_)))
-                || !state.terminal_grabbed)
+            if (!matches!(
+                state.pane_manager.focused_window(),
+                Some(Window::Terminal(_))
+            ) || !state.terminal_grabbed)
                 && !state.mouse_drag_active
             {
                 Cow::Owned(format!(
@@ -271,7 +273,7 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
             RowTarget::Queued { window, .. } => window_endpoint(window),
         };
     }
-    match state.pane_manager.focused_window.as_ref()? {
+    match state.pane_manager.focused_window().as_ref()? {
         Window::Discussion(id) => window_endpoint(id),
         _ => None,
     }
@@ -379,7 +381,7 @@ mod tests {
     fn a_todo_window_with_an_armed_delete_says_what_the_next_key_does() {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::default();
-        state.pane_manager.focused_window = Some(Window::Todo(7));
+        state.pane_manager.set_focus(Window::Todo(7));
         let mut shown = crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
         state.todo_windows.insert(7, shown.clone());
         assert!(!super::hints(&state).1.contains("Cancel"));

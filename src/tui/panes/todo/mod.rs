@@ -529,7 +529,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::SpecialKey(SpecialKey::Backspace),
                 }) => {
-                    state.pane_manager.send_to_back(&window);
+                    crate::tui::focus::send_to_back(state, window);
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(
@@ -973,7 +973,7 @@ mod tests {
         assert_ne!(first, other);
         assert_eq!(TodoComponent::open(&mut f.state, parent), first);
         assert_eq!(
-            f.state.pane_manager.focused_window,
+            f.state.pane_manager.focused_window(),
             Some(Window::Todo(first))
         );
         assert_eq!(f.state.todo_windows.len(), 2);

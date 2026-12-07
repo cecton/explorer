@@ -787,6 +787,46 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn opening_a_node_puts_its_pane_after_the_column_that_was_focused() {
+        use crate::tui::modal::Modal;
+        use crate::tui::modal::conversation_tree::test_support::tree_with;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let (_tmp, tree) = tree_with(&["a1"]);
+        let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
+        *state.conversations.write() = tree;
+        for report in 1..=3 {
+            crate::tui::focus::focus_window(&mut state, Window::Report(report));
+        }
+        state.pane_manager.set_focus(Window::Report(2));
+        Modal::open(&mut state, Modal::ConversationTree);
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(8);
+        let mut component = ConversationTreeComponent::new();
+
+        component.handle(
+            &mut state,
+            main_tx,
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::SpecialKey(SpecialKey::Enter),
+            }),
+        );
+
+        assert_eq!(
+            state.pane_manager.window_stack,
+            vec![
+                Window::Report(1),
+                Window::Report(2),
+                Window::Discussion(0),
+                Window::Report(3)
+            ]
+        );
+        assert_eq!(
+            state.pane_manager.focused_window(),
+            Some(Window::Discussion(0))
+        );
+    }
+
     #[test]
     fn thread_end_is_the_last_reply_before_a_leaf_or_a_fork() {
         use crate::conversation::NodeId;
@@ -944,7 +984,7 @@ mod panel_tests {
         state.modal_origin = Some(Window::Report(1));
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, None);
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(1)));
+        assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(1)));
     }
 
     #[test]
@@ -1217,7 +1257,7 @@ mod panel_tests {
         assert_eq!(state.modal, Some(Modal::ConversationTree));
         send(&mut state, &mut tree, press(0, 1));
         assert_eq!(state.modal, None);
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(1)));
+        assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(1)));
     }
 
     /// A panel of `names` over a 20x10 surface, rendered once so the tree knows where its

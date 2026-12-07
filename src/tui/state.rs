@@ -1129,7 +1129,9 @@ impl Debug for AppState {
         write!(
             f,
             "AppState {{ files: {}, stack: {:?}, focused: {:?} }}",
-            count, self.pane_manager.window_stack, self.pane_manager.focused_window
+            count,
+            self.pane_manager.window_stack,
+            self.pane_manager.focused_window()
         )
     }
 }

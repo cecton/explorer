@@ -83,7 +83,7 @@ impl Modal {
             Self::revert_previewed_theme(state);
         }
         if state.modal.is_none() {
-            state.modal_origin = state.pane_manager.focused_window;
+            state.modal_origin = state.pane_manager.focused_window();
         }
         state.modal = Some(modal);
         state.terminal_grabbed = false;
@@ -116,8 +116,8 @@ impl Modal {
         if !state.pane_manager.window_stack.contains(&origin) {
             return;
         }
-        let old = state.pane_manager.focused_window;
-        state.pane_manager.focused_window = Some(origin);
+        let old = state.pane_manager.focused_window();
+        state.pane_manager.set_focus(origin);
         crate::tui::focus::refocus(state, old);
     }
 }
@@ -869,7 +869,7 @@ mod tests {
         assert_eq!(state.theme_picker.query.text(), "x");
         assert_eq!(state.modal, Some(Modal::ThemePicker));
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::Report(0)),
             "a pane key never reaches the panes"
         );
@@ -882,7 +882,7 @@ mod tests {
         );
         assert!(state.modal.is_none(), "Esc is the only way out");
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::Report(0)),
             "the keyboard goes back to the window it came from"
         );
@@ -942,7 +942,7 @@ mod tests {
         Modal::close(&mut state);
 
         assert!(state.modal.is_none());
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
+        assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(0)));
         assert!(state.modal_origin.is_none());
         assert!(state.modal_area.is_none());
     }
@@ -956,10 +956,10 @@ mod tests {
         crate::tui::focus::focus_window(&mut state, Window::Report(0));
         Modal::open(&mut state, Modal::WindowPicker);
         state.pane_manager.remove_window(&Window::Report(0));
-        let focused = state.pane_manager.focused_window;
+        let focused = state.pane_manager.focused_window();
         Modal::close(&mut state);
 
-        assert_eq!(state.pane_manager.focused_window, focused);
+        assert_eq!(state.pane_manager.focused_window(), focused);
     }
 
     #[test]

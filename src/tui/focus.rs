@@ -1,12 +1,12 @@
-/// Focuses `window`: brings it to the front, tells a terminal it lost or gained focus,
-/// and applies the grab rule.
+/// Focuses `window`: opens it after the focused column, or scrolls to it when it is already
+/// open (`push_window`), tells a terminal it lost or gained focus, and applies the grab rule.
 pub(crate) fn focus_window(
     state: &mut crate::tui::state::AppState,
     window: crate::tui::pane_manager::Window,
 ) {
-    let old = state.pane_manager.focused_window;
+    let old = state.pane_manager.focused_window();
     state.pane_manager.push_window(window);
-    state.pane_manager.focused_window = Some(window);
+    state.pane_manager.set_focus(window);
     notify_terminal_focus_change(state, old, Some(window));
     sync_terminal_grabbed(state);
 }
@@ -22,8 +22,8 @@ pub(crate) fn refocus(
     state: &mut crate::tui::state::AppState,
     old: Option<crate::tui::pane_manager::Window>,
 ) {
-    notify_terminal_focus_change(state, old, state.pane_manager.focused_window);
-    if state.pane_manager.focused_window != old {
+    notify_terminal_focus_change(state, old, state.pane_manager.focused_window());
+    if state.pane_manager.focused_window() != old {
         state.terminal_grabbed = false;
     }
 }
@@ -34,8 +34,19 @@ pub(crate) fn focus_pointer(
     state: &mut crate::tui::state::AppState,
     old: Option<crate::tui::pane_manager::Window>,
 ) {
-    notify_terminal_focus_change(state, old, state.pane_manager.focused_window);
+    notify_terminal_focus_change(state, old, state.pane_manager.focused_window());
     sync_terminal_grabbed(state);
+}
+
+/// Every send to the back goes through here: the focus move it can cause needs `refocus`.
+pub(crate) fn send_to_back(
+    state: &mut crate::tui::state::AppState,
+    window: crate::tui::pane_manager::Window,
+) {
+    let old = state.pane_manager.focused_window();
+    state.pane_manager.send_to_back(&window);
+    refocus(state, old);
+    state.mark_session_dirty();
 }
 
 /// Closes `window` for good: kills a terminal's process, restores the preview it
@@ -45,7 +56,7 @@ pub(crate) fn close_window(
     window: crate::tui::pane_manager::Window,
 ) {
     use crate::tui::pane_manager::Window;
-    let old = state.pane_manager.focused_window;
+    let old = state.pane_manager.focused_window();
     match window {
         // `close_terminal` is the whole teardown, refocusing included.
         Window::Terminal(id) => {
@@ -90,7 +101,7 @@ pub(crate) fn close_window(
 pub(crate) fn close_terminal(state: &mut crate::tui::state::AppState, id: usize) {
     use crate::tui::pane_manager::Window;
     let window = Window::Terminal(id);
-    let old = state.pane_manager.focused_window;
+    let old = state.pane_manager.focused_window();
     match state.terminal_to_preview.remove(&id) {
         Some(file_key) => state
             .pane_manager
@@ -98,7 +109,7 @@ pub(crate) fn close_terminal(state: &mut crate::tui::state::AppState, id: usize)
         None => state.pane_manager.remove_window(&window),
     }
     // Before the pane is dropped: the escape goes out through its PTY.
-    notify_terminal_focus_change(state, old, state.pane_manager.focused_window);
+    notify_terminal_focus_change(state, old, state.pane_manager.focused_window());
     if let Some(pane) = state.terminal_panes.remove(&id) {
         let mut p = pane.lock();
         if let Some(mut killer) = p.child_killer.take() {
@@ -107,7 +118,7 @@ pub(crate) fn close_terminal(state: &mut crate::tui::state::AppState, id: usize)
     }
     // Closing a terminal is not the user picking a new one: the terminal focus falls onto
     // is left ungrabbed, and a background close leaves the focused one as it was.
-    if state.pane_manager.focused_window != old {
+    if state.pane_manager.focused_window() != old {
         state.terminal_grabbed = false;
     }
 }
@@ -116,7 +127,7 @@ pub(crate) fn close_terminal(state: &mut crate::tui::state::AppState, id: usize)
 /// ungrabs it.
 fn sync_terminal_grabbed(state: &mut crate::tui::state::AppState) {
     use crate::tui::pane_manager::Window;
-    state.terminal_grabbed = match state.pane_manager.focused_window {
+    state.terminal_grabbed = match state.pane_manager.focused_window() {
         Some(Window::Terminal(id)) => state
             .with_terminal(id, |pane| pane.scroll_offset == 0)
             .unwrap_or(false),
@@ -189,7 +200,7 @@ mod tests {
         state
             .pane_manager
             .replace_window(&Window::FilePreview(key), Window::Terminal(id));
-        state.pane_manager.focused_window = Some(Window::Terminal(id));
+        state.pane_manager.set_focus(Window::Terminal(id));
         refocus(state, Some(Window::FilePreview(key)));
         state.terminal_grabbed = true;
     }
@@ -214,7 +225,7 @@ mod tests {
                 .window_stack
                 .contains(&Window::FilePreview(key))
         );
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
+        assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(0)));
         assert!(!state.terminal_grabbed);
         assert!(state.session_dirty);
     }
@@ -298,8 +309,8 @@ mod tests {
         insert_terminal(&mut state, 0, 0);
         state.pane_manager.push_window(Window::Terminal(0));
 
-        let old = state.pane_manager.focused_window;
-        state.pane_manager.focused_window = Some(Window::Terminal(0));
+        let old = state.pane_manager.focused_window();
+        state.pane_manager.set_focus(Window::Terminal(0));
         refocus(&mut state, old);
 
         assert!(
@@ -317,8 +328,8 @@ mod tests {
         insert_terminal(&mut state, 0, 0);
         state.pane_manager.push_window(Window::Terminal(0));
 
-        let old = state.pane_manager.focused_window;
-        state.pane_manager.focused_window = Some(Window::Terminal(0));
+        let old = state.pane_manager.focused_window();
+        state.pane_manager.set_focus(Window::Terminal(0));
         focus_pointer(&mut state, old);
         assert!(
             state.terminal_grabbed,
@@ -329,8 +340,8 @@ mod tests {
         focus_window(&mut scrolled, Window::Report(0));
         insert_terminal(&mut scrolled, 1, 4);
         scrolled.pane_manager.push_window(Window::Terminal(1));
-        let old = scrolled.pane_manager.focused_window;
-        scrolled.pane_manager.focused_window = Some(Window::Terminal(1));
+        let old = scrolled.pane_manager.focused_window();
+        scrolled.pane_manager.set_focus(Window::Terminal(1));
         focus_pointer(&mut scrolled, old);
         assert!(
             !scrolled.terminal_grabbed,
@@ -348,13 +359,16 @@ mod tests {
         state.pane_manager.push_window(Window::Terminal(1));
         state.pane_manager.push_window(Window::Terminal(0));
         // Focus arrived at terminal 1 the way Tab leaves it: focused, not grabbed.
-        state.pane_manager.focused_window = Some(Window::Terminal(1));
+        state.pane_manager.set_focus(Window::Terminal(1));
         refocus(&mut state, Some(Window::Terminal(0)));
         assert!(!state.terminal_grabbed);
 
         close_terminal(&mut state, 0);
 
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Terminal(1)));
+        assert_eq!(
+            state.pane_manager.focused_window(),
+            Some(Window::Terminal(1))
+        );
         assert!(
             !state.terminal_grabbed,
             "a background terminal ending does not grab the focused one"
@@ -370,16 +384,42 @@ mod tests {
         insert_terminal(&mut state, 1, 0);
         state.pane_manager.push_window(Window::Terminal(1));
         state.pane_manager.push_window(Window::Terminal(0));
-        state.pane_manager.focused_window = Some(Window::Terminal(0));
+        state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
 
-        state.pane_manager.focused_window = Some(Window::Terminal(1));
+        state.pane_manager.set_focus(Window::Terminal(1));
         refocus(&mut state, Some(Window::Terminal(0)));
 
         assert!(
             !state.terminal_grabbed,
             "a terminal focus moved to does not keep the previous one's grab"
         );
+    }
+
+    /// Backspace in any pane goes through `send_to_back`: the terminal that takes the sent
+    /// pane's place is one focus arrives at, so it does not inherit the grab.
+    #[test]
+    fn sending_a_grabbed_terminal_back_does_not_grab_the_next() {
+        let mut state = AppState::blank_for_test();
+        insert_terminal(&mut state, 0, 0);
+        insert_terminal(&mut state, 1, 0);
+        state.pane_manager.push_window(Window::Terminal(1));
+        state.pane_manager.push_window(Window::Terminal(0));
+        state.pane_manager.set_focus(Window::Terminal(0));
+        state.terminal_grabbed = true;
+
+        send_to_back(&mut state, Window::Terminal(0));
+
+        assert_eq!(
+            state.pane_manager.window_stack,
+            vec![Window::Terminal(1), Window::Terminal(0)]
+        );
+        assert_eq!(
+            state.pane_manager.focused_window(),
+            Some(Window::Terminal(1))
+        );
+        assert!(!state.terminal_grabbed);
+        assert!(state.session_dirty);
     }
 
     /// Focus falling from a grabbed terminal onto another is the same arrival as Tab: the
@@ -391,12 +431,15 @@ mod tests {
         insert_terminal(&mut state, 1, 0);
         state.pane_manager.push_window(Window::Terminal(1));
         state.pane_manager.push_window(Window::Terminal(0));
-        state.pane_manager.focused_window = Some(Window::Terminal(0));
+        state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
 
         close_terminal(&mut state, 0);
 
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Terminal(1)));
+        assert_eq!(
+            state.pane_manager.focused_window(),
+            Some(Window::Terminal(1))
+        );
         assert!(
             !state.terminal_grabbed,
             "the terminal focus fell onto is not grabbed"
@@ -409,7 +452,10 @@ mod tests {
         let key = FileKey(3);
         state.pane_manager.push_window(Window::FilePreview(key));
         open_editor_terminal(&mut state, 0, key);
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Terminal(0)));
+        assert_eq!(
+            state.pane_manager.focused_window(),
+            Some(Window::Terminal(0))
+        );
 
         close_terminal(&mut state, 0);
 
@@ -427,7 +473,7 @@ mod tests {
                 .contains(&Window::Terminal(0))
         );
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::FilePreview(key))
         );
         assert!(!state.terminal_grabbed);
@@ -448,7 +494,7 @@ mod tests {
                 .window_stack
                 .contains(&Window::Terminal(0))
         );
-        assert_eq!(state.pane_manager.focused_window, Some(Window::Report(0)));
+        assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(0)));
         assert!(!state.terminal_grabbed);
     }
 
@@ -468,7 +514,7 @@ mod tests {
             Some(&Window::FilePreview(key))
         );
         assert_eq!(
-            state.pane_manager.focused_window,
+            state.pane_manager.focused_window(),
             Some(Window::FilePreview(key))
         );
         assert!(state.terminal_panes.is_empty());
