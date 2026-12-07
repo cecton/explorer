@@ -10,7 +10,6 @@ no migration or backward-compatibility code. `README.md` describes the features.
   **Never run `rustup`.**
 - `vendor/r3bl-open-core` is a git submodule (the TUI framework, a fork). Never build,
   format or lint it on its own; work on it only when asked.
-- `Cargo.toml` patches `proc-macro2` from git for a nightly breakage; leave it alone.
 
 ## Commands
 
