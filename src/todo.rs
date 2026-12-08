@@ -380,7 +380,8 @@ fn next_revision() -> u64 {
 
 #[derive(Clone, Debug)]
 pub struct TodoStore {
-    dir: Option<camino::Utf8PathBuf>,
+    /// Empty when there is no data directory: the store is then empty and refuses writes.
+    dir: camino::Utf8PathBuf,
     items: HashMap<TodoId, Item>,
     /// Oldest first.
     roots: Vec<TodoId>,
@@ -391,7 +392,7 @@ pub struct TodoStore {
 impl Default for TodoStore {
     fn default() -> Self {
         Self {
-            dir: None,
+            dir: camino::Utf8PathBuf::new(),
             items: HashMap::new(),
             roots: Vec::new(),
             by_node: HashMap::new(),
@@ -414,7 +415,7 @@ fn read_trimmed(dir: &camino::Utf8Path, name: &str) -> String {
 impl TodoStore {
     pub fn load(dir: &camino::Utf8Path) -> Self {
         let mut store = Self {
-            dir: Some(dir.to_owned()),
+            dir: dir.to_owned(),
             ..Self::default()
         };
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -508,12 +509,6 @@ impl TodoStore {
         stale
     }
 
-    /// Whether the list has been read from disk: before that it is empty, not missing
-    /// items.
-    pub fn is_loaded(&self) -> bool {
-        self.dir.is_some()
-    }
-
     pub fn items(&self) -> impl Iterator<Item = (&TodoId, &Item)> {
         self.items.iter()
     }
@@ -527,10 +522,10 @@ impl TodoStore {
     }
 
     fn item_dir(&self, id: &TodoId) -> Result<camino::Utf8PathBuf, Error> {
-        self.dir
-            .as_ref()
-            .map(|dir| dir.join(id.as_str()))
-            .ok_or_else(|| Error::Refused("the todo list has not loaded yet".to_string()))
+        if self.dir.as_str().is_empty() {
+            return Err(Error::Refused("no todo directory".to_string()));
+        }
+        Ok(self.dir.join(id.as_str()))
     }
 
     pub fn body(&self, id: &TodoId) -> String {
@@ -1977,7 +1972,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_created_without_a_title_a_known_parent_or_a_loaded_store() {
+    fn nothing_is_created_without_a_title_a_known_parent_or_a_directory() {
         let (_tmp, mut store) = store();
         assert!(store.create(NOON, &new("  "), &Origin::user()).is_err());
         let ghost = TodoId::new("todo-1999-01-01-00-00");
@@ -1987,8 +1982,12 @@ mod tests {
         };
         assert!(store.create(NOON, &orphan, &Origin::user()).is_err());
         assert!(store.set_title(&ghost, "x", &Origin::user(), NOON).is_err());
-        let mut unloaded = TodoStore::default();
-        assert!(unloaded.create(NOON, &new("t"), &Origin::user()).is_err());
+        let mut without_dir = TodoStore::default();
+        assert!(
+            without_dir
+                .create(NOON, &new("t"), &Origin::user())
+                .is_err()
+        );
     }
 
     #[test]
@@ -2082,7 +2081,7 @@ mod tests {
                 .iter()
                 .any(|e| e == "status backlog -> todo: real really")
         );
-        let loaded = TodoStore::load(store.dir.as_ref().unwrap());
+        let loaded = TodoStore::load(&store.dir);
         assert_eq!(loaded.item(&id).unwrap().summary, "other");
         assert_eq!(loaded.body(&id), "another body");
     }

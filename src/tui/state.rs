@@ -85,8 +85,6 @@ pub struct TreeViewState {
     pub expanded: HashSet<crate::conversation::NodeId>,
     /// Node a first `d` marked for deletion; a second one on it deletes.
     pub armed_delete: Option<crate::conversation::NodeId>,
-    /// False until the startup load of the tree has finished.
-    pub loaded: bool,
     /// Last failure to report in the status bar, cleared by the next key.
     pub notice: Option<String>,
     /// The `/` filter: while it holds a word, the window lists the matching nodes flat.
@@ -100,6 +98,8 @@ pub struct TreeViewState {
     /// Nodes whose title and summary are being asked again after the cursor landed on them.
     pub retitling: HashSet<crate::conversation::NodeId>,
     pub scroll: crate::tui::widgets::scrollbar::Scroll,
+    /// Applied by the next paint with rows: only that paint knows where the rows fall.
+    pub center_selection: bool,
 }
 
 impl TreeViewState {
@@ -771,9 +771,9 @@ pub struct AppState {
     pub commit_headers: CommitCache<Arc<crate::git::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.
     pub terminal_to_preview: HashMap<usize, crate::loader::FileKey>,
-    /// Agent conversation tree, shared with the background task that loads it.
+    /// Agent conversation tree, read at startup.
     pub conversations: Arc<parking_lot::RwLock<crate::conversation::ConversationTree>>,
-    /// The repository's personal todo list, shared with the background task that loads it.
+    /// The repository's personal todo list, read at startup.
     pub todos: Arc<parking_lot::RwLock<crate::todo::TodoStore>>,
     pub tree_view: TreeViewState,
     /// Which list the conversation panel shows; kept between openings.

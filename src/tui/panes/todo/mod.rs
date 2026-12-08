@@ -226,15 +226,12 @@ impl TodoComponent {
     }
 
     /// Closes the windows of items the list does not hold: ones restored from a session
-    /// after the item's directory went away, and ones whose item was just deleted. A loaded
-    /// list that lacks one will not gain it back.
+    /// after the item's directory went away, and ones whose item was just deleted. A list
+    /// that lacks one will not gain it back.
     pub(crate) fn todos_changed(state: &mut crate::tui::state::AppState) {
         use crate::tui::pane_manager::Window;
         let missing: Vec<usize> = {
             let store = state.todos.read();
-            if !store.is_loaded() {
-                return;
-            }
             state
                 .todo_windows
                 .iter()
@@ -255,9 +252,6 @@ impl TodoComponent {
         let mut dropped = false;
         {
             let store = state.todos.read();
-            if !store.is_loaded() {
-                return;
-            }
             for (todo, highlights) in &mut state.todo_highlights {
                 let item = store.item(todo);
                 let body = (!highlights.body.ranges.is_empty()).then(|| store.body(todo));
@@ -645,10 +639,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 return Ok(());
             };
             let Some(layout) = shown.layout.as_ref() else {
-                // Before the list loads, no item is found yet: nothing is missing.
-                if !state.todos.read().is_loaded() {
-                    return Ok(());
-                }
                 let style = state.theme.ui.dim.on(state.theme.ui.background);
                 let mut ops = RenderOpIRVec::new();
                 ops += RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(0));
@@ -1120,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn highlights_restored_over_a_changed_text_are_dropped_with_the_list_loaded() {
+    fn highlights_restored_over_a_changed_text_are_dropped_by_todos_changed() {
         let mut f = fixture();
         let parent = f.parent.clone();
         let id = laid_out(&mut f, &parent);
@@ -1361,21 +1351,13 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_list_closes_the_windows_of_missing_items_and_an_unloaded_one_none() {
+    fn the_list_closes_the_windows_of_missing_items() {
         use crate::tui::pane_manager::Window;
         let mut f = fixture();
         let ghost = crate::todo::TodoId::new("todo-1999-01-01-00-00");
         let parent = f.parent.clone();
         let kept = TodoComponent::open(&mut f.state, parent);
         let lost = TodoComponent::open(&mut f.state, ghost);
-        let saved = std::mem::take(&mut *f.state.todos.write());
-        TodoComponent::todos_changed(&mut f.state);
-        assert_eq!(
-            f.state.todo_windows.len(),
-            2,
-            "nothing is lost before the load"
-        );
-        *f.state.todos.write() = saved;
         TodoComponent::todos_changed(&mut f.state);
         assert!(f.state.todo_windows.contains_key(&kept));
         assert!(!f.state.todo_windows.contains_key(&lost));

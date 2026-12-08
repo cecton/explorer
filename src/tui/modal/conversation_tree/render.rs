@@ -477,9 +477,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let mut render_ops = RenderOpIRVec::new();
 
         if rows.is_empty() {
-            let message = if !state.tree_view.loaded {
-                "Loading conversations…"
-            } else if filtering {
+            let message = if filtering {
                 "No matches"
             } else {
                 "(no conversations)"
@@ -512,7 +510,16 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         state.tree_view.scroll.scroll_max = lines.len();
         state.tree_view.scroll.clamp();
         let mut scroll = state.tree_view.scroll.offset;
-        if self.shown_selection != selected_target && total_rows > 0 {
+        if state.tree_view.center_selection && total_rows > 0 {
+            let (start, end) = selected_span;
+            let middle = (start + end) / 2;
+            scroll = middle
+                .saturating_sub(total_rows / 2)
+                .min(state.tree_view.scroll.max_offset());
+            state.tree_view.scroll.offset = scroll;
+            self.shown_selection = selected_target.clone();
+            state.tree_view.center_selection = false;
+        } else if self.shown_selection != selected_target && total_rows > 0 {
             let (start, end) = selected_span;
             if end > scroll + total_rows {
                 scroll = end - total_rows;
@@ -610,7 +617,6 @@ mod tests {
     fn data_over(tree: crate::conversation::ConversationTree, rows: usize) -> Data {
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.conversations.write() = tree;
-        state.tree_view.loaded = true;
         state.tree_view.scroll.page_size = rows;
         state.tree_view.scroll.scroll_max = 100;
         crate::tui::test_support::global_data(state)
@@ -689,10 +695,6 @@ mod tests {
         let (_tmp, tree) = tree_of(&[]);
         let mut data = data_over(tree, 4);
         let mut component = component();
-        data.state.tree_view.loaded = false;
-        let screen = frame(&mut component, &mut data, 30, 4);
-        assert_eq!(screen.texts(), ["Loading conversations…", "", "", ""]);
-        data.state.tree_view.loaded = true;
         let screen = frame(&mut component, &mut data, 30, 4);
         assert_eq!(screen.texts(), ["(no conversations)", "", "", ""]);
         let pane_bg = data.state.theme.ui.background.tui();

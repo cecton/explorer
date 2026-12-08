@@ -133,12 +133,6 @@ pub(super) fn handle(
                 state.commit_headers.finish(*id, result.clone());
                 crate::tui::panes::git_log::list::prune_commit_caches(state);
             }
-            AppSignal::ConversationsLoaded => {
-                crate::tui::modal::conversation_tree::conversations_loaded(
-                    state,
-                    global_data.main_thread_channel_sender.clone(),
-                );
-            }
             AppSignal::TodosChanged => {
                 crate::tui::panes::todo::TodoComponent::todos_changed(state);
                 crate::tui::panes::todo::TodoComponent::refresh_summaries(

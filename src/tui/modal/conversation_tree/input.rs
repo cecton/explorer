@@ -399,7 +399,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     }
 
     /// Selects `target` for the unfiltered tree, opening the folds that hide its node.
-    fn reveal(state: &mut crate::tui::state::AppState, target: crate::tui::state::RowTarget) {
+    pub(super) fn reveal(
+        state: &mut crate::tui::state::AppState,
+        target: crate::tui::state::RowTarget,
+    ) {
         if let Some(id) = target.node() {
             let folds = state.conversations.read().folds_on_the_way(id);
             state

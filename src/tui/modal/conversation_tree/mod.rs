@@ -214,7 +214,6 @@ pub(crate) fn conversations_loaded(
 ) {
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::discussion::DiscussionComponent;
-    state.tree_view.loaded = true;
     let tree = std::sync::Arc::clone(&state.conversations);
     let tree = tree.read();
     state
@@ -403,11 +402,37 @@ impl Panel {
 /// before a close must not survive into the next opening.
 pub(crate) fn open(state: &mut crate::tui::state::AppState, mode: crate::tui::state::TreeMode) {
     use crate::tui::modal::Modal;
+    use crate::tui::state::TreeMode;
     state.tree_view.armed_delete = None;
     state.todo_view.armed_delete = None;
     state.tree_view.notice = None;
     state.tree_mode = mode;
+    if mode == TreeMode::Conversations {
+        reveal_focused_conversation(state);
+    }
     Modal::open(state, Modal::ConversationTree);
+}
+
+/// A held filter lists matches flat and might not contain the node, so it is dropped here.
+fn reveal_focused_conversation(state: &mut crate::tui::state::AppState) {
+    use crate::tui::pane_manager::Window;
+    use crate::tui::state::RowTarget;
+    let Some(Window::Discussion(window)) = state.pane_manager.focused_window() else {
+        return;
+    };
+    let Some(id) = state
+        .discussions
+        .get(&window)
+        .and_then(|discussion| discussion.node.clone())
+    else {
+        return;
+    };
+    if state.tree_view.filtering() {
+        state.tree_view.query.set_text("");
+    }
+    ConversationTreeComponent::reveal(state, RowTarget::Node(id));
+    state.tree_view.center_selection = true;
+    state.mark_session_dirty();
 }
 
 /// Closes the panel, ending the `/` filter as Enter does: the query stays applied, and the
@@ -765,7 +790,6 @@ mod tests {
 
         conversations_loaded(&mut state, main_tx);
 
-        assert!(state.tree_view.loaded);
         assert_eq!(state.tree_view.expanded, HashSet::from([kept.clone()]));
         assert_eq!(
             state.discussion_highlights.keys().collect::<Vec<_>>(),
@@ -985,6 +1009,89 @@ mod panel_tests {
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, None);
         assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(1)));
+    }
+
+    fn focused_on(names: &[&str], node: &str) -> (AppState, tempfile::TempDir) {
+        use crate::tui::state::DiscussionState;
+        let (tmp, conversations) =
+            crate::tui::modal::conversation_tree::test_support::tree_with(names);
+        let mut state = AppState::blank_for_test();
+        *state.conversations.write() = conversations;
+        state.discussions.insert(
+            0,
+            DiscussionState {
+                node: Some(crate::conversation::NodeId::new(node)),
+                ..Default::default()
+            },
+        );
+        state.pane_manager.push_window(Window::Discussion(0));
+        crate::tui::focus::focus_window(&mut state, Window::Discussion(0));
+        (state, tmp)
+    }
+
+    #[test]
+    fn opening_from_a_conversation_selects_its_node_and_drops_a_held_filter() {
+        use crate::tui::state::{RowTarget, TreeMode};
+        let (mut state, _tmp) = focused_on(&["a1/b1", "a1/b2/c1", "z1"], "c1");
+        state.tree_view.query.set_text("z1");
+        state.session_dirty = false;
+        open(&mut state, TreeMode::Conversations);
+        let id = crate::conversation::NodeId::new("c1");
+        assert_eq!(state.tree_view.selected, Some(RowTarget::Node(id)));
+        assert!(!state.tree_view.filtering());
+        assert!(state.tree_view.center_selection);
+        assert!(
+            state.session_dirty,
+            "the session saves the filter and the folds"
+        );
+        assert!(
+            state
+                .tree_view
+                .expanded
+                .contains(&crate::conversation::NodeId::new("a1"))
+        );
+    }
+
+    #[test]
+    fn opening_from_another_window_leaves_the_selection_alone() {
+        use crate::tui::state::TreeMode;
+        let (mut state, _tree) = open_panel();
+        assert!(!state.tree_view.center_selection);
+        assert_eq!(state.tree_view.selected, None);
+        state.tree_view.query.set_text("queue");
+        open(&mut state, TreeMode::Conversations);
+        assert!(state.tree_view.filtering());
+        assert_eq!(state.tree_view.selected, None);
+        assert!(!state.tree_view.center_selection);
+    }
+
+    #[test]
+    fn opening_from_a_conversation_centres_its_row() {
+        use crate::tui::state::TreeMode;
+        let names: Vec<String> = (0..40).map(|i| format!("n{i:02}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut state, _tmp) = focused_on(&names, "n20");
+        let mut tree = crate::tui::modal::conversation_tree::ConversationTreeComponent::new();
+        open(&mut state, TreeMode::Conversations);
+        render(&mut state, &mut tree, vp_width(20) + vp_height(10));
+        assert!(!state.tree_view.center_selection);
+        let page = state.tree_view.scroll.page_size;
+        let offset = state.tree_view.scroll.offset;
+        assert!(offset > 0);
+        let row = state
+            .tree_view
+            .selected
+            .as_ref()
+            .and_then(|target| target.node())
+            .map(|id| {
+                id.as_str()
+                    .trim_start_matches('n')
+                    .parse::<usize>()
+                    .unwrap()
+            })
+            .unwrap();
+        assert!(row >= offset && row < offset + page);
+        assert!((row - offset).abs_diff(page / 2) <= 2);
     }
 
     #[test]
@@ -1273,7 +1380,6 @@ mod panel_tests {
         let (tmp, conversations) = tree_with(names);
         let (mut state, mut tree) = open_panel();
         *state.conversations.write() = conversations;
-        state.tree_view.loaded = true;
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         (state, tree, tmp)
     }
@@ -1311,7 +1417,6 @@ mod panel_tests {
         let (_tmp, conversations) =
             crate::tui::modal::conversation_tree::test_support::tree_with(&["a1", "b1", "c1"]);
         *state.conversations.write() = conversations;
-        state.tree_view.loaded = true;
         state.modal = Some(Modal::ConversationTree);
         render(&mut state, &mut tree, vp_width(300) + vp_height(10));
         let area = state.modal_area.expect("the panel was painted");

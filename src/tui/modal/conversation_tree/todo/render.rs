@@ -425,9 +425,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         state.todo_view.selected = selected_id.clone();
 
         if rows.is_empty() {
-            let message = if !store.is_loaded() {
-                "Loading todo list…"
-            } else if state.todo_view.filtering() {
+            let message = if state.todo_view.filtering() {
                 "No matches"
             } else {
                 "(no todo items)"
@@ -561,9 +559,6 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_why() {
-        let mut data = data_over(crate::todo::TodoStore::default(), 3);
-        let screen = frame(&mut ConversationTreeComponent::new(), &mut data, 40, 3);
-        assert_eq!(screen.texts(), ["Loading todo list…", "", ""]);
         let (_tmp, store, _) = todos_with(&[]);
         let mut data = data_over(store, 3);
         let screen = frame(&mut ConversationTreeComponent::new(), &mut data, 40, 3);

@@ -221,7 +221,24 @@ async fn run() {
         std::process::exit(1);
     }
 
-    let files = Arc::new(arc_swap::ArcSwap::from_pointee(loader::load_repo(&root)));
+    let started = std::time::Instant::now();
+    let (repo_files, (tree, todos)) = rayon::join(
+        || loader::load_repo(&root),
+        || {
+            rayon::join(
+                || {
+                    conversation::conversations_dir(&root)
+                        .map(|dir| conversation::ConversationTree::load(&dir))
+                },
+                || todo::todos_dir(&root).map(|dir| todo::TodoStore::load(&dir)),
+            )
+        },
+    );
+    tracing::debug!(
+        "loaded files, conversations and todos in {:?}",
+        started.elapsed()
+    );
+    let files = Arc::new(arc_swap::ArcSwap::from_pointee(repo_files));
 
     let mut initial_state =
         tui::state::AppState::new(Arc::clone(&files), root.clone(), theme.clone(), keymap);
@@ -235,6 +252,12 @@ async fn run() {
         agent::subagent::load_roles(),
     ));
     initial_state.usage = usage::load();
+    if let Some(tree) = tree {
+        *initial_state.conversations.write() = tree;
+    }
+    if let Some(todos) = todos {
+        *initial_state.todos.write() = todos;
+    }
 
     if let Some(session) = tui::session::load_session(&root) {
         session.apply(&mut initial_state);

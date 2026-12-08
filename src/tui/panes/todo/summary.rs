@@ -11,13 +11,7 @@ impl crate::tui::panes::todo::TodoComponent {
         state: &mut crate::tui::state::AppState,
         main_tx: &crate::signal::MainTx,
     ) {
-        let stale = {
-            let store = state.todos.read();
-            if !store.is_loaded() {
-                return;
-            }
-            store.stale_summaries()
-        };
+        let stale = state.todos.read().stale_summaries();
         for todo in stale {
             if state.todo_summaries.len() >= IN_FLIGHT_MAX {
                 break;

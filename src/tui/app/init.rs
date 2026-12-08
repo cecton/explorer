@@ -31,7 +31,6 @@ pub(super) fn background_services(
     app: &mut crate::tui::app::AppMain,
     global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
 ) {
-    use crate::conversation::ConversationTree;
     use crate::lsp::LspConfig;
     use crate::signal::AppSignal;
     use crate::tui::pane_manager::Window;
@@ -163,23 +162,12 @@ pub(super) fn background_services(
         }
     }
 
-    if let Some(dir) = crate::conversation::conversations_dir(&global_data.state.root) {
-        let tree = Arc::clone(&global_data.state.conversations);
-        let main_tx = notify_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            *tree.write() = ConversationTree::load(&dir);
-            crate::signal::send(&main_tx, AppSignal::ConversationsLoaded);
-        });
-    }
-
-    if let Some(dir) = crate::todo::todos_dir(&global_data.state.root) {
-        let todos = Arc::clone(&global_data.state.todos);
-        let main_tx = notify_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            *todos.write() = crate::todo::TodoStore::load(&dir);
-            crate::signal::send(&main_tx, AppSignal::TodosChanged);
-        });
-    }
+    crate::tui::modal::conversation_tree::conversations_loaded(
+        &mut global_data.state,
+        notify_tx.clone(),
+    );
+    crate::tui::panes::todo::TodoComponent::todos_changed(&mut global_data.state);
+    crate::tui::panes::todo::TodoComponent::refresh_summaries(&mut global_data.state, &notify_tx);
 
     for endpoint in &global_data.state.agent.endpoints {
         crate::tui::modal::model_picker::fetch_models(endpoint, notify_tx.clone());

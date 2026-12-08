@@ -184,12 +184,13 @@ impl Default for ConversationTree {
 
 impl ConversationTree {
     pub fn load(dir: &camino::Utf8Path) -> Self {
-        let mut tree = Self {
+        let (roots, nodes) = Self::load_children(dir, None);
+        Self {
             dir: dir.to_owned(),
+            roots,
+            nodes: nodes.into_iter().collect(),
             ..Self::default()
-        };
-        tree.roots = tree.load_children(dir, None);
-        tree
+        }
     }
 
     /// Moves with every change to the tree, so what a reader cached of it can tell when
@@ -202,30 +203,39 @@ impl ConversationTree {
         self.revision = next_revision();
     }
 
-    fn load_children(&mut self, dir: &camino::Utf8Path, parent: Option<&NodeId>) -> Vec<NodeId> {
+    fn load_children(
+        dir: &camino::Utf8Path,
+        parent: Option<&NodeId>,
+    ) -> (Vec<NodeId>, Vec<(NodeId, Node)>) {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
-        let mut ids = Vec::new();
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if name == files::AGENTS_DIR || name == files::PROCESSES_DIR {
-                continue;
-            }
-            let id = NodeId::new(&name);
-            let node_dir = dir.join(&name);
-            let children = self.load_children(&node_dir, Some(&id));
-            let node = Node::read(&node_dir, &id, parent.cloned(), children);
-            self.nodes.insert(id.clone(), node);
-            ids.push(id);
-        }
+        let names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name != files::AGENTS_DIR && name != files::PROCESSES_DIR)
+            .collect();
+        let levels: Vec<(NodeId, Vec<(NodeId, Node)>)> = names
+            .into_par_iter()
+            .map(|name| {
+                let id = NodeId::new(&name);
+                let node_dir = dir.join(&name);
+                let (children, mut nodes) = Self::load_children(&node_dir, Some(&id));
+                nodes.push((
+                    id.clone(),
+                    Node::read(&node_dir, &id, parent.cloned(), children),
+                ));
+                (id, nodes)
+            })
+            .collect();
+        let mut ids: Vec<NodeId> = levels.iter().map(|(id, _)| id.clone()).collect();
         ids.sort();
-        ids
+        (
+            ids,
+            levels.into_iter().flat_map(|(_, nodes)| nodes).collect(),
+        )
     }
 
     pub fn node(&self, id: &NodeId) -> Option<&Node> {
@@ -312,11 +322,11 @@ impl ConversationTree {
         prompt: &str,
         input: Option<&str>,
     ) -> std::io::Result<NodeId> {
-        // A tree that has not loaded has no directory: a root node would land in the
-        // process's working directory, then be replaced by the loaded tree.
+        // A tree without a store has no directory: a root node would land in the
+        // process's working directory.
         if parent.is_none() && self.dir.as_str().is_empty() {
             return Err(std::io::Error::other(
-                "the conversation tree has not loaded yet",
+                "the conversation tree has no store directory",
             ));
         }
         self.touch();
@@ -546,6 +556,57 @@ mod tests {
     }
 
     #[test]
+    fn load_skips_agent_and_process_directories_at_every_level() {
+        let (_tmp, root) = temp_root();
+        let top = root.join("2026-10-01T08-00-00Z");
+        let mid = top.join("2026-10-02T08-00-00Z");
+        let leaf = mid.join("2026-10-03T08-00-00Z");
+        write_node(&top, &[("prompt.md", "top")]);
+        write_node(&mid, &[("prompt.md", "mid")]);
+        write_node(&leaf, &[("prompt.md", "leaf")]);
+        for dir in [&root, &top, &mid] {
+            write_node(
+                &dir.join(files::AGENTS_DIR).join("2026-10-09T08-00-00Z"),
+                &[],
+            );
+            write_node(
+                &dir.join(files::PROCESSES_DIR).join("2026-10-09T08-00-00Z"),
+                &[],
+            );
+        }
+        std::fs::write(root.join("2026-10-04T08-00-00Z"), "not a node").unwrap();
+        std::fs::write(mid.join("2026-10-05T08-00-00Z"), "not a node").unwrap();
+
+        let tree = ConversationTree::load(&root);
+        let mut ids: Vec<&str> = tree.nodes().map(|(id, _)| id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "2026-10-01T08-00-00Z",
+                "2026-10-02T08-00-00Z",
+                "2026-10-03T08-00-00Z"
+            ]
+        );
+        let children = |id: &str| -> Vec<&str> {
+            tree.node(&NodeId::new(id))
+                .unwrap()
+                .children
+                .iter()
+                .map(NodeId::as_str)
+                .collect()
+        };
+        assert_eq!(children("2026-10-01T08-00-00Z"), ["2026-10-02T08-00-00Z"]);
+        assert_eq!(children("2026-10-02T08-00-00Z"), ["2026-10-03T08-00-00Z"]);
+        assert!(children("2026-10-03T08-00-00Z").is_empty());
+        let leaf_node = tree.node(&NodeId::new("2026-10-03T08-00-00Z")).unwrap();
+        assert_eq!(
+            leaf_node.parent.as_ref().map(NodeId::as_str),
+            Some("2026-10-02T08-00-00Z")
+        );
+    }
+
+    #[test]
     fn load_marks_running_nodes_as_interrupted() {
         let (_tmp, root) = temp_root();
         let dir = root.join("2026-10-05T14-32-07Z");
@@ -636,10 +697,10 @@ mod tests {
         assert_eq!(tree.roots(), [first, twin]);
     }
 
-    /// A root prompt sent before the tree loaded must not write a node in the working
+    /// A root prompt on a tree without a store must not write a node in the working
     /// directory.
     #[test]
-    fn create_node_refuses_a_tree_that_has_not_loaded() {
+    fn create_node_refuses_a_tree_without_a_store() {
         use crate::conversation::metadata::Metadata;
         let mut tree = ConversationTree::default();
         let result = tree.create_node(None, 86_401, Metadata::default(), "p", None);

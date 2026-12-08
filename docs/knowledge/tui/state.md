@@ -4,7 +4,7 @@ summary: AppState, the single place UI state lives: what it holds by area and th
 refs: src/tui/state.rs, AppState
 ---
 
-`src/tui/state.rs` holds every piece of UI state in one `AppState`: the repository and its `ArcSwap` of files, the pane manager and focus, the theme and keymap, one map per kind of window (previews by `FileKey`, terminals, git logs, commit diffs, reports, discussions, `todo_windows` by window id), the modal and its pickers, the conversation tree with its view state and running turns, the personal todo list (`todos`, shared with the background task that loads it) with `todo_view` and `todo_highlights`, the mode the conversation panel shows (`tree_mode`), the agent config and MCP servers, aliases, trust, the after-agents command, and the dirty flag.
+`src/tui/state.rs` holds every piece of UI state in one `AppState`: the repository and its `ArcSwap` of files, the pane manager and focus, the theme and keymap, one map per kind of window (previews by `FileKey`, terminals, git logs, commit diffs, reports, discussions, `todo_windows` by window id), the modal and its pickers, the conversation tree with its view state and running turns, the personal todo list (`todos`, read at startup and shared with the agents that change it) with `todo_view` and `todo_highlights`, the mode the conversation panel shows (`tree_mode`), the agent config and MCP servers, aliases, trust, the after-agents command, and the dirty flag.
 
 It is one struct because the rules that span panes are the interesting ones — a highlight survives a preview closing, a theme preview is not saved, a project alias wins over a config one — and each is a field here rather than a copy in a component.
 

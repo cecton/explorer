@@ -114,8 +114,6 @@ pub enum AppSignal {
     /// the git history or the refs moved since the last knowledge of it, the git
     /// log windows and the branch picker list are stale until reloaded.
     GitHistoryChanged,
-    /// The startup load filled `AppState::conversations`.
-    ConversationsLoaded,
     /// An agent changed the todo list.
     TodosChanged,
     /// Result of fetching the model list of `endpoint`.
