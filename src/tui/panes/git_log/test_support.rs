@@ -100,6 +100,17 @@ pub(crate) fn log_in_a_frame() -> (
     crate::tui::panes::git_log::GitLogPaneComponent,
     [u8; 20],
 ) {
+    log_with_refs_in_a_frame(&[])
+}
+
+/// `log_in_a_frame`, with `refs` on the commit's history: the labels the `commit` row shows.
+pub(crate) fn log_with_refs_in_a_frame(
+    refs: &[crate::git::GitRef],
+) -> (
+    crate::tui::test_support::GlobalDataForTests,
+    crate::tui::panes::git_log::GitLogPaneComponent,
+    [u8; 20],
+) {
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
     use crate::tui::state::GitLogWindowState;
@@ -108,6 +119,8 @@ pub(crate) fn log_in_a_frame() -> (
     let mut state = AppState::blank_for_test();
     state.pane_manager.push_window(Window::GitLog(0));
     state.pane_manager.set_focus(Window::GitLog(0));
+    let mut refs_of = std::collections::HashMap::new();
+    refs_of.insert(id, refs.to_vec());
     state.git_logs.insert(
         0,
         GitLogWindowState {
@@ -118,7 +131,7 @@ pub(crate) fn log_in_a_frame() -> (
                     date: crate::util::time::format_log_time(0, 0),
                 }],
                 truncated: false,
-                refs: std::collections::HashMap::new(),
+                refs: refs_of,
                 head: None,
             })),
             ..Default::default()

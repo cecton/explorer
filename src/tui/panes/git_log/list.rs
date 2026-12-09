@@ -167,7 +167,7 @@ pub(crate) fn paint_log_rows(
         );
         if !labels.runs().is_empty() {
             let start = pane_width.saturating_sub(labels.width());
-            let runs = labels.styled_runs(theme, background);
+            let runs = labels.styled_runs(theme, background, None);
             crate::tui::widgets::text_row::paint_runs(
                 render_ops, origin, row_offset, start, &runs, pane_width,
             );
@@ -542,6 +542,9 @@ pub(crate) enum LabelKind {
     Head,
     Separator,
     Ref(crate::git::RefKind),
+    /// The `...` standing for the refs that did not fit: styled like a ref of that kind, but
+    /// separate from them, since it is not a name a click can copy.
+    Ellipsis(crate::git::RefKind),
 }
 
 /// The labels a log row draws at its right edge: the `HEAD` badge when HEAD sits on that
@@ -570,7 +573,7 @@ impl Labels<'_> {
             if !runs.is_empty() {
                 runs.push((" ".to_string(), LabelKind::Separator));
             }
-            runs.push(("...".to_string(), LabelKind::Ref(kind)));
+            runs.push(("...".to_string(), LabelKind::Ellipsis(kind)));
         }
         runs
     }
@@ -581,27 +584,68 @@ impl Labels<'_> {
         self.runs().iter().map(|(text, _)| width_of(text)).sum()
     }
 
-    /// The labels as styled runs, right-aligned on `row` by the caller.
+    /// The columns each shown ref name covers on a row whose labels start at `start`, in the
+    /// order of `shown`: the hit boxes a click on a ref works in. Separators and the ellipsis
+    /// stand for no name and get no span.
+    pub(crate) fn ref_spans(&self, start: usize) -> Vec<RefSpan> {
+        let width_of = crate::tui::widgets::text_layout::display_width;
+        let mut spans = Vec::new();
+        let mut col = start;
+        for (text, kind) in self.runs() {
+            let width = width_of(&text);
+            if matches!(kind, LabelKind::Ref(_)) {
+                spans.push(RefSpan {
+                    start: col,
+                    end: col + width,
+                    name: text,
+                });
+            }
+            col += width;
+        }
+        spans
+    }
+
+    /// The labels as styled runs, right-aligned on `row` by the caller. `flash` names the
+    /// shown ref a click last copied: its run wears the selection instead of the background.
     pub(crate) fn styled_runs(
         &self,
         theme: &crate::tui::theme::HelixTheme,
         bg: crate::tui::theme::Color,
+        flash: Option<usize>,
     ) -> Vec<(String, TuiStyle)> {
         use crate::git::RefKind;
         let (branch_fg, tag_fg) = ref_colors(theme);
-        self.runs()
-            .into_iter()
-            .map(|(text, kind)| {
-                let fg = match kind {
-                    LabelKind::Head => theme.ui.cursor,
-                    LabelKind::Separator => theme.ui.text,
-                    LabelKind::Ref(RefKind::Tag) => tag_fg,
-                    LabelKind::Ref(_) => branch_fg,
-                };
-                (text, fg.on(bg))
-            })
-            .collect()
+        let mut runs = Vec::new();
+        let mut shown = 0;
+        for (text, kind) in self.runs() {
+            let fg = match kind {
+                LabelKind::Head => theme.ui.cursor,
+                LabelKind::Separator => theme.ui.text,
+                LabelKind::Ref(RefKind::Tag) | LabelKind::Ellipsis(RefKind::Tag) => tag_fg,
+                LabelKind::Ref(_) | LabelKind::Ellipsis(_) => branch_fg,
+            };
+            let style = if matches!(kind, LabelKind::Ref(_)) && flash == Some(shown) {
+                crate::tui::widgets::contrast::ensure_readable_fg(fg, theme.ui.selection)
+                    .on(theme.ui.selection)
+            } else {
+                fg.on(bg)
+            };
+            if matches!(kind, LabelKind::Ref(_)) {
+                shown += 1;
+            }
+            runs.push((text, style));
+        }
+        runs
     }
+}
+
+/// Where one shown ref name sits on a row: the display columns it covers, and the name a
+/// click there copies.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct RefSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) name: String,
 }
 
 pub(crate) fn row_labels<'a>(
@@ -765,6 +809,38 @@ mod tests {
         let (shown, ellipsis) = crate::tui::panes::git_log::list::layout_refs(11, &refs);
         assert_eq!(shown.len(), 2);
         assert!(ellipsis.is_none());
+    }
+
+    /// The hit boxes of the refs line up with the runs the row paints: the separator between
+    /// two names, and the ellipsis for the refs that did not fit, cover no span.
+    #[test]
+    fn ref_spans_cover_the_ref_names_and_nothing_between_them() {
+        use crate::git::RefKind;
+        let refs = [
+            git_ref(RefKind::Branch, "main"),
+            git_ref(RefKind::Tag, "v1.0"),
+        ];
+        let labels = crate::tui::panes::git_log::list::row_labels(false, 9, &refs);
+        assert_eq!(
+            crate::tui::panes::git_log::list::Labels::ref_spans(&labels, 10),
+            vec![
+                crate::tui::panes::git_log::list::RefSpan {
+                    start: 10,
+                    end: 14,
+                    name: "main".to_string()
+                },
+                crate::tui::panes::git_log::list::RefSpan {
+                    start: 15,
+                    end: 19,
+                    name: "v1.0".to_string()
+                },
+            ],
+            "the separator between the names covers no span"
+        );
+        let labels = crate::tui::panes::git_log::list::row_labels(false, 8, &refs);
+        let spans = crate::tui::panes::git_log::list::Labels::ref_spans(&labels, 0);
+        assert_eq!(spans.len(), 1, "the ellipsis is not a name to copy");
+        assert_eq!(spans[0].name, "main");
     }
 
     #[test]

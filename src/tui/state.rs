@@ -17,6 +17,21 @@ pub enum LogSource {
     Commit(String),
 }
 
+/// What a click on a git log's header block last copied, and when it did.
+#[derive(Clone, Copy, Debug)]
+pub struct CopyFlash {
+    /// The commit whose header the copy came from, so the mark goes when the selection is
+    /// on another: it must never sit on a value nothing was copied from.
+    pub commit: [u8; 20],
+    /// The row of the block it copied from.
+    pub row: usize,
+    /// The ref run beside the hash it copied, when it copied a ref rather than the row's own
+    /// value.
+    pub ref_run: Option<usize>,
+    /// When it was copied: the copy is painted as a selection until the moment passes.
+    pub at: std::time::Instant,
+}
+
 /// A git log window: the history of a branch or a commit, and, under it, the header of the
 /// commit the selection points at.
 #[derive(Clone, Default)]
@@ -47,9 +62,9 @@ pub struct GitLogWindowState {
     /// The markdown of a commit's body as last laid out, kept with the window rather than
     /// the pane slot, so a window moved to another slot is not laid out again.
     pub(crate) body_cache: Option<crate::tui::widgets::markdown::Rendered>,
-    /// The row of the header block a click last copied, and when: that row's value is
-    /// painted as a selection until the moment passes.
-    pub copied: Option<(usize, std::time::Instant)>,
+    /// What a click last copied out of the header block: that value, or the ref run beside
+    /// the hash, is painted as a selection until the moment passes.
+    pub copied: Option<CopyFlash>,
     /// What the help page says pushing would do, and why it cannot, as git answered when
     /// the page opened: asking again on every frame would run `git config` on each repaint.
     pub push_row: Option<(String, Option<String>)>,

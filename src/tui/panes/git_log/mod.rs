@@ -52,9 +52,12 @@ pub struct GitLogPaneComponent {
     id: FlexBoxId,
     /// Where the pane's content starts on screen: every row and column the fields below
     /// hold is counted from here, and every mouse position is moved into that frame before
-    /// it is compared.
+    /// it is compared. Its size goes with the origin, so a pointer outside the content is
+    /// nothing at all.
     content_origin_row: usize,
     content_origin_col: usize,
+    content_rows: usize,
+    content_cols: usize,
     /// The `/` filter's query, kept so a frame reuses its matcher instead of making one.
     log_query: crate::util::fuzzy::Query,
     /// Rows the list got in the last frame; a click below them is not on a row of it.
@@ -63,6 +66,9 @@ pub struct GitLogPaneComponent {
     /// copies the field under it.
     block_origin_row: usize,
     block: Vec<crate::tui::panes::git_log::header::HeaderRow>,
+    /// Where the refs of the `commit` row landed in the last frame: a click on one copies
+    /// its name rather than the hash beside it.
+    ref_spans: Vec<crate::tui::panes::git_log::list::RefSpan>,
     /// The pane rows of the help page and the actions they run.
     help_rows: Vec<(usize, crate::tui::panes::git_log::actions::LogAction)>,
     /// Where the body was painted, over how many rows and columns, and how far it was
@@ -91,10 +97,13 @@ impl GitLogPaneComponent {
             id,
             content_origin_row: 0,
             content_origin_col: 0,
+            content_rows: 0,
+            content_cols: 0,
             log_query: crate::util::fuzzy::Query::new(Kind::Plain),
             list_rows: 0,
             block_origin_row: 0,
             block: Vec::new(),
+            ref_spans: Vec::new(),
             help_rows: Vec::new(),
             body_origin_row: 0,
             body_rows: 0,
@@ -285,17 +294,33 @@ impl GitLogPaneComponent {
         self.block.get(index).copied()
     }
 
+    /// The ref name under pane row `row` and column `col`, and its run in the labels beside
+    /// the hash: a click there copies the name, not the hash.
+    fn ref_at(&self, row: usize, col: usize) -> Option<(usize, String)> {
+        use crate::tui::panes::git_log::header::HeaderRow;
+        if self.field_at(row) != Some(HeaderRow::Commit) {
+            return None;
+        }
+        self.ref_spans
+            .iter()
+            .enumerate()
+            .find(|(_, span)| span.start <= col && col < span.end)
+            .map(|(run, span)| (run, span.name.clone()))
+    }
+
     /// The pane row and column a mouse position names, from the screen position the event
-    /// carries: `None` when the pointer is above or left of the pane.
+    /// carries: `None` when the pointer is above, left of or outside the pane, so no hit
+    /// test below can be reached from the frame's edges or a neighbouring pane.
     fn local(&self, pos: VPPos) -> Option<(usize, usize)> {
-        Some((
-            pos.row_index
-                .as_usize()
-                .checked_sub(self.content_origin_row)?,
-            pos.col_index
-                .as_usize()
-                .checked_sub(self.content_origin_col)?,
-        ))
+        let row = pos
+            .row_index
+            .as_usize()
+            .checked_sub(self.content_origin_row)?;
+        let col = pos
+            .col_index
+            .as_usize()
+            .checked_sub(self.content_origin_col)?;
+        (row < self.content_rows && col < self.content_cols).then_some((row, col))
     }
 
     /// Whether pane row `row` and column `col` are on the body of the selected commit.
@@ -388,6 +413,10 @@ impl GitLogPaneComponent {
                 let _ = window_id;
                 true
             }
+            // The drag holds the mouse until the button comes up. A wheel in between is
+            // none of its business, and a scroll would move the description the open
+            // selection is read against, so it is swallowed here.
+            MouseInputKind::ScrollUp | MouseInputKind::ScrollDown => true,
             _ => false,
         }
     }
@@ -661,7 +690,7 @@ mod tests {
                 .unwrap();
             let copied = global.state.git_logs[&0].copied;
             assert_eq!(
-                copied.map(|(index, _)| index),
+                copied.map(|copied| copied.row),
                 Some(offset),
                 "{expected:?} is the row the click landed on"
             );
@@ -670,6 +699,350 @@ mod tests {
                 "the row copied its value"
             );
         }
+    }
+
+    /// The refs beside the hash are clickable each on its own: a click on one copies its
+    /// name and marks that ref run, while a click left of the labels still copies the hash.
+    #[tokio::test]
+    async fn a_click_on_a_ref_copies_its_name_not_the_hash() {
+        use crate::git::RefKind;
+        let (mut global, mut component, id) = log_with_refs_in_a_frame(&[
+            git_ref(RefKind::Branch, "main"),
+            git_ref(RefKind::Tag, "v1.0"),
+        ]);
+        let origin = (100u16, 7u16);
+        let mut has_focus = HasFocus::default();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box_at(origin.0, origin.1, 60, 24),
+                VPBoundingBox::new(
+                    vp_col(origin.0) + vp_row(origin.1),
+                    vp_width(60) + vp_height(24),
+                ),
+                &mut has_focus,
+            )
+            .unwrap();
+        // The hash takes the first forty-seven of the sixty columns, so the labels sit at
+        // its right edge: `main` in columns 51..55, `v1.0` in 56..60.
+        let commit_row = origin.1 + component.list_rows as u16;
+        let click_at = |col: u16| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(origin.0 + col) + vp_row(commit_row),
+                kind: MouseInputKind::MouseDown(Button::Left),
+                maybe_modifier_keys: None,
+            })
+        };
+        for (col, run, name) in [(51u16, 0usize, "main"), (56, 1, "v1.0")] {
+            component
+                .handle_event(&mut global, click_at(col), &mut has_focus)
+                .unwrap();
+            assert_eq!(
+                crate::util::clipboard::last().as_deref(),
+                Some(name),
+                "the ref under column {col} copied its name"
+            );
+            assert_eq!(
+                global.state.git_logs[&0]
+                    .copied
+                    .map(|copied| (copied.row, copied.ref_run)),
+                Some((0, Some(run))),
+                "the flash is on the copied ref run"
+            );
+        }
+        component
+            .handle_event(&mut global, click_at(2), &mut has_focus)
+            .unwrap();
+        assert_eq!(
+            crate::util::clipboard::last().as_deref(),
+            Some(hex::encode(id).as_str()),
+            "left of the labels the row copies its own value"
+        );
+        assert_eq!(
+            global.state.git_logs[&0]
+                .copied
+                .map(|copied| (copied.row, copied.ref_run)),
+            Some((0, None))
+        );
+    }
+
+    /// The hit tests work in pane coordinates, and a pointer outside the pane is nothing at
+    /// all: with the block cut to the rows the detail area holds, a click one row under the
+    /// content must not copy the unpainted row it would name.
+    #[tokio::test]
+    async fn a_click_outside_the_pane_copies_nothing() {
+        let (mut global, mut component, id) = log_in_a_frame();
+        global.state.commit_headers.finish(
+            id,
+            Ok(std::sync::Arc::new(header_with(
+                signature("Test", "test@example.com", (0, 0)),
+                "feat: one\n\nBody.\n\nSigned-off-by: A\nSigned-off-by: B\nSigned-off-by: C\n",
+            ))),
+        );
+        let mut has_focus = HasFocus::default();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box(60, 8),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(60) + vp_height(8)),
+                &mut has_focus,
+            )
+            .unwrap();
+        let list_rows = component.list_rows;
+        assert_eq!(list_rows, 3, "40% of the eight rows the pane has");
+        // Six block rows in a five-row detail area: the subject is cut off, and the pane row
+        // it would take is one under the content.
+        let click = |row: u16| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(2) + vp_row(row),
+                kind: MouseInputKind::MouseDown(Button::Left),
+                maybe_modifier_keys: None,
+            })
+        };
+        component
+            .handle_event(&mut global, click(list_rows as u16 + 5), &mut has_focus)
+            .unwrap();
+        assert!(
+            global.state.git_logs[&0].copied.is_none(),
+            "the unpainted row under the content is nothing at all"
+        );
+        assert_eq!(crate::util::clipboard::last(), None, "nothing was copied");
+        // The rows the pane does hold still copy: the `commit` row is the first of them.
+        component
+            .handle_event(&mut global, click(list_rows as u16), &mut has_focus)
+            .unwrap();
+        assert_eq!(
+            crate::util::clipboard::last().as_deref(),
+            Some(hex::encode(id).as_str())
+        );
+    }
+
+    /// The flash of a copy goes when the selection moves to another commit: the mark must
+    /// never sit on a value nothing was copied from.
+    #[tokio::test]
+    async fn the_copy_flash_does_not_follow_the_selection() {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        state.pane_manager.push_window(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
+        state.git_logs.insert(0, two_named_commits());
+        state.commit_headers.finish(
+            [1u8; 20],
+            Ok(std::sync::Arc::new(header_with(
+                signature("Test", "test@example.com", (0, 0)),
+                "docs: one\n",
+            ))),
+        );
+        let mut global = crate::tui::test_support::global_data(state);
+        let mut component = GitLogPaneComponent::new(crate::tui::pane_component::pane_id(0));
+        let mut has_focus = HasFocus::default();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box(60, 20),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(60) + vp_height(20)),
+                &mut has_focus,
+            )
+            .unwrap();
+        // Copy the author row of the selected commit: its value flashes.
+        let click = InputEvent::Mouse(MouseInput {
+            pos: vp_col(2) + vp_row((component.list_rows + 1) as u16),
+            kind: MouseInputKind::MouseDown(Button::Left),
+            maybe_modifier_keys: None,
+        });
+        component
+            .handle_event(&mut global, click, &mut has_focus)
+            .unwrap();
+        assert!(
+            global.state.git_logs[&0].copied.is_some(),
+            "the click flashed"
+        );
+        // The selection walks to the other commit before the flash ends on its own clock.
+        component
+            .handle_event(
+                &mut global,
+                key(Key::SpecialKey(SpecialKey::Down)),
+                &mut has_focus,
+            )
+            .unwrap();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box(60, 20),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(60) + vp_height(20)),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert!(
+            global.state.git_logs[&0].copied.is_none(),
+            "the flash went with the commit it came from"
+        );
+    }
+
+    /// The wheel walks the list only over the pane: events reach the focused pane wherever
+    /// the pointer stands, so outside the content it is nothing at all, like a click.
+    #[tokio::test]
+    async fn the_wheel_outside_the_pane_walks_nothing() {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        state.pane_manager.push_window(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
+        state.git_logs.insert(0, two_named_commits());
+        let mut global = crate::tui::test_support::global_data(state);
+        let mut component = GitLogPaneComponent::new(crate::tui::pane_component::pane_id(0));
+        let mut has_focus = HasFocus::default();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box(60, 20),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(60) + vp_height(20)),
+                &mut has_focus,
+            )
+            .unwrap();
+        let wheel = |row: u16, kind: MouseInputKind| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(2) + vp_row(row),
+                kind,
+                maybe_modifier_keys: None,
+            })
+        };
+        component
+            .handle_event(
+                &mut global,
+                wheel(25, MouseInputKind::ScrollDown),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert_eq!(
+            global.state.git_logs[&0].selected, 0,
+            "the wheel was under the pane"
+        );
+        component
+            .handle_event(
+                &mut global,
+                wheel(0, MouseInputKind::ScrollDown),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert_eq!(
+            global.state.git_logs[&0].selected, 1,
+            "over a list row it walks"
+        );
+        component
+            .handle_event(
+                &mut global,
+                wheel(25, MouseInputKind::ScrollUp),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert_eq!(
+            global.state.git_logs[&0].selected, 1,
+            "outside the pane nothing scrolled"
+        );
+    }
+
+    /// A wheel over the pane is the pane's to consume even at the ends of the list: it
+    /// walks nothing there but is consumed all the same, so nothing above the pane in the
+    /// route acts on it as well.
+    #[tokio::test]
+    async fn a_wheel_that_walks_nothing_is_still_consumed() {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        state.pane_manager.push_window(Window::GitLog(0));
+        state.pane_manager.set_focus(Window::GitLog(0));
+        state.git_logs.insert(0, two_named_commits());
+        let mut global = crate::tui::test_support::global_data(state);
+        let mut component = GitLogPaneComponent::new(crate::tui::pane_component::pane_id(0));
+        let mut has_focus = HasFocus::default();
+        component
+            .render(
+                &mut global,
+                crate::tui::test_support::frame_box(60, 20),
+                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(60) + vp_height(20)),
+                &mut has_focus,
+            )
+            .unwrap();
+        let wheel = |kind: MouseInputKind| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(2) + vp_row(0),
+                kind,
+                maybe_modifier_keys: None,
+            })
+        };
+        // The selection starts on the first commit: the wheel up has nothing to walk.
+        let result = component
+            .handle_event(&mut global, wheel(MouseInputKind::ScrollUp), &mut has_focus)
+            .unwrap();
+        assert_eq!(result, EventPropagation::Consumed);
+        assert_eq!(global.state.git_logs[&0].selected, 0);
+        // The wheel down walks to the last commit; another one has nothing left to walk.
+        let result = component
+            .handle_event(
+                &mut global,
+                wheel(MouseInputKind::ScrollDown),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert_eq!(result, EventPropagation::ConsumedRender);
+        assert_eq!(global.state.git_logs[&0].selected, 1);
+        let result = component
+            .handle_event(
+                &mut global,
+                wheel(MouseInputKind::ScrollDown),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert_eq!(result, EventPropagation::Consumed);
+        assert_eq!(global.state.git_logs[&0].selected, 1);
+    }
+
+    /// The drag holds the mouse until the button comes up: the wheel in between is not its
+    /// to act on, and must not move the description the open selection is read against.
+    #[tokio::test]
+    async fn a_wheel_during_a_body_drag_scrolls_nothing() {
+        let (mut global, mut component, origin) = long_body_frame(false).await;
+        let mut has_focus = HasFocus::default();
+        let body_row = component.body_origin_row;
+        let at = |kind: MouseInputKind| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(origin.0 + 2) + vp_row(origin.1 + body_row as u16),
+                kind,
+                maybe_modifier_keys: None,
+            })
+        };
+        component
+            .handle_event(
+                &mut global,
+                at(MouseInputKind::MouseDown(Button::Left)),
+                &mut has_focus,
+            )
+            .unwrap();
+        let result = component
+            .handle_event(&mut global, at(MouseInputKind::ScrollDown), &mut has_focus)
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                EventPropagation::Consumed | EventPropagation::ConsumedRender
+            ),
+            "the drag holds the mouse"
+        );
+        assert_eq!(
+            global.state.git_logs[&0].detail.offset, 0,
+            "the description did not move under the open selection"
+        );
+        // The button coming up still ends the drag.
+        component
+            .handle_event(
+                &mut global,
+                at(MouseInputKind::MouseUp(Button::Left)),
+                &mut has_focus,
+            )
+            .unwrap();
+        assert!(component.drag.is_none(), "the drag ended with the button");
     }
 
     /// The list is clicked in the same frame as everything else: a row of it under the

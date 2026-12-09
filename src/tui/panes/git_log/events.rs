@@ -43,8 +43,10 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
         use crate::tui::panes::git_log::actions::LogAction;
         use crate::tui::panes::git_log::list::Follow;
         let mut run: Option<LogAction> = None;
-        // The field a click copied, worked out before the window is borrowed mutably.
+        // The field a click copied, or the ref run beside the hash it took a name from:
+        // both worked out before the window is borrowed mutably.
         let mut copied = None;
+        let mut copied_ref: Option<(usize, usize, String)> = None;
         // Every hit test below is in pane coordinates: the pointer is moved into them once,
         // and a pointer outside the pane is nothing at all.
         let pointer = match &input_event {
@@ -194,8 +196,9 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             {
                 return Ok(EventPropagation::ConsumedRender);
             }
-            // The wheel over the body scrolls the description; anywhere else it walks the
-            // list, so a long body can be read without losing the commit under it.
+            // The wheel over the body scrolls the description; anywhere else in the pane it
+            // walks the list, so a long body can be read without losing the commit under it.
+            // Outside the pane it is nothing at all, as a click is.
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollUp,
                 ..
@@ -221,26 +224,37 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollUp,
                 ..
-            }) => {
-                if Self::move_selection(
-                    win,
-                    win.selected.saturating_sub(1),
-                    crate::tui::panes::git_log::list::visible_len(win),
-                ) {
-                    return Ok(EventPropagation::ConsumedRender);
-                }
+            }) if pointer.is_some() => {
+                return Ok(
+                    if Self::move_selection(
+                        win,
+                        win.selected.saturating_sub(1),
+                        crate::tui::panes::git_log::list::visible_len(win),
+                    ) {
+                        EventPropagation::ConsumedRender
+                    } else {
+                        // At the first commit nothing moves, but the wheel landed on the
+                        // pane and is its to consume: without a render, so nothing above
+                        // the pane in the route acts on it as well.
+                        EventPropagation::Consumed
+                    },
+                );
             }
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollDown,
                 ..
-            }) => {
-                if Self::move_selection(
-                    win,
-                    win.selected + 1,
-                    crate::tui::panes::git_log::list::visible_len(win),
-                ) {
-                    return Ok(EventPropagation::ConsumedRender);
-                }
+            }) if pointer.is_some() => {
+                return Ok(
+                    if Self::move_selection(
+                        win,
+                        win.selected + 1,
+                        crate::tui::panes::git_log::list::visible_len(win),
+                    ) {
+                        EventPropagation::ConsumedRender
+                    } else {
+                        EventPropagation::Consumed
+                    },
+                );
             }
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::MouseDown(Button::Left),
@@ -252,7 +266,9 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 if let Some((_, key)) = self.help_rows.iter().find(|(at, _)| *at == row) {
                     run = Some(*key);
                 }
-                if let Some(kind) = self.field_at(row) {
+                if let Some((ref_run, name)) = self.ref_at(row, col) {
+                    copied_ref = Some((row - self.block_origin_row, ref_run, name));
+                } else if let Some(kind) = self.field_at(row) {
                     copied = Some((row - self.block_origin_row, kind));
                 }
                 if self.on_body(row, col)
@@ -301,18 +317,43 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             }
         }
 
+        // The commit a click landed on, read before the window's borrow goes: the flash of
+        // the copy below names it.
+        let click_commit = crate::tui::panes::git_log::list::selected_commit(win);
+
         if let Some((index, kind)) = copied {
-            let value = crate::tui::panes::git_log::list::selected_commit(win)
+            let value = click_commit
                 .and_then(|id| crate::tui::panes::git_log::header::header_of(state, id))
                 .and_then(|header| crate::tui::panes::git_log::header::field_value(&header, kind));
-            if let Some(value) = value {
+            if let (Some(commit), Some(value)) = (click_commit, value) {
                 crate::util::clipboard::copy(value);
                 if let Some(win) = state.git_logs.get_mut(&window_id) {
-                    win.copied = Some((index, std::time::Instant::now()));
+                    win.copied = Some(crate::tui::state::CopyFlash {
+                        commit,
+                        row: index,
+                        ref_run: None,
+                        at: std::time::Instant::now(),
+                    });
                 }
                 crate::tui::panes::git_log::header::spawn_flash_end(main_tx);
                 return Ok(EventPropagation::ConsumedRender);
             }
+        }
+
+        if let Some((index, ref_run, name)) = copied_ref {
+            crate::util::clipboard::copy(name);
+            if let Some(commit) = click_commit
+                && let Some(win) = state.git_logs.get_mut(&window_id)
+            {
+                win.copied = Some(crate::tui::state::CopyFlash {
+                    commit,
+                    row: index,
+                    ref_run: Some(ref_run),
+                    at: std::time::Instant::now(),
+                });
+            }
+            crate::tui::panes::git_log::header::spawn_flash_end(main_tx);
+            return Ok(EventPropagation::ConsumedRender);
         }
 
         if let Some(action) = run {

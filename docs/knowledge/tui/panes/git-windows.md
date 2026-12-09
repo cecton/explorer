@@ -8,12 +8,14 @@ refs: src/tui/panes/git_log/mod.rs, src/tui/panes/git_log/list.rs, src/tui/panes
 
 The module is split by job: `list.rs` (rows, ref labels, the filter and the walk it ranks), `header.rs` (the fixed block, the copy flash, the body selection), `actions.rs` (`LogAction`, detach, return, push, help), `layout.rs` (the row split), `events.rs` and `render.rs`.
 
-**Hit tests work in pane coordinates.** `render_pane` stores `content_origin_row` and `content_origin_col`, and `local` moves a mouse position into that frame once per event.
+**Hit tests work in pane coordinates.** `render_pane` stores the content's origin and size, and `local` moves a mouse position into that frame once per event. Outside that rect there is nothing to hit: mouse events reach the focused pane wherever the pointer stands, so `local` bounds every hit test.
 
 **The list holds the newest 50; `/` reaches the rest.** The first typed `/` walks the whole history into `index` (up to `git::MAX_LOG_ENTRIES`), which `apply_filter` ranks and cuts back to 50; `index` is dropped on every reload and change of source.
 
 **The selection follows a `Follow`, decided by the text.** A key that changes the query ranks again and passes `Top`: a short query matches many commits, so the best match wins over the row the selection was on. A key that only moves the cursor ranks nothing, so the match the reader walked down to stays. Clearing the query, a reload and the session restore pass `Commit`.
 
-The fixed block is painted on `ui.prompt` and cut from the bottom when short: `commit <hash>` with refs right-aligned, `Author:`, `Committer:` when it differs, the trailers, and `Subject:`. A click on a field row copies its value, painted on `ui.selection`. Under it, the body as markdown through `Rendered`, scrolled by visual row and selectable through `offset_at`.
+The fixed block is painted on `ui.prompt` and cut from the bottom when short: `commit <hash>` with refs right-aligned, `Author:`, `Committer:` when it differs, the trailers, and `Subject:`. A click on a field row copies its value, painted on `ui.selection`; a click on a ref beside the hash copies that ref's name and marks that run alone. The ref hit boxes are the spans `Labels::ref_spans` derives from the very runs the labels paint, so they cannot drift from what is on screen. `state::CopyFlash` carries the commit the copy came from, the block row and the ref run the flash is on; the mark goes when the selection names another commit, so it never sits on a value nothing was copied from. Under the block, the body as markdown through `Rendered`, scrolled by visual row and selectable through `offset_at`.
 
 **The keys are a `LogAction`**: Enter opens the diff, `d` detaches, `D` returns, `P` pushes, `?` opens help, only while no `/` query is active. A refusal's reason goes in the title bar for `NOTICE_SHOWN_FOR`.
+
+Children: tui/panes/git-windows/commit-diff, tui/panes/git-windows/log-list

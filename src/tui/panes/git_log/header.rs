@@ -80,18 +80,19 @@ pub(crate) struct Detail<'a> {
     /// Rows the detail area owns.
     pub(crate) rows: usize,
     pub(crate) error: Option<&'a str>,
-    /// The index in the block of the row a click last copied.
-    pub(crate) copied: Option<usize>,
+    /// What a click last copied out of the block, and when.
+    pub(crate) copied: Option<crate::tui::state::CopyFlash>,
     pub(crate) scroll: usize,
     /// The byte range of the body a drag covers, if one is in progress.
     pub(crate) selection: Option<&'a (usize, usize)>,
 }
 
-/// What a frame painted in the detail area: where the block and the body landed, and how
-/// many rows the body got.
+/// What a frame painted in the detail area: where the block and the body landed, how many
+/// rows the body got, and where the refs of the `commit` row landed.
 pub(crate) struct Painted {
     pub(crate) body_row: usize,
     pub(crate) body_rows: usize,
+    pub(crate) ref_spans: Vec<crate::tui::panes::git_log::list::RefSpan>,
 }
 
 pub(crate) fn paint_detail(
@@ -103,12 +104,18 @@ pub(crate) fn paint_detail(
     let bg = theme.ui.background;
     let bg_style = theme.ui.text.on(bg);
     let mut row = detail.first_row;
+    let mut ref_spans = Vec::new();
     match (detail.header, detail.message) {
         (Some(header), Some(message)) => {
             let labels = label_width(detail.block, message);
             for (index, kind) in detail.block[..detail.block_rows].iter().enumerate() {
-                let flashed = detail.copied == Some(index);
-                paint_block_row(
+                let flash = match detail.copied {
+                    Some(copied) if copied.row == index => {
+                        copied.ref_run.map_or(Flash::Value, Flash::Ref)
+                    }
+                    _ => Flash::No,
+                };
+                let spans = paint_block_row(
                     render_ops,
                     theme,
                     origin,
@@ -119,8 +126,11 @@ pub(crate) fn paint_detail(
                     detail.refs,
                     *kind,
                     labels,
-                    flashed,
+                    flash,
                 );
+                if !spans.is_empty() {
+                    ref_spans = spans;
+                }
                 row += 1;
             }
         }
@@ -169,6 +179,7 @@ pub(crate) fn paint_detail(
     Painted {
         body_row,
         body_rows: if scrollable { body_rows } else { 0 },
+        ref_spans,
     }
 }
 
@@ -231,6 +242,30 @@ pub(crate) fn signature_runs(
     runs
 }
 
+/// What a click copied on a block row, painted as a selection until the moment passes: the
+/// row's own value, or one ref run beside the hash of the `commit` row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Flash {
+    No,
+    Value,
+    Ref(usize),
+}
+
+/// Where the refs of the `commit` row begin, and which of them fit: they get what the hash
+/// left, so they never paint over it in a narrow pane.
+fn commit_labels<'a>(
+    pane_width: usize,
+    hash: &str,
+    refs: &'a [crate::git::GitRef],
+) -> (usize, crate::tui::panes::git_log::list::Labels<'a>) {
+    let width_of = crate::tui::widgets::text_layout::display_width;
+    let spare = pane_width
+        .saturating_sub(width_of("commit ") + width_of(hash))
+        .saturating_sub(2);
+    let labels = crate::tui::panes::git_log::list::row_labels(false, spare, refs);
+    (pane_width.saturating_sub(labels.width()), labels)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_block_row(
     render_ops: &mut RenderOpIRVec,
@@ -243,42 +278,42 @@ pub(crate) fn paint_block_row(
     refs: &[crate::git::GitRef],
     kind: HeaderRow,
     labels: usize,
-    flashed: bool,
-) {
+    flash: Flash,
+) -> Vec<crate::tui::panes::git_log::list::RefSpan> {
     // The block wears the theme's prompt stripe, so it reads as a card between the list and
     // the description — and so the row the description begins on is where the stripe ends.
     let bg = theme.ui.prompt;
     let bg_style = theme.ui.text.on(bg);
     let muted = theme.color_for_scope("comment").on(bg);
+    let (flashed, ref_run) = match flash {
+        Flash::Value => (true, None),
+        Flash::Ref(run) => (false, Some(run)),
+        Flash::No => (false, None),
+    };
     let value_style = if flashed {
         crate::tui::widgets::contrast::ensure_readable_fg(theme.ui.text, theme.ui.selection)
             .on(theme.ui.selection)
     } else {
         theme.ui.text.on(bg)
     };
-    // A copied value is marked, not its row: the stripe stays the pane's, so the refs of the
-    // `commit` row are not read as copied along with the hash beside them.
+    // A copied value is marked, not its row: the stripe stays the pane's, so the hash and the
+    // refs of the `commit` row are never read as copied along with each other.
     crate::tui::widgets::text_row::paint_row(render_ops, origin, row, pane_width, bg_style, &[]);
+    let mut spans = Vec::new();
     let runs: Vec<(String, TuiStyle)> = match kind {
         HeaderRow::Commit => {
             // `commit <hash>`, with the refs at the right edge: the separator between the
             // list and the header, as `git show` opens.
             let accent = theme.ui.cursor.on(bg);
-            let mut runs = vec![
-                ("commit ".to_string(), muted),
-                (hex::encode(header.id), accent),
-            ];
+            let hash = hex::encode(header.id);
+            let mut runs = vec![("commit ".to_string(), muted), (hash.clone(), accent)];
             if flashed {
                 runs[1].1 = value_style;
             }
-            // The refs get what the hash left, so they never paint over it in a narrow pane.
-            let already = crate::tui::widgets::text_layout::display_width("commit ")
-                + crate::tui::widgets::text_layout::display_width(&hex::encode(header.id));
-            let spare = pane_width.saturating_sub(already).saturating_sub(2);
-            let labels = crate::tui::panes::git_log::list::row_labels(false, spare, refs);
+            let (start, labels) = commit_labels(pane_width, &hash, refs);
+            spans = labels.ref_spans(start);
             if !labels.runs().is_empty() {
-                let start = pane_width.saturating_sub(labels.width());
-                let right = labels.styled_runs(theme, bg);
+                let right = labels.styled_runs(theme, bg, ref_run);
                 crate::tui::widgets::text_row::paint_runs(
                     render_ops, origin, row, start, &right, pane_width,
                 );
@@ -305,7 +340,7 @@ pub(crate) fn paint_block_row(
         ),
         HeaderRow::Trailer(index) => {
             let Some((token, value)) = message.trailers.get(index) else {
-                return;
+                return Vec::new();
             };
             let label = format!("{token}:");
             vec![
@@ -326,6 +361,7 @@ pub(crate) fn paint_block_row(
         ],
     };
     crate::tui::widgets::text_row::paint_runs(render_ops, origin, row, 0, &runs, pane_width);
+    spans
 }
 
 #[cfg(test)]
@@ -474,7 +510,7 @@ mod tests {
         );
         let message = crate::git::split_message(&header.message);
         let refs = [git_ref(RefKind::Branch, "main")];
-        let styled = |kind: crate::tui::panes::git_log::header::HeaderRow, flashed: bool| {
+        let styled = |kind: crate::tui::panes::git_log::header::HeaderRow, flash: Flash| {
             let mut ops = RenderOpIRVec::new();
             crate::tui::panes::git_log::header::paint_block_row(
                 &mut ops,
@@ -487,7 +523,7 @@ mod tests {
                 &refs,
                 kind,
                 10,
-                flashed,
+                flash,
             );
             let painted: Vec<(String, Option<TuiColor>)> = ops
                 .iter()
@@ -508,7 +544,7 @@ mod tests {
             HeaderRow::Trailer(0),
             HeaderRow::Subject,
         ] {
-            let flashed = styled(kind, true);
+            let flashed = styled(kind, Flash::Value);
             let marked: Vec<&str> = flashed
                 .iter()
                 .filter(|(_, bg)| *bg == selection)
@@ -528,7 +564,7 @@ mod tests {
             );
         }
         // The refs of the `commit` row are painted on the pane's background in both.
-        let commit = styled(HeaderRow::Commit, true);
+        let commit = styled(HeaderRow::Commit, Flash::Value);
         let main = commit
             .iter()
             .find(|(text, _)| text == "main")
@@ -537,5 +573,57 @@ mod tests {
             main.1, selection,
             "the refs are not part of the copied hash"
         );
+    }
+
+    /// A copied ref is marked and nothing else on its row: the hash beside it and the other
+    /// refs stay on the pane's background, so the flash reads as one name.
+    #[test]
+    fn a_copied_ref_is_marked_but_the_hash_and_the_other_refs_are_not() {
+        use crate::git::RefKind;
+        let theme =
+            crate::tui::theme::HelixTheme::from_name("adwaita-light").expect("bundled theme");
+        let header = header_with(signature("Test", "test@example.com", (0, 0)), "feat: one\n");
+        let message = crate::git::split_message(&header.message);
+        let refs = [
+            git_ref(RefKind::Branch, "main"),
+            git_ref(RefKind::Tag, "v1.0"),
+        ];
+        let selection = theme.ui.selection.tui();
+        for (run, name) in [(0usize, "main"), (1, "v1.0")] {
+            let mut ops = RenderOpIRVec::new();
+            crate::tui::panes::git_log::header::paint_block_row(
+                &mut ops,
+                &theme,
+                vp_col(0) + vp_row(0),
+                0,
+                80,
+                &header,
+                &message,
+                &refs,
+                HeaderRow::Commit,
+                10,
+                Flash::Ref(run),
+            );
+            let painted: Vec<(String, Option<TuiColor>)> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    RenderOpIR::PaintTextWithAttributes(text, style) => Some((
+                        text.to_string(),
+                        style.as_ref().and_then(|style| style.color_bg),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let marked: Vec<&str> = painted
+                .iter()
+                .filter(|(_, bg)| *bg == selection)
+                .map(|(text, _)| text.as_str())
+                .collect();
+            assert_eq!(
+                marked,
+                vec![name],
+                "run {run} of the labels alone is marked: {marked:?}"
+            );
+        }
     }
 }

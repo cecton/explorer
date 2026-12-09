@@ -24,8 +24,11 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             let pane_width = bounds.col_width.as_usize();
             self.content_origin_row = origin.row_index.as_usize();
             self.content_origin_col = origin.col_index.as_usize();
+            self.content_rows = total_rows;
+            self.content_cols = pane_width;
             self.block_origin_row = 0;
             self.block.clear();
+            self.ref_spans.clear();
             self.help_rows.clear();
             self.body_origin_row = 0;
             self.body_rows = 0;
@@ -43,10 +46,9 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             // second away, so the copy asks for the frame that turns it off. The notice of a
             // refused action ends the same way, once the frame it asked for arrives.
             if let Some(win) = state.git_logs.get_mut(&window_id) {
-                if win
-                    .copied
-                    .is_some_and(|(_, at)| at.elapsed() >= crate::tui::panes::git_log::COPIED_FLASH)
-                {
+                if win.copied.is_some_and(|copied| {
+                    copied.at.elapsed() >= crate::tui::panes::git_log::COPIED_FLASH
+                }) {
                     win.copied = None;
                 }
                 if win.notice.as_ref().is_some_and(|(_, at)| {
@@ -56,7 +58,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 }
             }
 
-            let (entries, selected, error, filtering, searching, detail_scroll, help, copied) =
+            let (entries, selected, error, filtering, searching, detail_scroll, help) =
                 match state.git_logs.get(&window_id) {
                     Some(win) => (
                         win.shown().map(std::sync::Arc::clone),
@@ -66,9 +68,8 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         crate::tui::panes::git_log::list::index_pending(win),
                         win.detail.offset,
                         win.help,
-                        win.copied,
                     ),
-                    None => (None, 0, None, false, false, 0, false, None),
+                    None => (None, 0, None, false, false, 0, false),
                 };
             let visible = state
                 .git_logs
@@ -117,6 +118,17 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 self.drag = None;
                 state.mouse_drag_active = false;
             }
+            // The same goes for a copy flash: the mark of a copy must never sit on a value
+            // nothing was copied from, so it goes when the selection names another commit.
+            if let Some(win) = state.git_logs.get_mut(&window_id)
+                && win
+                    .copied
+                    .is_some_and(|copied| Some(copied.commit) != selected_id)
+            {
+                win.copied = None;
+            }
+            // Read after the drops above, so this frame cannot paint a mark they just took.
+            let copied = state.git_logs.get(&window_id).and_then(|win| win.copied);
             if let Some(id) = selected_id
                 && state.commit_headers.begin(id)
             {
@@ -280,7 +292,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         body: body_lines,
                         rows: detail_rows,
                         error: header_error.as_deref(),
-                        copied: copied.map(|(index, _)| index),
+                        copied,
                         scroll: detail_scroll,
                         selection: selection.as_ref(),
                     };
@@ -292,6 +304,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     );
                     self.block_origin_row = list_rows;
                     self.block.clone_from(&block);
+                    self.ref_spans = painted.ref_spans;
                     self.body_origin_row = painted.body_row;
                     self.body_rows = painted.body_rows;
                     self.body_width = body_width;
