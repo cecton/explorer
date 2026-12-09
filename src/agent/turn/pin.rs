@@ -119,6 +119,7 @@ mod tests {
             compacted_parent: None,
             update: false,
             todos: Default::default(),
+            ui: Default::default(),
             tree: Arc::new(parking_lot::RwLock::new(tree)),
             mcp: Arc::new(McpHost::default()),
         };

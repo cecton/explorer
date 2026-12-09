@@ -94,7 +94,7 @@ pub(crate) fn default_collapsed(
         .collect()
 }
 
-fn file_at(rows: &[DiffRow], at: usize) -> Option<usize> {
+pub(crate) fn file_at(rows: &[DiffRow], at: usize) -> Option<usize> {
     for row in rows.iter().take(at.saturating_add(1)).rev() {
         match row {
             DiffRow::Header(file) => return Some(*file),

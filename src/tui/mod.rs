@@ -16,4 +16,5 @@ mod symbols;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod theme;
+pub(crate) mod ui_tool;
 mod widgets;

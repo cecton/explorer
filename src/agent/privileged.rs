@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub fn serves(name: &str, arguments: &serde_json::Value) -> bool {
     name == "conversation"
         || name == "todo"
+        || name == "ui"
         || (name == "knowledge" && crate::knowledge::is_mutation(arguments))
 }
 
@@ -179,6 +180,7 @@ mod tests {
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         }
     }
 
@@ -229,6 +231,7 @@ mod tests {
             privileged: None,
             todo: Default::default(),
             knowledge: access,
+            ui: Default::default(),
         })
         .unwrap()
     }
@@ -307,6 +310,7 @@ mod tests {
     fn only_the_tools_of_the_turns_state_are_served() {
         for (name, action, served) in [
             ("conversation", "toc", true),
+            ("ui", "windows", true),
             ("knowledge", "toc", false),
             ("knowledge", "read", false),
             ("knowledge", "search", false),

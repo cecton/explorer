@@ -186,6 +186,8 @@ pub struct TurnRequest {
     pub compacted_parent: Option<camino::Utf8PathBuf>,
     /// The todo list, for the `todo` tool; `spawn` fills in how it tells the UI.
     pub todos: crate::agent::todo_tool::TodoHandle,
+    /// The window that starts the turn, for the `ui` tool.
+    pub ui: crate::agent::ui_tool::UiHandle,
     /// The conversation tree, for the `conversation` tool.
     pub tree: Arc<parking_lot::RwLock<crate::conversation::ConversationTree>>,
     /// The MCP servers of the repository; the turn takes the tools of those running
@@ -623,6 +625,7 @@ async fn run_claude_code(
         mcp: McpTools::default(),
         privileged: None,
         todo: request.todos.clone(),
+        ui: request.ui.clone(),
         knowledge: knowledge_of(request.mode),
     })?;
     let socket_path = socket.path();
@@ -750,6 +753,7 @@ async fn run_own_loop(
             mcp: mcp.clone(),
             privileged: None,
             todo: request.todos.clone(),
+            ui: request.ui.clone(),
             knowledge: knowledge_of(request.mode),
         })?)
     };
@@ -1007,6 +1011,7 @@ mod tests {
                 compacted_parent: None,
                 update: false,
                 todos: Default::default(),
+                ui: Default::default(),
                 tree: std::sync::Arc::new(parking_lot::RwLock::new(
                     crate::conversation::ConversationTree::default(),
                 )),

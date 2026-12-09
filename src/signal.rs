@@ -116,6 +116,13 @@ pub enum AppSignal {
     GitHistoryChanged,
     /// An agent changed the todo list.
     TodosChanged,
+    /// The `ui` tool asks what the screen shows; `window` is the window its call names, whose
+    /// content the answer copies when only the main loop holds it, and `node` the asking turn's.
+    UiQuery {
+        window: Option<String>,
+        node: crate::conversation::NodeId,
+        reply: crate::tui::ui_tool::Reply,
+    },
     /// Result of fetching the model list of `endpoint`.
     ModelsFetched {
         endpoint: String,

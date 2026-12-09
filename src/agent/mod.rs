@@ -17,6 +17,7 @@ pub mod subagent;
 pub mod todo_tool;
 pub mod tools;
 pub mod turn;
+pub mod ui_tool;
 pub mod wire;
 pub mod workspace;
 

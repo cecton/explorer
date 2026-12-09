@@ -31,6 +31,8 @@ pub struct ToolContext {
     pub knowledge: crate::knowledge::Access,
     /// The todo list, and what the run may do with it.
     pub todo: crate::agent::todo_tool::TodoHandle,
+    /// The window that started the run, for the `ui` tool.
+    pub ui: crate::agent::ui_tool::UiHandle,
 }
 
 /// The process groups of an agent run's background commands, killed when the run ends.
@@ -87,6 +89,7 @@ fn base_specs(context: &ToolContext) -> Vec<crate::agent::llm::ToolSpec> {
         },
         knowledge_spec(context.knowledge),
         crate::agent::todo_tool::spec(context.todo.access),
+        crate::agent::ui_tool::spec(),
     ];
     specs.extend(rest_specs());
     specs
@@ -296,6 +299,7 @@ pub async fn try_run(
                 .then(|| context.node.clone());
             blocking(move || crate::agent::todo_tool::run(&todo, &tree, node.as_ref(), &args)).await
         }
+        "ui" => crate::agent::ui_tool::run(&context.ui, args).await,
         "read" => read(root, &args),
         "write" => write(root, &args, context.knowledge),
         "edit" => edit(root, &args, context.knowledge),
@@ -750,6 +754,7 @@ mod tests {
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         }
     }
 
@@ -967,6 +972,7 @@ mod tests {
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         };
         let start = std::time::Instant::now();
         let started = run(
@@ -1064,6 +1070,7 @@ mod tests {
                 "conversation",
                 "knowledge",
                 "todo",
+                "ui",
                 "read",
                 "format_markdown",
                 "glob",
@@ -1230,6 +1237,7 @@ mod tests {
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         };
         let ask = |arguments| test_call("conversation", arguments);
 

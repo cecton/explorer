@@ -218,6 +218,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
         privileged: socket,
         todo: Default::default(),
         knowledge,
+        ui: Default::default(),
     });
     let agent_tool = agents.as_ref().map(|agents| agents.tool.clone());
     use crate::agent::todo_tool::Access;
@@ -234,6 +235,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
             ..Default::default()
         },
         knowledge: context.knowledge,
+        ui: Default::default(),
     });
     sink.agents = agents.map(|agents| {
         Subagents::new(

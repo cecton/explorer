@@ -1,12 +1,13 @@
 //! Explorer's own agent tools, offered to other MCP clients over standard input and
-//! output: the `conversation`, `format_markdown`, `knowledge` and `todo` tools, plus the MCP
-//! servers the repository's session lists.
+//! output: the `conversation`, `format_markdown`, `knowledge`, `todo` and `ui` tools, plus the
+//! MCP servers the repository's session lists.
 //!
 //! The tools here are the ones a client has no way to do itself: the conversation tree is
 //! Explorer's own data, markdown goes through Explorer's formatter, and the knowledge base
-//! and the todo list are stores only Explorer lays out. Reading, globbing, grepping, editing and running a
-//! shell are the client's own business, and serving them would put a shell behind anything
-//! able to start this process.
+//! and the todo list are stores only Explorer lays out, and the windows `ui` reads are on
+//! Explorer's screen (only a turn's socket reaches them). Reading, globbing, grepping,
+//! editing and running a shell are the client's own business, and serving them would put a
+//! shell behind anything able to start this process.
 
 /// The protocol every request and reply here speaks; the same version Explorer's own
 /// MCP client asks for.
@@ -27,7 +28,7 @@ pub const KNOWLEDGE_READ_ONLY: &str = "--knowledge-read-only";
 pub(crate) const EXTERNAL_NODE: &str = "external";
 
 /// The tools this server advertises, by the names the agent tools use.
-const SERVED: [&str; 4] = ["conversation", "format_markdown", "knowledge", "todo"];
+const SERVED: [&str; 5] = ["conversation", "format_markdown", "knowledge", "todo", "ui"];
 
 /// What one client's requests act on.
 struct Server {
@@ -94,6 +95,7 @@ impl Server {
                 ..Default::default()
             },
             knowledge: self.knowledge,
+            ui: Default::default(),
         }
     }
 
@@ -334,7 +336,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["conversation", "knowledge", "todo", "format_markdown"]
+            ["conversation", "knowledge", "todo", "ui", "format_markdown"]
         );
         for absent in ["read", "glob", "grep", "shell", "write", "edit"] {
             assert!(!names.contains(&absent), "{absent} must not be served");
@@ -361,6 +363,20 @@ mod tests {
         .await;
         assert_eq!(reply["result"]["isError"], true);
         assert_eq!(reply["result"]["content"][0]["text"], "unknown tool: shell");
+    }
+
+    #[tokio::test]
+    async fn a_server_with_no_turn_has_no_window_to_read() {
+        let (_tmp, _root, server) = server();
+        let reply = ask(
+            &server,
+            "tools/call",
+            serde_json::json!({"name": "ui", "arguments": {"action": "windows"}}),
+        )
+        .await;
+        assert_eq!(reply["result"]["isError"], true);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("no Explorer window"), "{text}");
     }
 
     /// Drives the real wire: the bytes a client sends and the replies it gets back.
@@ -465,6 +481,7 @@ done
                 "conversation",
                 "knowledge",
                 "todo",
+                "ui",
                 "format_markdown",
                 "mcp__fake__echo"
             ]
@@ -490,6 +507,7 @@ done
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         })
         .unwrap();
         let server = Server::start(root, Vec::new(), Some(socket.path()), Access::Write);
@@ -610,6 +628,7 @@ done
             privileged: None,
             todo: Default::default(),
             knowledge: Access::Write,
+            ui: Default::default(),
         })
         .unwrap();
         let server = Server::start(root.clone(), Vec::new(), Some(socket.path()), Access::Write);

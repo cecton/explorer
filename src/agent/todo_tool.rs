@@ -971,6 +971,7 @@ mod tests {
             privileged,
             todo,
             knowledge: KnowledgeAccess::Write,
+            ui: Default::default(),
         };
         let socket = PrivilegedSocket::start(context(None, owner.clone())).unwrap();
         let client = context(Some(socket.path()), TodoHandle::default());

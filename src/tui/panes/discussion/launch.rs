@@ -522,6 +522,7 @@ pub(crate) fn start_turn(
             store: Arc::clone(&state.todos),
             ..Default::default()
         },
+        ui: crate::tui::ui_tool::handle(main_tx.clone(), node.clone()),
         tree: Arc::clone(&state.conversations),
         mcp: Arc::clone(&state.mcp),
     };
