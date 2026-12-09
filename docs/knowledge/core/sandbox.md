@@ -1,10 +1,10 @@
 ---
-title: The sandbox behind a feedback turn
+title: The sandbox behind agent turns
 summary: `sandbox-exec`: the user and mount namespaces, why it re-execs, what it does and does not confine.
 refs: src/sandbox.rs, run, child
 ---
 
-`explorer sandbox-exec --root <repo> [--workspace <dir>] [--ro <path>]... -- <cmd>` runs a command in a user and mount namespace where, given a workspace, the repository's own path is replaced by the workspace, and where each `--ro` path cannot be written.
+`explorer sandbox-exec --root <repo> [--workspace <dir>] [--ro <path>]... -- <cmd>` runs a command in a user and mount namespace where, given a workspace, the repository's own path is replaced by the workspace, and where each `--ro` path cannot be written. Feedback turns run in it with their workspace; commit turns run in it too, with no workspace and, for now, no read-only path. Nothing passes `--ro` today: the option is the hook for the parts of the tree that will be read-only.
 
 It guards against accidents, not against a hostile agent: an agent that writes to the repository path writes the workspace, and the workspace is deleted when the turn ends; one that writes a read-only path gets `EROFS`; everything else on the host is still reachable.
 

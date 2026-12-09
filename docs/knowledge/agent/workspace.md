@@ -12,4 +12,4 @@ Every file keeps its own mtime to the nanosecond: cargo takes a build for fresh 
 
 The walk refuses anything that would leave the copy sharing git's data: a `.git` naming a directory outside the copy; a symlink resolving outside it under a git directory or on the way to one; and an `alternates` or `commondir` file, judged by name alone. Symlinks are judged second, once every `gitdir:` file is read.
 
-A commit turn never has a copy: it works in the repository itself, under a sandbox that mounts `docs/knowledge` read-only. Where that sandbox cannot be set up, the turn runs unprotected, with a warning in the log rather than a failure.
+A commit turn never has a copy: it works in the repository itself, and its sandbox mounts nothing read-only. Where that sandbox cannot be set up, it runs unprotected, with a log line rather than a failure.

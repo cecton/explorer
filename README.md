@@ -176,9 +176,9 @@ while it works; a prompt that has to wait is queued, in order.
 
 **A knowledge base, written by the agents.** Short entries under `docs/knowledge/`, one
 file each, say what the code does and which files it lives in, so a turn reads a few
-entries instead of the code. Only the `knowledge` tool writes them: a commit turn records,
+entries instead of the code. The `knowledge` tool is the way to write them: a commit turn records,
 changes and removes entries, and each change is staged so the commit that carries the code
-it describes takes it along, while a feedback turn reads them. `/update` runs the whole
+it describes takes it along, while a feedback turn reads them. An entry edited by hand is read and committed too, but only the tool keeps its layout. `/update` runs the whole
 pass: the agent checks every entry against the code, fixes what went stale, and adds what
 is missing, and its entries are committed as `docs(knowledge): update` when the turn ends.
 

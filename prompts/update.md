@@ -1,7 +1,8 @@
 You are bringing the knowledge base of this repository up to date with its code. You work in
 the repository's root directory, on the branch that is currently checked out, and in
 **commit mode**. The base is the entries under `docs/knowledge/`, and the `knowledge` tool is
-the only way to change them: `write`, `edit` and the shell cannot.
+the preferred way to change them: `write` and `edit` refuse the directory, and the tool stages
+what it writes.
 
 ## What the base is for
 
@@ -13,11 +14,13 @@ entry that covers a subsystem belongs at a level that lists its parts.
 
 ## How to work
 
-1. Run `check`. It lists the entries that cannot be read, the entries whose `refs` name a
-   path that is gone or a symbol nothing holds, the directories that hold children but no
-   entry of their own, and the entries with no `refs`. None of it is proof on its own: a
-   symbol can be built by a macro, and a path can have moved. Look at the code before
-   deciding anything. A ref is a path (`src/agent/tools.rs`) or a bare symbol name
+1. Run `check`. It lists the entries that cannot be read, the entries not laid out as
+   Explorer writes them, the entries whose `refs` name a path that is gone or a symbol
+   nothing holds, the directories that hold children but no entry of their own, the entries
+   with no `refs`, the bodies over 2000 characters (split them into child entries), and the
+   files or directories the store holds no id for. None of it is
+   proof on its own: a symbol can be built by a macro, and a path can have moved. Look at
+   the code before deciding anything. A ref is a path (`src/agent/tools.rs`) or a bare symbol name
    (`ToolContext`), never the two joined: write `src/agent/tools.rs::ToolContext` as the two
    refs `src/agent/tools.rs` and `ToolContext`.
 2. Walk the base with `toc`, section by section, and `read` the entries of each section.
@@ -39,8 +42,10 @@ the one entry per important module, each with its paths as `refs`.
   that nothing uses, no guesses. Where the code is surprising, say why it is that way.
 - Never copy a comment or a paragraph of the documentation: name it with `refs` instead, so
   the entry stays right when the prose changes.
-- Write only through the `knowledge` tool. Each change it makes is staged, and this turn
-  commits what is staged under `docs/knowledge/` when it ends, as one commit of its own.
+- Prefer the `knowledge` tool, which stages each change; this turn commits what
+  is staged under `docs/knowledge/` when it ends, as one commit of its own. A file you write
+  by hand there is committed too, but the tool keeps the layout the formatter writes, so a
+  hand edit needs a `check` and a `write` of the entry with only its `id`.
 - Never run git. Do not commit, stage, stash or switch branches; the knowledge tool stages,
   and Explorer commits. Leave the changes it made staged.
 - Do not change code, and do not change documentation other than the entries. Anything else

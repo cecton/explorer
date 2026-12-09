@@ -841,7 +841,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_turn_records_a_knowledge_entry_where_it_cannot_write() {
+    async fn a_commit_turn_records_a_knowledge_entry_and_commits_it() {
         let script = vec![
             Reply::new().call(
                 "c1",
@@ -854,25 +854,15 @@ mod tests {
                     "body": "It writes the repository and commits."
                 }),
             ),
-            // The same file by hand, which the sandbox refuses.
-            Reply::new().call(
-                "c2",
-                "shell",
-                json!({"command": "{ echo x > docs/knowledge/by-hand.md; } 2>&1; echo \"write=$?\""}),
-            ),
             // The commit the tool staged the entry for, which takes it along.
             Reply::new().call(
-                "c3",
+                "c2",
                 "shell",
                 json!({"command": "git add -A && git commit -q -m 'docs(knowledge): add an entry'"}),
             ),
             Reply::new().text("Recorded."),
         ];
         let setup = setup(Mode::Commit, script).await;
-        if crate::agent::workspace::Sandbox::commit(&setup.root).is_none() {
-            // Without namespaces the turn runs unprotected: there is no read-only view to check.
-            return;
-        }
         let (_, outcome, _) = run_turn(&setup, async |_| {}).await;
         assert_eq!(outcome.status, NodeStatus::Done, "{:?}", outcome.error);
 
@@ -881,7 +871,6 @@ mod tests {
             recorded.starts_with("Recorded a-commit-turn."),
             "{recorded}"
         );
-        // The tool wrote the real store, which the agent's own view cannot write.
         let path = setup.root.join("docs/knowledge/a-commit-turn.md");
         assert!(path.is_file(), "the entry is not where the store keeps it");
         assert!(
@@ -889,9 +878,6 @@ mod tests {
                 .unwrap()
                 .contains("summary: What a commit turn does.")
         );
-        let written = tool_result(&setup, 2, "c2");
-        assert!(written.contains("Read-only file system"), "{written}");
-        assert!(!setup.root.join("docs/knowledge/by-hand.md").exists());
         // Staged by the tool, so the turn's own commit took it with the rest.
         assert_eq!(outcome.commits.len(), 1);
         let committed = git(
@@ -906,29 +892,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_turn_cannot_write_the_knowledge_directory_but_commits_elsewhere() {
+    async fn a_commit_turn_is_nudged_for_a_knowledge_file_written_by_hand() {
         let script = vec![
             Reply::new().call(
                 "c1",
                 "shell",
-                json!({"command": "{ echo x > docs/knowledge/a.md; } 2>&1; echo ok > other.txt && git add other.txt && git commit -q -m 'feat: other'"}),
+                json!({"command": "mkdir -p docs/knowledge && echo x > docs/knowledge/a.md; echo ok > other.txt && git add other.txt && git commit -q -m 'feat: other'"}),
             ),
             Reply::new().text("Committed."),
+            // The nudge: the file written by hand is uncommitted work like any other.
+            Reply::new().text("Nothing more."),
+            Reply::new().text("Still nothing."),
         ];
         let setup = setup(Mode::Commit, script).await;
-        if crate::agent::workspace::Sandbox::commit(&setup.root).is_none() {
-            // Without namespaces the turn runs unprotected, and there is nothing to check here.
-            return;
-        }
         let (_, outcome, _) = run_turn(&setup, async |_| {}).await;
         assert_eq!(outcome.status, NodeStatus::Done);
-        assert!(
-            tool_result(&setup, 1, "c1").contains("Read-only file system"),
-            "{}",
-            tool_result(&setup, 1, "c1")
-        );
-        assert!(!setup.root.join("docs/knowledge/a.md").exists());
         assert_eq!(outcome.commits.len(), 1);
+        let nudged = last_user_text(&setup, 2);
+        assert!(nudged.contains("docs/knowledge/a.md"), "{nudged}");
+        // The agent never committed the file the shell wrote, so the turn's leftover work goes.
+        assert!(outcome.reset);
+        assert!(!setup.root.join("docs/knowledge/a.md").exists());
         assert_eq!(git(&setup.root, &["status", "--short"]), "");
     }
 
@@ -994,15 +978,13 @@ mod tests {
         let (_, outcome, _) = run_turn(&setup, async |_| {}).await;
 
         assert_eq!(outcome.status, NodeStatus::Done, "{:?}", outcome.error);
-        if crate::agent::workspace::Sandbox::commit(&setup.root).is_some() {
-            // The tool wrote the real store through the turn's socket, not the agent's view.
-            assert!(
-                setup
-                    .root
-                    .join("docs/knowledge/an-updated-entry.md")
-                    .is_file()
-            );
-        }
+        // The tool wrote the real store, not a copy the turn would drop.
+        assert!(
+            setup
+                .root
+                .join("docs/knowledge/an-updated-entry.md")
+                .is_file()
+        );
         // The turn's close step committed the entry, and HEAD records it.
         assert_eq!(outcome.commits.len(), 1, "{outcome:?}");
         assert_eq!(

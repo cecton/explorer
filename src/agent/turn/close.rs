@@ -54,6 +54,13 @@ pub(super) async fn close(
 pub(super) fn commit_staged_knowledge(root: &camino::Utf8Path) -> Result<(), String> {
     // A change in flight holds the store's mutex until its files are staged.
     crate::knowledge::settle();
+    // A file the turn wrote by hand is not staged by the tool, and would be dropped with the
+    // rest of its work. A path nothing holds any more is already where the index wants it.
+    match crate::git::git_output(root, &["add", "-A", "--", crate::knowledge::DIR]) {
+        Ok(_) => {}
+        Err(error) if error.contains("did not match any files") => {}
+        Err(error) => tracing::warn!("cannot stage the knowledge directory: {error}"),
+    }
     let staged = crate::git::git_output(
         root,
         &[
@@ -338,6 +345,27 @@ mod tests {
         assert!(left.contains("src/main.rs"), "{left}");
         assert!(left.contains("note.txt"), "{left}");
         assert!(discard_turn_work(&root));
+        assert_eq!(crate::git::status_short(&root).unwrap(), "");
+    }
+
+    #[test]
+    fn closing_an_update_turn_commits_an_entry_the_turn_wrote_by_hand() {
+        let (_tmp, root) = temp_repo();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        commit(&root, "src/main.rs", "fn main() {}\n", "init");
+        let dir = root.join(crate::knowledge::DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("by-hand.md"),
+            "---\ntitle: By hand\nsummary: Written without the tool.\n---\n",
+        )
+        .unwrap();
+        commit_staged_knowledge(&root).unwrap();
+
+        assert_eq!(
+            git(&root, &["show", "--name-only", "--format=", "HEAD"]),
+            "docs/knowledge/by-hand.md"
+        );
         assert_eq!(crate::git::status_short(&root).unwrap(), "");
     }
 

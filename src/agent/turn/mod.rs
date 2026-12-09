@@ -328,7 +328,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         drop(preparing);
         let sandbox = match &workspace {
             Some(workspace) => workspace.sandbox(&request.root),
-            // A commit turn works in the repository itself, with the knowledge directory read-only.
+            // A commit turn's commits must land in the repository itself, so it gets no copy.
             None if request.mode == Mode::Commit && request.compact.is_none() => {
                 let root = request.root.clone();
                 tokio::task::spawn_blocking(move || Sandbox::commit(&root))

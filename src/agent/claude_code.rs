@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// code a repository supplies and which Claude Code runs before the model is called.
 const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""},"disableAllHooks":true}"#;
 
-/// The knowledge base is changed through its tool, whose changes are staged; an edit here
-/// would be left out of that. `Edit(path)` covers every tool that writes a file.
+/// The knowledge tool is the one writer of the knowledge base: it keeps each entry in the
+/// formatter's layout and stages each change. `Edit(path)` covers every tool that writes a file.
 const DENIED_EDITS: &str = "Edit(docs/knowledge/**)";
 
 /// How often the steering task looks for a message the user sent while the CLI works.

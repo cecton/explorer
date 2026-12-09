@@ -4,8 +4,10 @@
 //! `conversation` tool serves the conversation tree.
 //!
 //! The files are the store: nothing is cached between calls, so an entry written by a turn
-//! is read by the next one. An entry Explorer did not write is reported as malformed rather
-//! than read, so the layout and the formatter stay one fixed point.
+//! is read by the next one. An entry is read by its metadata, whatever else its file holds,
+//! since an agent may have changed one by the shell; the layout is checked by `check` alone,
+//! so the layout and the formatter stay one fixed point without the store refusing to read a
+//! file that drifted from it.
 //!
 //! What a turn may do here follows its mode: a commit turn records, changes and removes
 //! entries, and each change is staged so that the turn's own commit carries it, while a
@@ -24,7 +26,10 @@ const SEARCH_MAX_HITS: usize = 20;
 /// Characters a title, a summary and a body hold.
 const TITLE_MAX: usize = 60;
 const SUMMARY_MAX: usize = 200;
-const BODY_MAX: usize = 2000;
+/// Length a body aims for; going over it is allowed, with a note suggesting a split.
+const BODY_TARGET: usize = 2000;
+/// Hard ceiling, so that one runaway entry cannot swamp a `read` of ten.
+const BODY_MAX: usize = 5000;
 /// Characters one segment of an id holds.
 const NAME_MAX: usize = 32;
 /// Faults `check` lists at once.
@@ -98,7 +103,9 @@ impl Entry {
         crate::markdown_format::format_markdown(&out)
     }
 
-    /// Whether `text` is the file this entry is written as; any other layout is not read.
+    /// Whether `text` is the file this entry is written as. The error is a problem only to
+    /// `check`, which reports it, and to `write` with only its id, which lays the entry out
+    /// again; the store reads a drifted entry all the same.
     fn is_written_as(&self, text: &str) -> Result<(), String> {
         if self.render()?.trim_end() != text.trim_end() {
             return Err("its layout is not the one Explorer writes".to_string());
@@ -120,6 +127,9 @@ enum Node {
 struct Store {
     root: camino::Utf8PathBuf,
     nodes: BTreeMap<String, Node>,
+    /// What the walk passed over, as paths from the repository root: files that are no entry
+    /// and directories that are no id, which have no id to reach them by.
+    strays: Vec<std::path::PathBuf>,
 }
 
 impl Store {
@@ -129,37 +139,49 @@ impl Store {
         let mut store = Self {
             root: root.to_owned(),
             nodes: BTreeMap::new(),
+            strays: Vec::new(),
         };
         if is_real_dir(&root.join("docs")) && is_real_dir(&dir) {
             store.walk(&dir, "");
         }
+        store.strays.sort();
         store
     }
 
-    /// Adds the entries under `dir` with id prefix `prefix`, skipping links and non-segment names.
-    fn walk(&mut self, dir: &camino::Utf8Path, prefix: &str) {
+    /// Adds the entries under `dir` with id prefix `prefix`, recording what is no entry as a
+    /// stray. False when `dir` cannot be read: its caller records the stray, except for the
+    /// store root, which is not a thing to remove.
+    fn walk(&mut self, dir: &camino::Utf8Path, prefix: &str) -> bool {
         let Ok(read) = std::fs::read_dir(dir) else {
-            return;
+            return false;
         };
         for entry in read.flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                self.stray(&entry.path());
                 continue;
             };
-            if kind.is_dir() && is_segment(&name) {
-                let id = joined(prefix, &name);
-                self.insert_dir(&id);
-                let path = camino::Utf8PathBuf::from_path_buf(entry.path());
-                if let Ok(path) = path {
-                    self.walk(&path, &id);
+            let path = dir.join(name);
+            if kind.is_symlink() {
+                self.stray(path.as_std_path());
+            } else if kind.is_dir() && is_segment(name) {
+                let id = joined(prefix, name);
+                if self.walk(&path, &id) {
+                    self.insert_dir(&id);
+                } else {
+                    self.stray(path.as_std_path());
                 }
+            } else if kind.is_dir() {
+                // Removing the directory removes what it holds, so it is named alone.
+                self.stray(path.as_std_path());
             } else if kind.is_file()
                 && let Some(stem) = name.strip_suffix(".md")
                 && is_segment(stem)
             {
-                let (text, entry) = match std::fs::read_to_string(entry.path()) {
+                let (text, entry) = match std::fs::read_to_string(&path) {
                     Ok(text) => {
                         let entry = Entry::parse(&text);
                         (text, entry)
@@ -168,8 +190,17 @@ impl Store {
                 };
                 self.nodes
                     .insert(joined(prefix, stem), Node::File { text, entry });
+            } else {
+                self.stray(path.as_std_path());
             }
         }
+        true
+    }
+
+    /// Records `path` as something the store does not hold, so `check` can name it to remove.
+    fn stray(&mut self, path: &std::path::Path) {
+        let relative = path.strip_prefix(self.root.as_std_path()).unwrap_or(path);
+        self.strays.push(relative.to_path_buf());
     }
 
     /// Records the directory `id`, never replacing an entry file of the same id.
@@ -196,21 +227,22 @@ impl Store {
         })
     }
 
-    /// The directory that holds the children of `id`, where the store keeps them.
-    fn dir_of(&self, id: &str) -> camino::Utf8PathBuf {
-        self.root.join(DIR).join(id)
-    }
-
     /// The entry `id` names, or why the file it names is not one.
     fn entry(&self, id: &str) -> Result<&Entry, String> {
         match self.nodes.get(id) {
-            Some(Node::File { text, entry }) => {
-                let entry = entry.as_ref().map_err(|error| error.clone())?;
-                entry.is_written_as(text)?;
-                Ok(entry)
-            }
+            Some(Node::File { entry, .. }) => entry.as_ref().map_err(|error| error.clone()),
             Some(Node::Bare) => Err("it has no entry file".to_string()),
             None => Err("no such entry".to_string()),
+        }
+    }
+
+    /// Whether the file of `id` is laid out the way Explorer writes it, which `write` fixes.
+    fn in_layout(&self, id: &str) -> bool {
+        match self.nodes.get(id) {
+            Some(Node::File { text, entry }) => entry
+                .as_ref()
+                .is_ok_and(|entry| entry.is_written_as(text).is_ok()),
+            Some(Node::Bare) | None => true,
         }
     }
 
@@ -381,9 +413,30 @@ impl Store {
                     _ => String::new(),
                 };
                 problems.push(format!("- {id}: (malformed: {error}){more}"));
+            } else if !self.in_layout(id) {
+                problems.push(format!(
+                    "- {id}: not laid out as Explorer writes it; `write` it with only its id to \
+                     lay it out again"
+                ));
             }
         }
+        for stray in &self.strays {
+            // Escaped when not UTF-8: a lossy name could not be handed to `rm`.
+            let name = match stray.to_str() {
+                Some(name) => name.to_string(),
+                None => format!("{stray:?}"),
+            };
+            problems.push(format!(
+                "- {name}: nothing of the store holds this, so no id names it; remove it"
+            ));
+        }
         for (id, entry) in self.entries() {
+            let length = entry.body.chars().count();
+            if length > BODY_TARGET {
+                problems.push(format!(
+                    "- {id}: body is {length} characters, above the {BODY_TARGET} target; split it into child entries"
+                ));
+            }
             if entry.refs.is_empty() {
                 problems.push(format!(
                     "- {id}: no refs, so nothing names the code it describes"
@@ -405,7 +458,7 @@ impl Store {
                 problems.push(format!("- {id}: refs {name}, which no file holds"));
             }
         }
-        if self.nodes.is_empty() {
+        if self.nodes.is_empty() && self.strays.is_empty() {
             return Ok("No knowledge recorded yet.\n".to_string());
         }
         if problems.is_empty() {
@@ -567,9 +620,10 @@ pub(crate) fn spec(access: Access) -> Spec {
                            entries, or with `id` one entry and its children; `read` \
                            returns the given entries; `search` finds entries by title, \
                            summary and body; `check` lists what is wrong with the base: \
-                           entries that cannot be read, entries without `refs` or whose \
-                           `refs` name no code, and directories that hold children but no \
-                           entry of their own."
+                           entries that cannot be read, entries not laid out as Explorer \
+                           writes them, entries without `refs` or whose `refs` name no code, \
+                           directories that hold children but no entry of their own, bodies over the length \
+                           target, and files or directories the store holds no id for."
         .to_string();
     if access == Access::Write {
         actions.extend(["write", "delete", "move", "rename"]);
@@ -631,7 +685,7 @@ pub(crate) fn spec(access: Access) -> Spec {
                 "body",
                 serde_json::json!({
                     "type": "string",
-                    "description": "At most 2000 characters of markdown; it is stored as Explorer's formatter lays it out"
+                    "description": "Markdown, aim for about 2000 characters (at most 5000); split a longer topic into child entries; it is stored as Explorer's formatter lays it out"
                 }),
             ),
         ] {
@@ -684,7 +738,11 @@ fn create(
     };
     let id = joined(parent.as_deref().unwrap_or_default(), &name);
     write_entry(root, &id, &entry)?;
-    Ok(format!("Recorded {id}.\n{}", staged(&[file(id.as_str())])))
+    Ok(format!(
+        "Recorded {id}.\n{}{}",
+        staged(&[file(id.as_str())]),
+        oversize_note(&entry.body)
+    ))
 }
 
 /// Changes the fields `args` gives of the entry `args` names.
@@ -736,10 +794,13 @@ fn update(
         true => format!("Changed {id}."),
         false => format!("Rewrote {id} from scratch (it was malformed or had no entry file)."),
     };
-    Ok(format!("{done}\n{}", staged(&[file(id)])))
+    let note = match has(args, "body") {
+        true => oversize_note(&entry.body),
+        false => String::new(),
+    };
+    Ok(format!("{done}\n{}{note}", staged(&[file(id)])))
 }
 
-/// Removes the entry `args` names with everything under it, and stages every file that goes.
 fn delete(
     store: &Store,
     root: &camino::Utf8Path,
@@ -747,11 +808,8 @@ fn delete(
 ) -> Result<String, String> {
     let id = existing_arg(store, args)?;
     let ids = ids_under(store, id);
-    let paths = paths_under(store, id);
-    if paths.is_empty() {
-        return Err(format!("{id} holds no file to remove"));
-    }
-    stage(root, &paths, || remove_paths(root, &paths))?;
+    let paths = roots_of(root, id);
+    stage(root, &paths, || remove_roots(root, &paths))?;
     Ok(format!("Removed {}.\n{}", ids.join(", "), staged(&paths)))
 }
 
@@ -773,7 +831,7 @@ fn move_entry(
         return Err(format!("{taken} already has that name"));
     }
     let moved = joined(parent.as_deref().unwrap_or_default(), name);
-    let paths = relocate(store, root, id, &moved)?;
+    let paths = relocate(root, id, &moved)?;
     Ok(format!("Moved {id} to {moved}.\n{}", staged(&paths)))
 }
 
@@ -790,93 +848,102 @@ fn rename(
         return Err(format!("{taken} already has that name; pick another"));
     }
     let renamed = joined(parent.unwrap_or_default(), &name);
-    let paths = relocate(store, root, id, &renamed)?;
+    let paths = relocate(root, id, &renamed)?;
     Ok(format!("Renamed {id} to {renamed}.\n{}", staged(&paths)))
 }
 
 /// Moves `id` and everything under it into the id `to`, and stages both ends; returns what is staged.
-fn relocate(
-    store: &Store,
-    root: &camino::Utf8Path,
-    id: &str,
-    to: &str,
-) -> Result<Vec<String>, String> {
-    let paths = paths_under(store, id);
-    if paths.is_empty() {
-        return Err(format!("{id} holds no file to move"));
-    }
-    let mut staged_paths = paths.clone();
-    // Where each file goes, which is what the index has to be told about as well.
-    for path in &paths {
-        let rest = path.strip_prefix(&format!("{DIR}/{id}")).unwrap_or(path);
-        staged_paths.push(format!("{DIR}/{to}{rest}"));
-    }
+fn relocate(root: &camino::Utf8Path, id: &str, to: &str) -> Result<Vec<String>, String> {
+    let from = format!("{DIR}/{id}");
+    let moves: Vec<(String, String)> = roots_of(root, id)
+        .into_iter()
+        .map(|source| {
+            let rest = source.strip_prefix(&from).unwrap_or(&source);
+            let target = format!("{DIR}/{to}{rest}");
+            (source, target)
+        })
+        .collect();
+    let mut staged_paths: Vec<String> = moves
+        .iter()
+        .flat_map(|(source, target)| [source.clone(), target.clone()])
+        .collect();
     staged_paths.sort();
-    staged_paths.dedup();
-    stage(root, &staged_paths, || move_files(root, &paths, id, to))?;
+    stage(root, &staged_paths, || move_roots(root, &moves))?;
     Ok(staged_paths)
 }
 
-/// Moves the files the store holds for `id` into `to`.
-fn move_files(root: &camino::Utf8Path, paths: &[String], id: &str, to: &str) -> Result<(), String> {
-    let moves: Vec<(camino::Utf8PathBuf, camino::Utf8PathBuf)> = paths
-        .iter()
-        .map(|path| {
-            let rest = path.strip_prefix(&format!("{DIR}/{id}")).unwrap_or(path);
-            (root.join(path), root.join(format!("{DIR}/{to}{rest}")))
-        })
-        .collect();
-    // Every target is checked before the first file moves, so a refusal leaves the store as it was.
-    for (_, target) in &moves {
-        guard_links(root, target)?;
+fn move_roots(root: &camino::Utf8Path, moves: &[(String, String)]) -> Result<(), String> {
+    // Every target is checked before the first rename, so a refusal leaves the store as it was.
+    for (_, target) in moves {
+        let target = root.join(target);
+        guard_links(root, &target)?;
+        // A stray holding the name: renaming onto it would fail or replace it.
+        if std::fs::symlink_metadata(&target).is_ok() {
+            return Err(format!("{target} is already there"));
+        }
     }
-    for (source, target) in &moves {
+    for (source, target) in moves {
+        let (source, target) = (root.join(source), root.join(target));
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{parent}: {e}"))?;
         }
-        std::fs::rename(source, target).map_err(|e| format!("{source}: {e}"))?;
-    }
-    // The directories that held the entry's children go once nothing is left in them.
-    remove_empty_dirs(&root.join(DIR).join(id));
-    let store = root.join(DIR);
-    for (source, _) in &moves {
-        for dir in source
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| dir.starts_with(&store) && dir.as_str() != store.as_str())
-        {
-            // A directory that is gone is passed; one still holding something stops the climb.
-            if std::fs::remove_dir(dir).is_err() && dir.exists() {
-                break;
-            }
-        }
+        std::fs::rename(&source, &target).map_err(|e| format!("{source}: {e}"))?;
+        remove_empty_parents(root, &source);
     }
     Ok(())
 }
 
-/// Removes `dir` and its empty subdirectories, leaving anything that still holds a file.
-fn remove_empty_dirs(dir: &camino::Utf8Path) {
-    if !is_real_dir(dir) {
-        return;
+fn roots_of(root: &camino::Utf8Path, id: &str) -> Vec<String> {
+    // A link is a root too: a name in the store, removed or moved as it is, never followed.
+    let mut roots = Vec::new();
+    let entry_file = file(id);
+    if std::fs::symlink_metadata(root.join(&entry_file)).is_ok_and(|meta| !meta.is_dir()) {
+        roots.push(entry_file);
     }
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in read.flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && let Ok(path) = camino::Utf8PathBuf::from_path_buf(entry.path())
-        {
-            remove_empty_dirs(&path);
+    let dir = format!("{DIR}/{id}");
+    if std::fs::symlink_metadata(root.join(&dir))
+        .is_ok_and(|meta| meta.is_dir() || meta.is_symlink())
+    {
+        roots.push(dir);
+    }
+    roots
+}
+
+fn remove_roots(root: &camino::Utf8Path, paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        let full = root.join(path);
+        let removed = match is_real_dir(&full) {
+            true => std::fs::remove_dir_all(&full),
+            false => std::fs::remove_file(&full),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{full}: {error}")),
+        }
+        remove_empty_parents(root, &full);
+    }
+    Ok(())
+}
+
+fn remove_empty_parents(root: &camino::Utf8Path, path: &camino::Utf8Path) {
+    let store = root.join(DIR);
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(&store) && *dir != store)
+    {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
         }
     }
-    let _ = std::fs::remove_dir(dir);
 }
 
 /// Writes the file of `id` as `entry` lays it out, and stages it.
 fn write_entry(root: &camino::Utf8Path, id: &str, entry: &Entry) -> Result<(), String> {
     let path = root.join(file(id));
     let text = entry.render()?;
-    // A body the formatter lays out differently is refused, so no file shows as malformed.
+    // A body the formatter lays out differently is refused, so `check` never flags what it writes.
     if entry_of(&text)?.render()? != text {
         return Err(
             "the entry does not survive the formatter; shorten or simplify its body".to_string(),
@@ -893,7 +960,7 @@ fn write_entry(root: &camino::Utf8Path, id: &str, entry: &Entry) -> Result<(), S
     })
 }
 
-/// The entry a rendered file holds, as `Store` would read it back.
+/// The entry a rendered file holds, in the one layout `write_entry` accepts.
 fn entry_of(text: &str) -> Result<Entry, String> {
     let entry = Entry::parse(text)?;
     entry.is_written_as(text)?;
@@ -940,42 +1007,6 @@ fn stage_path(root: &camino::Utf8Path, path: &str) -> Result<(), String> {
 /// The store's file for `id`, relative to the repository root.
 fn file(id: &str) -> String {
     format!("{DIR}/{id}.md")
-}
-
-/// Deletes the files of `paths` and the directories they leave empty.
-fn remove_paths(root: &camino::Utf8Path, paths: &[String]) -> Result<(), String> {
-    for path in paths {
-        let full = root.join(path);
-        match std::fs::remove_file(&full) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{full}: {error}")),
-        }
-    }
-    // The directories that held an entry's children go once nothing is left in them.
-    let mut dirs: Vec<camino::Utf8PathBuf> = paths
-        .iter()
-        .filter_map(|path| root.join(path).parent().map(camino::Utf8Path::to_owned))
-        .collect();
-    dirs.sort();
-    dirs.dedup();
-    let mut deepest_first = dirs;
-    deepest_first.sort_by_key(|dir| std::cmp::Reverse(dir.as_str().len()));
-    let store = root.join(DIR);
-    for dir in deepest_first {
-        let mut dir = dir;
-        while dir.starts_with(&store) && dir != store {
-            let gone = std::fs::remove_dir(&dir).is_ok();
-            let Some(parent) = dir.parent().map(camino::Utf8Path::to_owned) else {
-                break;
-            };
-            if !gone {
-                break;
-            }
-            dir = parent;
-        }
-    }
-    Ok(())
 }
 
 /// Refuses a file that would be written through a link, or into one.
@@ -1069,9 +1100,22 @@ fn body_arg(args: &serde_json::Value) -> Result<String, String> {
     };
     let body = body.trim();
     if body.chars().count() > BODY_MAX {
-        return Err(format!("`body` is longer than {BODY_MAX} characters"));
+        return Err(format!(
+            "`body` is longer than {BODY_MAX} characters; split the topic into child entries (`write` with `parent`)"
+        ));
     }
     Ok(body.to_string())
+}
+
+/// The note appended to a reply when a stored body is over `BODY_TARGET`.
+fn oversize_note(body: &str) -> String {
+    let length = body.chars().count();
+    match length > BODY_TARGET {
+        true => format!(
+            "\nThe body is {length} characters, above the {BODY_TARGET} target: if it covers more than one topic, move one into a child entry (`write` with `parent`)."
+        ),
+        false => String::new(),
+    }
 }
 
 fn refs_arg(args: &serde_json::Value) -> Result<Vec<String>, String> {
@@ -1113,53 +1157,6 @@ fn ids_under(store: &Store, id: &str) -> Vec<String> {
         .filter(|node| node.as_str() == id || node.starts_with(&below))
         .cloned()
         .collect()
-}
-
-/// The store's files for `id` and everything under it, as repository paths.
-fn paths_under(store: &Store, id: &str) -> Vec<String> {
-    let mut paths: Vec<String> = Vec::new();
-    for node in ids_under(store, id) {
-        match &store.nodes[&node] {
-            Node::File { .. } => paths.push(file(&node)),
-            // A directory stands for the files it holds, which are walked below.
-            Node::Bare => {}
-        }
-    }
-    for node in ids_under(store, id) {
-        let dir = store.dir_of(&node);
-        if is_real_dir(&dir) {
-            walk_files(&store.root, &dir, &mut paths);
-        }
-    }
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
-/// Every file under `dir`, as repository paths relative to the repository `root`.
-fn walk_files(root: &camino::Utf8Path, dir: &camino::Utf8Path, paths: &mut Vec<String>) {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in read.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let Ok(path) = camino::Utf8PathBuf::from_path_buf(entry.path()) else {
-            continue;
-        };
-        // A link is a name in the store, not a tree to walk.
-        if kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
-            walk_files(root, &path, paths);
-        } else if kind.is_file()
-            && let Ok(relative) = path.strip_prefix(root)
-        {
-            paths.push(relative.as_str().to_string());
-        }
-    }
 }
 
 /// Runs one call of the `knowledge` tool. A failure is returned as text for the model.
@@ -1302,6 +1299,7 @@ mod tests {
         let mut file_first = Store {
             root: root.clone(),
             nodes: BTreeMap::new(),
+            strays: Vec::new(),
         };
         file_first.nodes.insert("a".to_string(), file());
         file_first.insert_dir("a");
@@ -1310,13 +1308,14 @@ mod tests {
         let mut dir_first = Store {
             root,
             nodes: BTreeMap::new(),
+            strays: Vec::new(),
         };
         dir_first.insert_dir("a");
         dir_first.nodes.insert("a".to_string(), file());
         assert!(matches!(dir_first.nodes["a"], Node::File { .. }));
     }
 
-    /// The entry `text` holds, read the way the store reads a file.
+    /// The entry `text` holds, if its layout is the one Explorer writes.
     fn read_back(text: &str) -> Result<Entry, String> {
         let entry = Entry::parse(text)?;
         entry.is_written_as(text)?;
@@ -1374,15 +1373,15 @@ mod tests {
     }
 
     #[test]
-    fn a_file_explorer_did_not_lay_out_is_refused() {
+    fn an_entry_is_read_by_its_metadata_whatever_its_layout() {
         let mut written = entry("Bullets", "A list.");
         written.body = "* one".to_string();
         let mut text = written.render().unwrap();
         assert!(text.ends_with("- one\n"), "{text}");
-        assert!(read_back(&text).is_ok());
         text = text.replace("- one", "* one");
-        let error = read_back(&text).unwrap_err();
-        assert!(error.contains("not the one Explorer writes"), "{error}");
+        let read = Entry::parse(&text).unwrap();
+        assert_eq!(read.body, "* one");
+        assert!(read.is_written_as(&text).is_err());
     }
 
     #[test]
@@ -1428,6 +1427,120 @@ mod tests {
 
         let store = Store::load(&root);
         assert_eq!(store.nodes.keys().collect::<Vec<_>>(), ["good"]);
+        assert_eq!(
+            store
+                .strays
+                .iter()
+                .map(|stray| stray.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "docs/knowledge/Bad_Name.md",
+                "docs/knowledge/Upper",
+                "docs/knowledge/linked",
+                "docs/knowledge/notes.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn check_names_what_the_store_holds_no_id_for() {
+        let (_tmp, root) = checked_repo();
+        let dir = root.join(DIR);
+        std::fs::write(dir.join("Upper.md"), "").unwrap();
+        std::fs::write(dir.join("stray.txt"), "").unwrap();
+        std::fs::write(dir.join("good.md.orig"), "").unwrap();
+        std::fs::create_dir_all(dir.join("Bad_Dir")).unwrap();
+        std::fs::write(dir.join("Bad_Dir/y.md"), "").unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), dir.join("link.md")).unwrap();
+
+        let reported = check(&root);
+        assert!(
+            !reported.contains("Bad_Dir/y.md"),
+            "one line per directory\n{reported}"
+        );
+        for stray in [
+            "docs/knowledge/Upper.md",
+            "docs/knowledge/stray.txt",
+            "docs/knowledge/good.md.orig",
+            "docs/knowledge/Bad_Dir",
+            "docs/knowledge/link.md",
+        ] {
+            assert!(
+                reported.contains(&format!("- {stray}: nothing of the store holds this")),
+                "{stray}\n{reported}"
+            );
+        }
+        // The entry that is in the store is not named.
+        assert!(
+            !reported.contains("- docs/knowledge/good.md:"),
+            "{reported}"
+        );
+    }
+
+    #[test]
+    fn a_file_name_that_is_not_utf8_is_a_stray_the_check_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let (_tmp, root) = checked_repo();
+        let name = std::ffi::OsString::from_vec(b"bad-\xff.md".to_vec());
+        std::fs::write(root.join(DIR).as_std_path().join(name), "").unwrap();
+
+        let reported = check(&root);
+        assert!(
+            reported.contains(r#"- "docs/knowledge/bad-\xFF.md": nothing of the store holds this"#),
+            "{reported}"
+        );
+    }
+
+    /// Root reads every directory, so there is nothing unreadable to find, as in `src/scan.rs`.
+    #[test]
+    fn a_directory_that_cannot_be_read_is_one_stray_and_an_unreadable_root_is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let mode = |path: &camino::Utf8Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let (_tmp, root) = checked_repo();
+        let dir = root.join(DIR);
+        std::fs::create_dir_all(dir.join("locked")).unwrap();
+        mode(&dir.join("locked"), 0o000);
+        let reported = check(&root);
+        mode(&dir.join("locked"), 0o755);
+        // One record for the path: the stray, not also a bare directory with no entry file.
+        assert!(
+            reported.contains("- docs/knowledge/locked: nothing of the store holds this"),
+            "{reported}"
+        );
+        assert!(!reported.contains("- locked:"), "{reported}");
+
+        mode(&dir, 0o000);
+        let unreadable = check(&root);
+        mode(&dir, 0o755);
+        // A store root that cannot be read is empty, not a stray telling the agent to remove it.
+        assert_eq!(unreadable, "No knowledge recorded yet.\n");
+    }
+
+    #[test]
+    fn check_flags_a_body_above_the_target_and_not_one_at_it() {
+        let (_tmp, root) = checked_repo();
+        for (name, length) in [("exact", BODY_TARGET), ("over", BODY_TARGET + 1)] {
+            let mut item = entry(name, "A body.");
+            item.refs = vec!["src/main.rs".to_string()];
+            item.body = "x".repeat(length);
+            let path = root.join(DIR).join(format!("{name}.md"));
+            std::fs::write(path, item.render().unwrap()).unwrap();
+        }
+        let reported = check(&root);
+        assert!(
+            reported.contains(&format!(
+                "- over: body is {} characters, above the {BODY_TARGET} target; split it into child entries",
+                BODY_TARGET + 1
+            )),
+            "{reported}"
+        );
+        assert!(!reported.contains("- exact:"), "{reported}");
     }
 
     #[test]
@@ -1811,6 +1924,94 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_changed_by_hand_is_read_searched_and_patched_and_check_lays_it_out() {
+        let mut written = entry("By hand", "Changed by the shell.");
+        written.refs = vec!["src/main.rs".to_string()];
+        let (_tmp, root) = checked_repo();
+        let path = root.join(DIR).join("by-hand.md");
+        // The formatter writes `* one` as `- one`: this is the layout it would change.
+        std::fs::write(
+            &path,
+            "---\ntitle: By hand\nsummary: Changed by the shell.\nrefs: src/main.rs\n---\n\n* one\n",
+        )
+        .unwrap();
+        crate::util::test_support::git(&root, &["add", "-A"]);
+
+        let store = Store::load(&root);
+        assert_eq!(store.entry("by-hand").unwrap().body, "* one");
+        assert!(
+            store
+                .search("shell")
+                .unwrap()
+                .contains("- by-hand: By hand")
+        );
+        let reported = check(&root);
+        assert!(
+            reported.contains(
+                "- by-hand: not laid out as Explorer writes it; `write` it with only its id to \
+                 lay it out again"
+            ),
+            "{reported}"
+        );
+        // Only its body: the title and the summary come from the file, not from the caller.
+        run(
+            &root,
+            &serde_json::json!({"action": "write", "id": "by-hand", "body": "Two."}),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "---\ntitle: By hand\nsummary: Changed by the shell.\nrefs: src/main.rs\n---\n\nTwo.\n"
+        );
+        assert!(!check(&root).contains("- by-hand:"), "{}", check(&root));
+        // A write of only its id lays an entry back out without changing what it says.
+        std::fs::write(
+            &path,
+            "---\nsummary: Changed by the shell.\ntitle: By hand\nrefs: src/main.rs\n---\n\nTwo.\n",
+        )
+        .unwrap();
+        run(
+            &root,
+            &serde_json::json!({"action": "write", "id": "by-hand"}),
+        )
+        .unwrap();
+        let store = Store::load(&root);
+        assert!(store.in_layout("by-hand"));
+        assert_eq!(store.entry("by-hand").unwrap().title, "By hand");
+        assert_eq!(store.entry("by-hand").unwrap().body, "Two.");
+    }
+
+    #[test]
+    fn no_action_panics_on_a_file_it_cannot_read_as_an_entry() {
+        let (_tmp, root) = checked_repo();
+        let dir = root.join(DIR);
+        std::fs::write(dir.join("empty.md"), "").unwrap();
+        std::fs::write(dir.join("no-metadata.md"), "Just a body.\n").unwrap();
+        std::fs::write(dir.join("binary.md"), [0xff, 0xfe, 0x00]).unwrap();
+        crate::util::test_support::git(&root, &["add", "-A"]);
+
+        let pages = [
+            run(&root, &serde_json::json!({"action": "toc"})).unwrap(),
+            run(&root, &serde_json::json!({"action": "toc", "id": "empty"})).unwrap(),
+            run(
+                &root,
+                &serde_json::json!({"action": "read", "ids": ["empty", "no-metadata", "binary"]}),
+            )
+            .unwrap(),
+            run(
+                &root,
+                &serde_json::json!({"action": "search", "query": "body"}),
+            )
+            .unwrap(),
+            check(&root),
+        ];
+        assert!(pages[2].contains("(malformed: it has no metadata block)"));
+        assert!(pages[2].contains("(malformed: it cannot be read:"));
+        assert!(pages[4].contains("- empty: (malformed: it has no metadata block)"));
+        assert!(!pages[1].contains("# "), "{}", pages[1]);
+    }
+
+    #[test]
     fn rewriting_a_malformed_entry_says_it_started_from_scratch() {
         let (_tmp, root) = staged_repo(&[("x/y", entry("Y", "Why.").render().unwrap())]);
         let mut args = record("x", "", "X", "Ex.");
@@ -1917,6 +2118,45 @@ mod tests {
     }
 
     #[test]
+    fn a_body_over_the_target_is_stored_with_a_note_and_one_over_the_ceiling_is_refused() {
+        let (_tmp, root) = staged_repo(&rendered(&[("a", entry("A", "An entry."))]));
+        let mut args = record("", "b", "B", "A new entry.");
+        args["body"] = serde_json::json!("x".repeat(BODY_TARGET));
+        let recorded = run(&root, &args).unwrap();
+        assert!(!recorded.contains("target"), "{recorded}");
+
+        args["name"] = serde_json::json!("c");
+        args["body"] = serde_json::json!("x".repeat(BODY_TARGET + 1));
+        let recorded = run(&root, &args).unwrap();
+        assert!(
+            recorded.contains("2001 characters, above the 2000 target"),
+            "{recorded}"
+        );
+
+        let changed = run(
+            &root,
+            &serde_json::json!({"action": "write", "id": "c", "body": "y".repeat(BODY_TARGET + 5)}),
+        )
+        .unwrap();
+        assert!(changed.starts_with("Changed c."), "{changed}");
+        assert!(changed.contains("2005 characters"), "{changed}");
+
+        let retitled = run(
+            &root,
+            &serde_json::json!({"action": "write", "id": "c", "title": "C2"}),
+        )
+        .unwrap();
+        assert!(!retitled.contains("target"), "{retitled}");
+
+        args["name"] = serde_json::json!("d");
+        args["body"] = serde_json::json!("x".repeat(BODY_MAX + 1));
+        let refused = run(&root, &args).unwrap_err();
+        assert!(refused.contains("longer than 5000 characters"), "{refused}");
+        assert!(refused.contains("`parent`"), "{refused}");
+        assert!(!root.join(DIR).join("d.md").exists());
+    }
+
+    #[test]
     fn a_null_id_is_no_id_so_the_write_records_a_new_entry() {
         let (_tmp, root) = staged_repo(&rendered(&[("a", entry("A", "An entry."))]));
         let mut args = record("", "b", "B", "A new entry.");
@@ -1940,8 +2180,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_explorer_did_not_lay_out_is_repaired_with_a_whole_entry() {
-        let (_tmp, root) = staged_repo(&[("a", "* not the layout".to_string())]);
+    fn a_file_with_no_metadata_is_repaired_with_a_whole_entry() {
+        let (_tmp, root) = staged_repo(&[("a", "* not an entry".to_string())]);
         let error = run(
             &root,
             &serde_json::json!({"action": "write", "id": "a", "summary": "s"}),
@@ -2014,11 +2254,14 @@ mod tests {
         )
         .unwrap();
         assert!(renamed.starts_with("Renamed a to z.\n"), "{renamed}");
-        // Every path the change staged is named, the children's too.
-        assert!(
-            renamed.contains("docs/knowledge/z/b.md") && renamed.contains("docs/knowledge/a/b.md"),
-            "{renamed}"
-        );
+        for staged in [
+            "docs/knowledge/a.md",
+            "docs/knowledge/a,",
+            "docs/knowledge/z.md",
+            "docs/knowledge/z.",
+        ] {
+            assert!(renamed.contains(staged), "{staged}: {renamed}");
+        }
         assert!(root.join(DIR).join("z.md").is_file());
         assert!(root.join(DIR).join("z/b.md").is_file());
         assert!(!root.join(DIR).join("a").exists());
@@ -2139,6 +2382,88 @@ mod tests {
         waiter.join().unwrap();
     }
 
+    /// An entry `x` with a child, and in its directory what the store reads no id from: a
+    /// text file, a link and a file whose name is not UTF-8. All of it committed.
+    fn entry_with_strays() -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        use std::os::unix::ffi::OsStrExt;
+        let (tmp, root) = store_of(&rendered(&[
+            ("x", entry("X", "An entry.")),
+            ("x/b", entry("B", "A child.")),
+            ("keep", entry("K", "Kept.")),
+        ]));
+        let dir = root.join(DIR).join("x");
+        std::fs::write(dir.join("notes.txt"), "loose").unwrap();
+        std::os::unix::fs::symlink("b.md", dir.join("link.md")).unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"bad-\xFF.md");
+        std::fs::write(dir.as_std_path().join(odd), "odd").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        crate::util::test_support::init_repo(&root);
+        crate::util::test_support::git(&root, &["add", "-A"]);
+        crate::util::test_support::git(&root, &["commit", "-q", "-m", "init"]);
+        (tmp, root)
+    }
+
+    #[test]
+    fn a_delete_takes_everything_in_the_entrys_directory() {
+        let (_tmp, root) = entry_with_strays();
+        run(&root, &serde_json::json!({"action": "delete", "id": "x"})).unwrap();
+        assert!(!root.join(DIR).join("x").exists());
+        assert!(!root.join(DIR).join("x.md").exists());
+        let status = staged(&root);
+        assert!(
+            !status.lines().any(|line| !line.starts_with("D ")),
+            "{status}"
+        );
+        assert_eq!(status.lines().count(), 5, "{status}");
+        assert!(root.join(DIR).join("keep.md").is_file());
+        let report = check(&root);
+        assert!(
+            !report.contains("- x:") && !report.contains("docs/knowledge/x"),
+            "the id is gone, not left as a bare directory: {report}"
+        );
+    }
+
+    #[test]
+    fn a_delete_removes_a_link_where_the_entry_file_is() {
+        let (_tmp, root) = staged_repo(&rendered(&[("x/b", entry("B", "A child."))]));
+        let link = root.join(DIR).join("x.md");
+        std::os::unix::fs::symlink("x/b.md", &link).unwrap();
+        run(&root, &serde_json::json!({"action": "delete", "id": "x"})).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the link was left behind"
+        );
+        assert!(!root.join(DIR).join("x").exists());
+    }
+
+    #[test]
+    fn a_move_carries_everything_in_the_entrys_directory() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_tmp, root) = entry_with_strays();
+        run(
+            &root,
+            &serde_json::json!({"action": "move", "id": "x", "parent": "keep"}),
+        )
+        .unwrap();
+        let dir = root.join(DIR).join("keep/x");
+        assert!(root.join(DIR).join("keep/x.md").is_file());
+        assert!(dir.join("b.md").is_file());
+        assert!(dir.join("notes.txt").is_file());
+        assert!(
+            std::fs::symlink_metadata(dir.join("link.md"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(
+            dir.as_std_path()
+                .join(std::ffi::OsStr::from_bytes(b"bad-\xFF.md"))
+                .is_file()
+        );
+        assert!(!root.join(DIR).join("x").exists());
+        assert!(!root.join(DIR).join("x.md").exists());
+    }
+
     #[test]
     fn a_delete_never_follows_a_link_out_of_the_store() {
         let (_tmp, root) = staged_repo(&rendered(&[("a", entry("A", "An entry."))]));
@@ -2152,6 +2477,10 @@ mod tests {
         assert!(
             elsewhere.join("kept.md").is_file(),
             "a file outside the store was removed through the link"
+        );
+        assert!(
+            std::fs::symlink_metadata(root.join(DIR).join("a")).is_err(),
+            "the link was left behind"
         );
     }
 

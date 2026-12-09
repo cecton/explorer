@@ -453,8 +453,9 @@ fn conversation(
     }
 }
 
-/// Refuses a path the knowledge tool is the only writer of: an edit here would be left out
-/// of the changes it stages, and a feedback turn reads it from a copy that is thrown away.
+/// Refuses a path the knowledge tool is the one writer of, because it keeps each entry in the
+/// formatter's layout and stages each change; a feedback turn reads it from a copy that is
+/// thrown away.
 fn refuse_knowledge(
     root: &camino::Utf8Path,
     path: &camino::Utf8Path,

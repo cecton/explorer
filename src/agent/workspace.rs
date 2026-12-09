@@ -13,6 +13,10 @@
 //!
 //! Cargo takes a build for fresh by comparing mtimes, so every file keeps its own, to the
 //! nanosecond; a file that did not would rebuild the world.
+//!
+//! A commit turn works in the repository itself, with no copy to shadow it, and its sandbox
+//! mounts nothing read-only yet: the `--ro` paths `sandbox-exec` takes are the hook for the
+//! parts of the tree that will be.
 
 use std::fs::File;
 use std::io;
@@ -119,10 +123,9 @@ impl Sandbox {
         command
     }
 
-    /// The sandbox of a commit turn, which works in the repository itself and cannot write
-    /// the knowledge directory; `None` where the host has no namespaces, or where
-    /// `docs/knowledge` is not a directory it can protect: the turn then runs unprotected.
-    /// Blocking: the first call runs the namespace check.
+    /// The sandbox of a commit turn, which works in the repository itself: no copy, and no
+    /// read-only path yet. `None` where the host has no namespaces, and the turn then runs
+    /// unprotected. Blocking: the first call runs the namespace check.
     pub fn commit(root: &camino::Utf8Path) -> Option<Self> {
         if let Err(reason) = sandbox_works(root) {
             tracing::warn!(
@@ -130,46 +133,11 @@ impl Sandbox {
             );
             return None;
         }
-        // A linked parent would have the directory made, and protected, outside the repository.
-        let docs = root.join("docs");
-        if std::fs::symlink_metadata(&docs).is_ok_and(|meta| !meta.is_dir()) {
-            tracing::warn!("a commit turn runs unprotected, {KNOWLEDGE} is not under a real docs/");
-            return None;
-        }
-        let knowledge = root.join(KNOWLEDGE);
-        let usable = match std::fs::symlink_metadata(&knowledge) {
-            Ok(meta) => meta.is_dir(),
-            Err(_) => std::fs::create_dir_all(&knowledge).is_ok(),
-        };
-        if !usable {
-            tracing::warn!("a commit turn runs unprotected, {KNOWLEDGE} is not a directory");
-            return None;
-        }
-        // The check remounts the repository, which says nothing about a mount below it.
-        if !same_device(root, &knowledge) {
-            tracing::warn!(
-                "a commit turn runs unprotected, {KNOWLEDGE} is on another filesystem than the \
-                 repository"
-            );
-            return None;
-        }
         Some(Self {
             root: root.to_path_buf(),
             workspace: None,
-            read_only: vec![knowledge],
+            read_only: Vec::new(),
         })
-    }
-}
-
-/// The directory of knowledge entries, which the agent of a commit turn cannot write.
-const KNOWLEDGE: &str = crate::knowledge::DIR;
-
-/// Whether `path` is on the filesystem of `root`, and so remounted read-only by a bind of it.
-fn same_device(root: &camino::Utf8Path, path: &camino::Utf8Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(root), std::fs::metadata(path)) {
-        (Ok(root), Ok(path)) => root.dev() == path.dev(),
-        _ => false,
     }
 }
 
@@ -238,7 +206,7 @@ pub fn warm(root: &camino::Utf8Path) {
     if let Err(reason) = sandbox_works(root) {
         tracing::warn!(
             "the sandbox does not work here ({reason}): feedback turns run one at a time in the \
-             repository, and a commit turn does not protect {KNOWLEDGE}"
+             repository, and a commit turn runs unprotected"
         );
     }
 }
@@ -1274,11 +1242,11 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_turns_sandbox_has_no_copy_and_a_read_only_knowledge_directory() {
+    fn a_commit_turns_sandbox_has_no_copy_and_no_read_only_path() {
         let sandbox = Sandbox {
             root: camino::Utf8PathBuf::from("/repo"),
             workspace: None,
-            read_only: vec![camino::Utf8PathBuf::from("/repo/docs/knowledge")],
+            read_only: Vec::new(),
         };
         let command = sandbox.command("claude");
         let args: Vec<_> = command
@@ -1286,50 +1254,20 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            args,
-            [
-                "sandbox-exec",
-                "--root",
-                "/repo",
-                "--ro",
-                "/repo/docs/knowledge",
-                "--",
-                "claude"
-            ]
-        );
+        assert_eq!(args, ["sandbox-exec", "--root", "/repo", "--", "claude"]);
     }
 
     #[test]
-    fn the_commit_sandbox_creates_the_knowledge_directory_and_a_copy_less_plan_gets_none() {
+    fn the_commit_sandbox_has_no_copy_and_a_copy_less_plan_gets_none() {
         let (_tmp, root) = temp_root();
         if let Some(sandbox) = Sandbox::commit(&root) {
             assert_eq!(sandbox.workspace, None);
-            assert_eq!(sandbox.read_only, [root.join(KNOWLEDGE)]);
-            assert!(root.join(KNOWLEDGE).is_dir());
+            assert!(sandbox.read_only.is_empty());
         }
         let in_place = Workspace::InPlace {
             reason: "no build".to_string(),
         };
         assert!(in_place.sandbox(&root).is_none());
-    }
-
-    #[test]
-    fn the_commit_sandbox_is_refused_where_knowledge_is_not_a_directory() {
-        let (_tmp, root) = temp_root();
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::write(root.join(KNOWLEDGE), "a file").unwrap();
-        assert!(Sandbox::commit(&root).is_none());
-    }
-
-    #[test]
-    fn the_commit_sandbox_is_refused_behind_a_linked_docs_directory() {
-        let (_tmp, root) = temp_root();
-        let (_other, outside) = temp_root();
-        std::os::unix::fs::symlink(&outside, root.join("docs")).unwrap();
-        assert!(Sandbox::commit(&root).is_none());
-        // Nothing was made where the link pointed.
-        assert!(!outside.join("knowledge").exists());
     }
 
     #[test]
