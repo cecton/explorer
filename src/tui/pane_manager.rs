@@ -551,13 +551,9 @@ impl PaneManager {
         (drawn > 0).then_some((start, end))
     }
 
-    /// The columns the surface is wide enough for: its width over `TARGET_PANE_WIDTH`,
-    /// rounded to the nearest.
+    /// The columns the surface is wide enough for.
     fn surface_column_count(&self) -> usize {
-        const TARGET_PANE_WIDTH: u16 = 100;
-        ((u32::from(self.surface_cols) + u32::from(TARGET_PANE_WIDTH) / 2)
-            / u32::from(TARGET_PANE_WIDTH))
-        .max(1) as usize
+        column_grid(self.surface_cols).len()
     }
 
     /// Every column of the whole stack, as its first window and how many panes it holds.
@@ -616,29 +612,19 @@ impl PaneManager {
 
     /// Lays the visible panes out into columns and rows, from `view_start` on.
     ///
-    /// Column count is `surface_size.col_width / TARGET_PANE_WIDTH` rounded to the nearest
-    /// whole number, so the target is the ideal pane width, not a minimum. The width is then
-    /// split evenly between the columns.
+    /// The columns are those of `column_grid`.
     /// Within each column, panes are stacked top-to-bottom using their requested
     /// `PaneSize`. The last pane in each column is stretched to fill any remaining
     /// vertical space in that column.
     fn layout(&self, surface_size: VPSize) -> Vec<PaneSlot> {
-        const TARGET_PANE_WIDTH: u16 = 100;
-
         let surface_cols = surface_size.col_width.as_u16();
         let surface_rows = surface_size.row_height.as_u16();
         if surface_rows == 0 || surface_cols == 0 {
             return Vec::new();
         }
 
-        let cols = ((surface_cols + TARGET_PANE_WIDTH / 2) / TARGET_PANE_WIDTH).max(1) as usize;
-        let base_col_width = surface_cols / cols as u16;
-        let remainder = surface_cols % cols as u16;
-        // The first `remainder` columns are one cell wider.
-        let col_origin = |col: usize| {
-            let col = col as u16;
-            col * base_col_width + col.min(remainder)
-        };
+        let grid = column_grid(surface_cols);
+        let cols = grid.len();
 
         let mut slots: Vec<PaneSlot> = Vec::with_capacity(MAX_PANES);
         let mut start = self.view_start.min(self.window_stack.len());
@@ -654,8 +640,9 @@ impl PaneManager {
             }
             let mut used_rows: u16 = 0;
             for (window, rows) in &column {
-                let origin = vp_col(col_origin(col)) + vp_row(used_rows);
-                let size = vp_width(col_origin(col + 1) - col_origin(col)) + vp_height(*rows);
+                let (column_start, column_width) = grid[col];
+                let origin = vp_col(column_start as u16) + vp_row(used_rows);
+                let size = vp_width(column_width as u16) + vp_height(*rows);
                 slots.push(PaneSlot {
                     slot: slots.len(),
                     window: *window,
@@ -826,6 +813,28 @@ impl PaneManager {
         };
         state.scroll.clamp();
     }
+}
+
+/// The columns a surface `cols` cells wide packs panes into, as `(start, width)` of each:
+/// `cols` over 100 rounded to the nearest, at least one, then the width split evenly between
+/// them, the first `cols % count` columns one cell wider. `layout` fills these columns with
+/// panes and the conversation panel stands in one of them, so an unallocated one is known to
+/// both.
+pub(crate) fn column_grid(cols: u16) -> Vec<(usize, usize)> {
+    const TARGET_PANE_WIDTH: usize = 100;
+    let cols = usize::from(cols);
+    let count = ((cols + TARGET_PANE_WIDTH / 2) / TARGET_PANE_WIDTH).max(1);
+    let base = cols / count;
+    let remainder = cols % count;
+    let mut start = 0;
+    (0..count)
+        .map(|column| {
+            let width = base + usize::from(column < remainder);
+            let entry = (start, width);
+            start += width;
+            entry
+        })
+        .collect()
 }
 
 /// How far a window that scrolls by content line goes: its last line can come up to the

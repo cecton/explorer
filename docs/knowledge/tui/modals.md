@@ -12,6 +12,6 @@ A picker is centred on the whole surface, except the model picker of a window (`
 
 `list.rs` keeps `ModalComponents` across frames: a fuzzy picker owns a matcher of about 135 KB. The window picker lists windows until a query is typed, then files by path. The model picker lists each `endpoint/model` once, its effort the tag Tab cycles, and refuses while the window's turn runs.
 
-`conversation_tree/` is the exception to the centred box: `Panel::place` covers one whole visible column, the one just right of the column holding `modal_origin`, or just left of it when that is the last, and the whole surface for one column or none. An origin in no visible column leaves the first covered.
+`conversation_tree/` is the exception to the centred box: `Panel::place` covers the first column of `column_grid` with no visible pane, or the whole surface for a one-column grid or no panes. With every column occupied it covers the column beside `modal_origin`'s (right of it, or left when it is the last), the first column when there is none.
 
 It shows the tree on `open-conversations` and the todos on `open-todo`; Tab and Shift+Tab switch between them rather than closing it. Esc closes it once nothing is left to end, as does a press outside; each opener toggles to its own list, so the chord of the mode in front is the close. `conversation_tree::close` is the one close path.

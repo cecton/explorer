@@ -1,7 +1,7 @@
 ---
 title: Windows, the stack and the tiling
 summary: The window stack, the scrolling view over it, and the invariant everything rests on: a pane slot is its index in the view.
-refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, MAX_PANES, relayout, slot_window, slot_box, focus_along, focused_slot, restore_view_start, push_window, remove_window, set_focus, src/tui/app/render.rs, src/tui/app/input.rs
+refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, MAX_PANES, relayout, slot_window, slot_box, focus_along, focused_slot, restore_view_start, push_window, remove_window, set_focus, column_grid, src/tui/app/render.rs, src/tui/app/input.rs
 ---
 
 `src/tui/pane_manager.rs` keeps the windows in one stack and a `view_start`: the stack index of the window at the top of the leftmost visible column. The invariant: a pane slot is its index **in the view**, so slot `s` holds `window_stack[view_start + s]`. `slot_window` reads the stack (correct before any frame), `slot_box` reads the layout (only asked during a frame).
@@ -16,4 +16,4 @@ The session saves the view through `view_start`/`restore_view_start` (see `tui/s
 
 Every `Window` is unique: one `FilePreview` per file, one `CommitDiff` per commit id, the others by id. The conversation tree is a modal panel, not a window (see `tui/modals`); it reads `visible()` to choose the column it covers.
 
-Columns: the last `relayout`'s surface width over `TARGET_PANE_WIDTH` (100), rounded, split evenly. Panes stack by `PaneSize`, the last absorbing leftover rows. `MAX_PANES` is 16, whole columns only.
+Columns: `column_grid(surface width)`, the width over 100 rounded and split evenly, shared by `layout` and the panel. Panes stack by `PaneSize`, the last absorbing leftover rows. `MAX_PANES` is 16, whole columns only.

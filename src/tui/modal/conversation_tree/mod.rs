@@ -1,10 +1,10 @@
-//! The conversation tree as a modal: a frameless panel over one whole column of panes.
+//! The conversation tree as a modal: a frameless panel over one whole column of the surface.
 //!
-//! Which column it covers follows where the keyboard was: the one just right of the column
-//! holding the focused window, so the pane being worked in stays in view, or the one just
-//! left of it when that window is in the last column, where there is nothing to the right.
-//! The panel is told apart from the panes by `Ui::overlay` and its blank padding, not by a
-//! frame.
+//! Which column it covers takes the first column of the grid with no pane in it. Only when
+//! every column holds one does it follow where the keyboard was: the one just right of the
+//! column holding the focused window, so the pane being worked in stays in view, or the one
+//! just left of it when that window is in the last column. The panel is told apart from the
+//! panes by `Ui::overlay` and its blank padding, not by a frame.
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 use std::collections::HashSet;
@@ -308,10 +308,11 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
-    /// The panel for a frame: over the column just right of the one `origin` is in, so the
-    /// pane being worked in stays in view, or over the one just left of it when `origin` is
-    /// in the last column. With one visible column, or no panes at all, it covers all of
-    /// `surface`.
+    /// The panel for a frame, standing in one column of the surface's grid. It takes the
+    /// first column holding no pane, so blank screen goes before work; with every column
+    /// occupied it covers the one just right of the one `origin` is in, or the one just left
+    /// of it when `origin` is in the last, or the first when none is. With a one-column grid,
+    /// or no panes at all, it covers all of `surface`.
     pub(crate) fn place(
         visible: &[crate::tui::pane_manager::PaneSlot],
         origin: Option<crate::tui::pane_manager::Window>,
@@ -324,65 +325,35 @@ impl Panel {
                 .col_index
                 .as_usize()
         };
-        let width_of = |slot: &crate::tui::pane_manager::PaneSlot| {
-            slot.box_
-                .style_adjusted_bounds
-                .bounds_size
-                .col_width
-                .as_usize()
-        };
         let rows = surface.row_height.as_usize();
-        let whole = Self {
+        let in_column = |start: usize, width: usize| Self {
             area: crate::tui::modal::ModalBox {
-                origin: vp_col(0) + vp_row(0),
-                width: surface.col_width.as_usize(),
+                origin: vp_col(start as u16) + vp_row(0),
+                width,
                 rows,
             },
         };
-        let (Some(first), Some(last)) = (
-            visible.iter().map(column_of).min(),
-            visible.iter().map(column_of).max(),
-        ) else {
-            return whole;
-        };
-        if first == last {
-            return whole;
+        let grid = crate::tui::pane_manager::column_grid(surface.col_width.as_u16());
+        if grid.len() == 1 || visible.is_empty() {
+            return in_column(0, surface.col_width.as_usize());
         }
-        let cover = |column: usize| Self {
-            area: crate::tui::modal::ModalBox {
-                origin: vp_col(column as u16) + vp_row(0),
-                width: visible
-                    .iter()
-                    .filter(|slot| column_of(slot) == column)
-                    .map(width_of)
-                    .max()
-                    .unwrap_or(0),
-                rows,
-            },
-        };
-        // Columns are named by their left edge, one past the right edge of the one before. A
-        // window in no visible column, or none in focus, leaves the first column to cover.
-        let Some(at) = visible
+        let holds_pane = |start: usize| visible.iter().any(|slot| column_of(slot) == start);
+        if let Some(&(start, width)) = grid.iter().find(|(start, _)| !holds_pane(*start)) {
+            return in_column(start, width);
+        }
+        // Every column holds a pane, so one is covered. A window in no visible column, or
+        // none in focus, leaves the first.
+        let at = visible
             .iter()
             .find(|slot| Some(slot.window) == origin)
-            .map(column_of)
-        else {
-            return cover(first);
+            .and_then(|slot| grid.iter().position(|(start, _)| *start == column_of(slot)));
+        let index = match at {
+            None => 0,
+            Some(at) if at + 1 < grid.len() => at + 1,
+            Some(at) => at - 1,
         };
-        let column = visible
-            .iter()
-            .map(column_of)
-            .filter(|column| *column > at)
-            .min()
-            .or_else(|| {
-                visible
-                    .iter()
-                    .map(column_of)
-                    .filter(|column| *column < at)
-                    .max()
-            })
-            .unwrap_or(first);
-        cover(column)
+        let (start, width) = grid[index];
+        in_column(start, width)
     }
 
     /// Where the tree paints: the panel inside its blank padding.
@@ -890,24 +861,11 @@ mod panel_tests {
         state
     }
 
-    fn place(state: &AppState, origin: Window) -> Panel {
-        let surface = vp_width(state.pane_manager.visible().last().map_or(0, |slot| {
-            slot.box_
-                .style_adjusted_bounds
-                .origin_pos
-                .col_index
-                .as_usize()
-                + slot
-                    .box_
-                    .style_adjusted_bounds
-                    .bounds_size
-                    .col_width
-                    .as_usize()
-        }) as u16);
+    fn place(state: &AppState, origin: Window, cols: u16) -> Panel {
         Panel::place(
             state.pane_manager.visible(),
             Some(origin),
-            surface + vp_height(20),
+            vp_width(cols) + vp_height(20),
         )
     }
 
@@ -915,11 +873,11 @@ mod panel_tests {
     fn the_panel_covers_the_column_just_right_of_the_one_in_focus() {
         let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
         let state = state_with_columns(&windows, 300);
-        let first = place(&state, Window::Report(1));
+        let first = place(&state, Window::Report(1), 300);
         assert_eq!(first.area.origin.col_index.as_usize(), 100);
         assert_eq!(first.area.width, 100);
         assert_eq!(first.area.rows, 20);
-        let middle = place(&state, Window::Report(2));
+        let middle = place(&state, Window::Report(2), 300);
         assert_eq!(middle.area.origin.col_index.as_usize(), 200);
         assert_eq!(middle.area.width, 100);
     }
@@ -928,7 +886,7 @@ mod panel_tests {
     fn the_panel_covers_the_column_just_left_of_the_last_one() {
         let windows = [Window::Report(1), Window::Report(2), Window::Report(3)];
         let state = state_with_columns(&windows, 300);
-        let panel = place(&state, Window::Report(3));
+        let panel = place(&state, Window::Report(3), 300);
         assert_eq!(panel.area.origin.col_index.as_usize(), 100);
         assert_eq!(panel.area.width, 100);
         // With no window focused there is no column to stand beside: the first, not the
@@ -942,6 +900,33 @@ mod panel_tests {
             );
             assert_eq!(none.area.origin.col_index.as_usize(), 0, "{origin:?}");
             assert_eq!(none.area.width, 100, "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn one_window_on_a_two_column_surface_leaves_the_panel_in_the_free_column() {
+        let state = state_with_columns(&[Window::Report(1)], 200);
+        let panel = Panel::place(
+            state.pane_manager.visible(),
+            Some(Window::Report(1)),
+            vp_width(200) + vp_height(20),
+        );
+        assert_eq!(panel.area.origin.col_index.as_usize(), 100);
+        assert_eq!(panel.area.width, 100);
+    }
+
+    #[test]
+    fn the_panel_takes_the_unallocated_column_before_it_covers_a_pane() {
+        let windows = [Window::Report(1), Window::Report(2)];
+        let state = state_with_columns(&windows, 300);
+        for origin in [Some(Window::Report(1)), Some(Window::Report(2)), None] {
+            let panel = Panel::place(
+                state.pane_manager.visible(),
+                origin,
+                vp_width(300) + vp_height(20),
+            );
+            assert_eq!(panel.area.origin.col_index.as_usize(), 200, "{origin:?}");
+            assert_eq!(panel.area.width, 100, "{origin:?}");
         }
     }
 

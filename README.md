@@ -44,8 +44,9 @@ manager, tmux, a file manager, `tig` and an agent CLI held together by habit:
 ### The workspace
 
 Everything is a window: a file, a terminal, a git log, a commit diff, a conversation.
-Windows live in one stack, and Explorer tiles them by itself: as many columns as fit at
-100 cells minimum each, each window a full, a half, a third or a quarter of a column.
+Windows live in one stack, and Explorer tiles them by itself: about 100 cells per column,
+as many columns as the surface width over 100 rounds to, and at least one, each window a
+full, a half, a third or a quarter of a column.
 There are no splits to manage. You resize a window, move it in the stack or send it to
 the back, and the layout follows.
 
@@ -273,9 +274,9 @@ begin: `<leader>Space` for the window picker (files included), `<leader>Enter` f
 terminal, `<leader>g` for the git log, `<leader>c` for the conversation tree and
 `<leader>t` for the todo list.
 
-The conversation tree panel covers the column just right of the one you were in, so the
-window you were working in stays in view; from the last column it covers the one on its
-left.
+The conversation tree panel takes the first column with no window in it. When every column
+has one, it covers the column just right of the one you were in, so the window you were
+working in stays in view; from the last column it covers the one on its left.
 
 ### Configuration
 
