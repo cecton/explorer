@@ -219,7 +219,16 @@ fn scroll_metrics(
             scroll_max: scrollback_len + buffer_height,
         });
     }
-    Some(state.pane_manager.window_scroll_state(window))
+    let mut scroll = state.pane_manager.window_scroll_state(window);
+    // A commit diff scrolls past its content to bring the last file header to the top, even
+    // when the diff fits; the bar shows the content alone, not that room.
+    if let Window::CommitDiff(id) = window
+        && let Some(view) = state.diff_views.get(id)
+    {
+        scroll.scroll_max =
+            crate::tui::pane_manager::scroll_extent(view.rows().len(), scroll.page_size.max(1));
+    }
+    Some(scroll)
 }
 
 impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneComponent {
@@ -336,6 +345,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                     self.preview.handle_mouse(global_data, mouse, key)
                 }
                 Some(Window::Terminal(id)) => self.terminal.handle_mouse(global_data, mouse, id),
+                Some(Window::CommitDiff(id)) => {
+                    self.commit_diff.handle_mouse(global_data, mouse, id)
+                }
                 _ => false,
             };
             if taken {
@@ -831,6 +843,57 @@ mod tests {
                 .offset,
             0,
             "the click did not drag the description's track"
+        );
+    }
+
+    /// The bar of a commit diff shows its content: the window scrolls past the end to bring
+    /// the last file header to the top even when the diff fits, and that room is not
+    /// content there is none of.
+    #[test]
+    fn the_bar_of_a_diff_that_fits_shows_the_content_not_the_overscroll_room() {
+        use crate::git::{DiffKind, FileStatus};
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::{AppState, CommitDiff, DiffViewState};
+        let id = [7u8; 20];
+        let window = Window::CommitDiff(id);
+        let mut state = AppState::blank_for_test();
+        let diff = CommitDiff {
+            summary: String::new(),
+            lines: std::sync::Arc::new(vec![crate::git::DiffLine {
+                kind: DiffKind::Context,
+                text: "one".to_string(),
+            }]),
+            files: vec![crate::git::DiffFile {
+                path: "x".to_string(),
+                status: FileStatus::Modified,
+                lines: 0..1,
+                added: 1,
+                removed: 1,
+                binary: false,
+            }],
+        };
+        state.diff_views.insert(id, DiffViewState::new(&diff));
+        let rows = state.diff_views[&id].rows().len();
+        state.pane_manager.set_window_page_size(&window, 24);
+        // What the window itself allows: past the content, until the header is on top.
+        state.pane_manager.set_window_scroll_max(&window, rows + 24);
+        let fits = scroll_metrics(&state, &window).expect("a diff has metrics");
+        assert_eq!(
+            fits.scroll_max, rows,
+            "the content, not the overscroll room"
+        );
+        assert_eq!(
+            fits.max_offset(),
+            0,
+            "nothing scrolls, so the thumb fills the track"
+        );
+
+        state.pane_manager.set_window_page_size(&window, 2);
+        let tall = scroll_metrics(&state, &window).expect("a diff has metrics");
+        assert_eq!(
+            tall.scroll_max,
+            crate::tui::pane_manager::scroll_extent(rows, 2),
+            "content taller than the pane is what it always was"
         );
     }
 

@@ -226,6 +226,7 @@ pub(crate) fn prune_commit_caches(state: &mut crate::tui::state::AppState) {
     state.commit_diffs.retain(&diffs);
     // A search belongs to the diff it found its matches in: with the diff gone, so is it.
     state.diff_searches.retain(|id, _| diffs.contains(id));
+    state.diff_views.retain(|id, _| diffs.contains(id));
 }
 
 /// Starts loading the header of commit `id`.
@@ -1256,6 +1257,25 @@ mod tests {
             0,
             "the list shows no matches rather than the newest commits"
         );
+    }
+
+    #[test]
+    fn a_prune_keeps_the_diff_of_every_open_window_and_drops_unselected_headers() {
+        use crate::tui::pane_manager::Window;
+        let mut state = crate::tui::state::AppState::blank_for_test();
+        for byte in 0..40u8 {
+            state
+                .pane_manager
+                .window_stack
+                .push(Window::CommitDiff([byte; 20]));
+            state.commit_diffs.begin([byte; 20]);
+        }
+        state.commit_headers.begin([200u8; 20]);
+        prune_commit_caches(&mut state);
+        for byte in 0..40u8 {
+            assert!(state.commit_diffs.get([byte; 20]).is_some(), "{byte}");
+        }
+        assert!(state.commit_headers.get([200u8; 20]).is_none());
     }
 
     /// Two commits one query matches, so a ranking has a second row to put on top.

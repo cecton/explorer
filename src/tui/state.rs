@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -615,6 +615,7 @@ impl ModelCatalog {
 pub struct CommitDiff {
     pub summary: String,
     pub lines: Arc<Vec<crate::git::DiffLine>>,
+    pub files: Vec<crate::git::DiffFile>,
 }
 
 /// One commit's data on its way in: asked for and not back yet, answered, or failed.
@@ -625,28 +626,24 @@ pub enum CommitLoad<T> {
     Failed(String),
 }
 
-/// Loaded commit data by commit id, kept while a log may still show it. A scroll through a
-/// long history asks for one commit after another, so the cache drops what no log selects
-/// any more and caps itself at [`CommitCache::CAP`] on top of that.
+/// Loaded commit data by commit id, kept while a log selects it or a diff window shows it. A
+/// scroll through a long history asks for one commit after another, so `prune_commit_caches`
+/// drops the rest. The cache has no cap of its own: one would evict the diff of a window that
+/// is still open, which is that diff's only reader.
 #[derive(Clone)]
 pub struct CommitCache<T> {
     entries: HashMap<[u8; 20], CommitLoad<T>>,
-    /// Oldest first, so a cache that outgrows its cap drops what was asked for first.
-    order: VecDeque<[u8; 20]>,
 }
 
 impl<T> Default for CommitCache<T> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            order: VecDeque::new(),
         }
     }
 }
 
 impl<T> CommitCache<T> {
-    const CAP: usize = 32;
-
     pub fn get(&self, id: [u8; 20]) -> Option<&CommitLoad<T>> {
         self.entries.get(&id)
     }
@@ -658,13 +655,6 @@ impl<T> CommitCache<T> {
             return false;
         };
         slot.insert(CommitLoad::Loading);
-        self.order.push_back(id);
-        while self.order.len() > Self::CAP {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
         true
     }
 
@@ -679,8 +669,6 @@ impl<T> CommitCache<T> {
     /// Drops every commit `keep` does not name.
     pub fn retain(&mut self, keep: &HashSet<[u8; 20]>) {
         self.entries.retain(|id, _| keep.contains(id));
-        let entries = &self.entries;
-        self.order.retain(|id| entries.contains_key(id));
     }
 }
 
@@ -782,6 +770,9 @@ pub struct AppState {
     /// The search of each diff window, by commit. In memory only: a search is dropped with
     /// the window, as a file preview's is.
     pub diff_searches: HashMap<[u8; 20], DiffSearchState>,
+    /// The folds of each diff window, by commit. Kept apart from `diff_searches`, which Esc
+    /// drops whole; not saved with the session.
+    pub diff_views: HashMap<[u8; 20], DiffViewState>,
     /// The header of each commit a log shows, keyed by commit object id.
     pub commit_headers: CommitCache<Arc<crate::git::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.
@@ -1202,6 +1193,73 @@ impl DiffSearchState {
     }
 }
 
+/// Which files of a diff window are folded down to their header, by index into
+/// `CommitDiff::files`, and the list of rows that leaves visible.
+///
+/// The rows are rebuilt only when a fold changes, so a frame and a keypress read them
+/// instead of walking every diff line again.
+#[derive(Clone, Debug)]
+pub struct DiffViewState {
+    collapsed: HashSet<usize>,
+    rows: Vec<crate::tui::panes::commit_diff_pane::DiffRow>,
+    /// The rows the last frame had on screen, a cut one included: a match on that cut row
+    /// is still one the reader sees, so `n` goes on from it.
+    shown: usize,
+}
+
+impl DiffViewState {
+    pub fn new(diff: &CommitDiff) -> Self {
+        let collapsed = crate::tui::panes::commit_diff_pane::default_collapsed(&diff.files);
+        let rows = crate::tui::panes::commit_diff_pane::diff_rows(
+            diff.lines.len(),
+            &diff.files,
+            &collapsed,
+        );
+        Self {
+            collapsed,
+            rows,
+            shown: 0,
+        }
+    }
+
+    pub fn is_folded(&self, file: usize) -> bool {
+        self.collapsed.contains(&file)
+    }
+
+    pub fn collapsed(&self) -> &HashSet<usize> {
+        &self.collapsed
+    }
+
+    pub fn rows(&self) -> &[crate::tui::panes::commit_diff_pane::DiffRow] {
+        &self.rows
+    }
+
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    pub fn set_shown(&mut self, shown: usize) {
+        self.shown = shown;
+    }
+
+    /// `false` when `file` already was in that state, and the rows stayed as they were.
+    pub fn set_folded(&mut self, diff: &CommitDiff, file: usize, folded: bool) -> bool {
+        let changed = if folded {
+            self.collapsed.insert(file)
+        } else {
+            self.collapsed.remove(&file)
+        };
+        if changed {
+            self.rows = crate::tui::panes::commit_diff_pane::diff_rows(
+                diff.lines.len(),
+                &diff.files,
+                &self.collapsed,
+            );
+        }
+        changed
+    }
+}
+
 /// The state of one previewed file, kept in `AppState::previews`.
 #[derive(Clone, Default)]
 pub struct PreviewState {
@@ -1415,16 +1473,13 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_cache_caps_itself_so_a_scroll_keeps_nothing_it_passed() {
+    fn a_commit_cache_keeps_every_diff_until_a_prune() {
         let mut cache: CommitCache<String> = CommitCache::default();
-        for byte in 0..=(CommitCache::<String>::CAP as u8 + 2) {
+        for byte in 0..64u8 {
             cache.begin([byte; 20]);
         }
-        assert!(cache.get([0u8; 20]).is_none(), "the oldest is gone");
-        assert!(
-            cache
-                .get([(CommitCache::<String>::CAP as u8 + 2); 20])
-                .is_some()
-        );
+        for byte in 0..64u8 {
+            assert!(cache.get([byte; 20]).is_some(), "{byte}");
+        }
     }
 }

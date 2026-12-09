@@ -185,8 +185,22 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 Some(Window::GitLog(_)) => {
                     "Bksp:Send to back  Enter:Diff  /:Search  b:Branch  ?:Help  Esc:Clear search"
                 }
-                Some(Window::CommitDiff(_)) => {
-                    "Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                Some(Window::CommitDiff(id)) => {
+                    use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
+                    match (
+                        CommitDiffPaneComponent::enter_opens(state, *id),
+                        CommitDiffPaneComponent::folds_apply(state, *id),
+                    ) {
+                        (true, _) => {
+                            "Up/Down:File  Enter:Open  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                        }
+                        (false, true) => {
+                            "Up/Down:File  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                        }
+                        (false, false) => {
+                            "Up/Down:File  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                        }
+                    }
                 }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
                 Some(Window::Report(_)) => "Bksp:Send to back  Esc:Close",
@@ -388,6 +402,68 @@ mod tests {
         shown.armed_delete = Some(1);
         state.todo_windows.insert(7, shown);
         assert!(super::hints(&state).1.contains("d:Delete the comment"));
+    }
+
+    /// The bar promises `Enter:Open` only on a stat row, and the fold keys only where a file
+    /// is their target.
+    #[test]
+    fn the_diff_hint_names_only_the_keys_that_act_on_the_top_row() {
+        use crate::git::{DiffFile, DiffKind, DiffLine, FileStatus};
+        use crate::tui::pane_manager::Window;
+        use crate::tui::panes::commit_diff_pane::DiffRow;
+        use crate::tui::state::{AppState, CommitDiff, DiffViewState};
+        let id = [7u8; 20];
+        let window = Window::CommitDiff(id);
+        let mut state = AppState::blank_for_test();
+        state.pane_manager.set_focus(window);
+        let line = || DiffLine {
+            kind: DiffKind::Context,
+            text: "one".to_string(),
+        };
+        let diff = std::sync::Arc::new(CommitDiff {
+            summary: String::new(),
+            lines: std::sync::Arc::new(vec![line(), line()]),
+            files: vec![
+                DiffFile {
+                    path: "a".to_string(),
+                    status: FileStatus::Modified,
+                    lines: 0..1,
+                    added: 1,
+                    removed: 1,
+                    binary: false,
+                },
+                DiffFile {
+                    path: "b".to_string(),
+                    status: FileStatus::Modified,
+                    lines: 1..2,
+                    added: 1,
+                    removed: 1,
+                    binary: false,
+                },
+            ],
+        });
+        state.diff_views.insert(id, DiffViewState::new(&diff));
+        assert!(!super::hints(&state).1.contains("Enter:Open"));
+        state
+            .commit_diffs
+            .finish(id, Ok(std::sync::Arc::clone(&diff)));
+        let header = state.diff_views[&id]
+            .rows()
+            .iter()
+            .position(|row| *row == DiffRow::Header(0))
+            .expect("a header row");
+        assert!(super::hints(&state).1.contains("Enter:Open"));
+        assert!(super::hints(&state).1.contains("Space:Toggle"));
+        state.pane_manager.set_window_scroll(&window, header);
+        assert!(!super::hints(&state).1.contains("Enter:Open"));
+        assert!(super::hints(&state).1.contains("Space:Toggle"));
+        let total = state.diff_views[&id]
+            .rows()
+            .iter()
+            .position(|row| *row == DiffRow::Total)
+            .expect("a total row");
+        state.pane_manager.set_window_scroll(&window, total);
+        assert!(!super::hints(&state).1.contains("Space:Toggle"));
     }
 
     #[test]

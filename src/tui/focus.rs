@@ -70,6 +70,7 @@ pub(crate) fn close_window(
         Window::CommitDiff(id) => {
             // A search left with the commit it was made in: its matches name that diff.
             state.diff_searches.remove(&id);
+            state.diff_views.remove(&id);
         }
         Window::Discussion(id) => {
             crate::tui::panes::discussion::queue::drop_queue_entry(state, id);

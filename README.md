@@ -133,8 +133,13 @@ session.
 
 `<leader>g` opens a log of HEAD, or of any branch or tag (`b`), with a live fuzzy filter
 (`/`), branch and tag decorations and conventional-commit coloring. `Enter` opens the
-diff of a commit. Several logs can be open at once. Status and blame are planned, to
-finish replacing `tig`.
+diff of a commit: a `--stat` block of the files it touches, with their change counts and
+a `+/-` bar, then each file's diff. A click on a file row jumps to its diff and unfolds
+it, and a click on a header toggles its fold. `Up` and `Down` step between the files,
+`Shift+Up` and `Shift+Down` scroll one row, `Space`, `Left` and `Right` fold and
+unfold a file (`Cargo.lock`, `docs/knowledge/` and deleted files start folded), and
+`/`, `?`, `n` and `N` search the diff. Several logs can be open at once. Status and
+blame are planned, to finish replacing `tig`.
 
 ### The agent
 

@@ -128,6 +128,8 @@ pub(super) fn handle(
             }
             AppSignal::CommitDiffLoaded { id, result } => {
                 state.commit_diffs.finish(*id, result.clone());
+                // A diff that lands after its window closed is re-added by `finish`: prune it.
+                crate::tui::panes::git_log::list::prune_commit_caches(state);
             }
             AppSignal::CommitHeaderLoaded { id, result } => {
                 state.commit_headers.finish(*id, result.clone());

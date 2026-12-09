@@ -53,18 +53,26 @@ pub(crate) fn fit_end(text: &str, start: usize, width: usize) -> usize {
 /// longer than a whole line is split on grapheme boundaries. Each line comes with the
 /// byte offset in `text` where it starts; it is a slice of `text` from there.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<(usize, &str)> {
-    let width = width.max(1);
+    wrap_rows(text, width, width)
+}
+
+/// `wrap`, with the first line of the whole text `first` columns wide and every other line
+/// `rest`, those after an explicit newline included: a caller that indents its
+/// continuation rows asks for the room they have left.
+pub(crate) fn wrap_rows(text: &str, first: usize, rest: usize) -> Vec<(usize, &str)> {
     let mut lines = Vec::new();
+    let width_of = |lines: &[(usize, &str)]| if lines.is_empty() { first } else { rest }.max(1);
     let mut base = 0;
     use unicode_segmentation::UnicodeSegmentation;
     for paragraph in text.split('\n') {
+        let rows_before = lines.len();
         let mut start = base;
         let mut end = base;
         let mut used = 0;
         for (index, word) in paragraph.split_word_bound_indices() {
             let offset = base + index;
             let word_width = display_width(word);
-            if used + word_width <= width {
+            if used + word_width <= width_of(&lines) {
                 if end == start {
                     start = offset;
                 }
@@ -73,21 +81,33 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<(usize, &str)> {
                 continue;
             }
             if word.trim().is_empty() {
-                lines.push((start, &text[start..end]));
+                // Zero-width text keeps `used` at 0 yet still belongs to the row; spaces do
+                // not.
+                let row = text[start..end].trim_end();
+                if !row.is_empty() {
+                    lines.push((start, row));
+                }
                 start = offset + word.len();
                 end = start;
                 used = 0;
                 continue;
             }
             if used > 0 {
-                lines.push((start, text[start..end].trim_end()));
+                // A space run the next word does not fit after leaves no row of its own.
+                let row = text[start..end].trim_end();
+                if !row.is_empty() {
+                    lines.push((start, row));
+                }
                 end = start;
                 used = 0;
             }
             for (at, grapheme) in word.grapheme_indices(true) {
                 let w = display_width(grapheme);
-                if used + w > width && used > 0 {
-                    lines.push((start, &text[start..end]));
+                if used + w > width_of(&lines) && used > 0 {
+                    let row = text[start..end].trim_end();
+                    if !row.is_empty() {
+                        lines.push((start, row));
+                    }
                     end = start;
                     used = 0;
                 }
@@ -98,7 +118,11 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<(usize, &str)> {
                 used += w;
             }
         }
-        lines.push((start, text[start..end].trim_end()));
+        let row = text[start..end].trim_end();
+        // A blank or all-space paragraph is a line the reader meant: it keeps its one row.
+        if !row.is_empty() || lines.len() == rows_before {
+            lines.push((start, row));
+        }
         base += paragraph.len() + 1;
     }
     lines
@@ -162,8 +186,82 @@ mod tests {
     }
 
     #[test]
+    fn wrap_rows_gives_the_first_line_its_own_width() {
+        let rows: Vec<&str> = wrap_rows("aaa bbb ccc ddd", 7, 3)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(rows, ["aaa bbb", "ccc", "ddd"]);
+    }
+
+    #[test]
     fn wrap_keeps_explicit_newlines_and_blank_lines() {
         assert_eq!(texts("one\n\ntwo", 10), ["one", "", "two"]);
+    }
+
+    #[test]
+    fn wrap_gives_no_empty_row_to_spaces_wider_than_a_line() {
+        assert_eq!(texts("a          b", 3), ["a", "b"]);
+        assert_eq!(texts("          b", 3), ["b"]);
+        assert_eq!(texts("          ", 3), [""]);
+    }
+
+    #[test]
+    fn wrap_gives_no_empty_row_to_spaces_at_a_row_edge() {
+        fn rows(text: &str) -> Vec<&str> {
+            wrap_rows(text, 3, 3)
+                .into_iter()
+                .map(|(_, line)| line)
+                .collect()
+        }
+        assert_eq!(rows("ab   "), ["ab"]);
+        assert_eq!(rows("  abcde"), ["abc", "de"]);
+        assert_eq!(rows("   "), [""]);
+        assert_eq!(rows("a\n\nb"), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn wrap_trims_every_row_and_drops_nothing_but_whitespace() {
+        let without_whitespace = |text: &str| {
+            text.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        for text in [
+            "a \u{200b}  b",
+            "a   \u{200b}   ",
+            "\u{200b}          b",
+            "ab   ",
+            "  abcde",
+            "a\n \nb",
+            "   ",
+            "a \t",
+            "\u{a0} ",
+            " \t",
+            "a\u{a0}b c",
+        ] {
+            for width in 1..=8 {
+                let rows = wrap_rows(text, width, width);
+                let kept: String = rows.iter().map(|(_, row)| *row).collect();
+                for (start, row) in &rows {
+                    assert_eq!(
+                        *row,
+                        row.trim_end(),
+                        "{text:?} at width {width}, row at {start}"
+                    );
+                }
+                assert_eq!(
+                    without_whitespace(&kept),
+                    without_whitespace(text),
+                    "{text:?} at width {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_keeps_zero_width_text_before_spaces_wider_than_a_line() {
+        assert_eq!(texts("\u{200b}          b", 3), ["\u{200b}", "b"]);
     }
 
     #[test]

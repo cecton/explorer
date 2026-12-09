@@ -4,12 +4,14 @@ summary: The main module for git: gix for in-memory reads, `git` for writes and 
 refs: src/git.rs, load_log, LogEntry, head_branch, head_commit_id, head_is_detached, load_commit_header, split_message, amend_all, discard_worktree, commits_since, is_dirty, status_short, classify_diff, files_under
 ---
 
-`src/git.rs` is where the crate talks to git; `src/knowledge.rs` runs its own `git grep`, and the agent's workspace and pin modules open the repo. Reads that fit in memory go through `gix` on a `ThreadSafeRepository` the UI opens at startup; anything that writes, or needs git's own listing, shells out through `git_output`. `gix` gives a fast in-memory walk while writes and pathspec rules are easier to get right by asking git.
+`src/git.rs` is where the crate talks to git; `src/knowledge.rs` runs its own `git grep`, and the agent's workspace and pin modules open it. Reads that fit in memory go through `gix` on a `ThreadSafeRepository` the UI opens at startup; anything that writes, or needs git's own listing, shells out through `git_output`. `gix` gives a fast in-memory walk while writes and pathspec rules are easier to get right by asking git.
 
 The log is first-parent history of HEAD or a chosen ref. `load_log` takes the number of commits to read: a log window asks for 50, and only a `/` filter walking the whole history asks for `MAX_LOG_ENTRIES` (10 000, with a `truncated` flag). An unborn HEAD gives an empty log. `LogEntry` carries its date preformatted: the log redraws every visible row on every frame. `LogHistory.head` is the commit HEAD points at, wherever the walk started, so a log of a branch still marks where the worktree sits; `head_branch` names that branch, `None` on a detached or an unborn HEAD.
 
 `load_commit_header` gives a commit's author and committer as `Signature`s with their dates formatted, and its message whole; `split_message` cuts that into summary, body and the trailer block at its end — its last paragraph, and only when every line of it is `Token: value`, the colon followed by a space. The space keeps a bare URL, whose `//` follows the colon, from reading as a `https` trailer.
 
-The writing half is for the agent: `amend_all` re-amends the last commit so a commit turn can format what it committed, `discard_worktree` resets and cleans what a turn left, and `commits_since` lists what a turn produced.
+The writing half is for the agent: `amend_all` re-amends the last commit so a turn can format what it committed, `discard_worktree` resets and cleans what a turn left, and `commits_since` lists what a turn produced.
 
-Two details are easy to get wrong. `is_dirty` (gix, untracked files do not count) is a different question from `status_short` (`--untracked-files=all`), both asked deliberately. `classify_diff` reads `---` and `+++` as file lines only before the first `@@` of a file, so a `---` inside a hunk is a change, not a header.
+Two details are easy to get wrong. `is_dirty` (gix, untracked files do not count) is a different question from `status_short` (`--untracked-files=all`), both asked deliberately. `classify_diff` reads `---` and `+++` as file lines only before the first `@@` of a file: inside a hunk they are changes.
+
+Loading a commit's diff and its files: `core/git/diff-loading`.
