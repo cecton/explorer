@@ -293,7 +293,7 @@ pub(crate) struct Rendered {
 impl Rendered {
     /// The lines of `text`, laid out again only when the width, the theme or `source`
     /// moved since the last call. `source` names what the text came from — a report
-    /// passes `""` and replaces its cache with its text, a commit header passes the
+    /// passes `""` and drops its cache when its text is replaced, a commit header passes the
     /// commit id — so a cache carried across a change of text is never reused.
     pub(crate) fn of<'a>(
         cache: &'a mut Option<Rendered>,
