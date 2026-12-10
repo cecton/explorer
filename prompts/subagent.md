@@ -14,6 +14,9 @@ you act.
   agent that called you, which waits while you work: leave it in the state the task
   expects.
 - Commit only when the task asks you to.
+- Never create a git worktree (`git worktree add`, the `EnterWorktree` tool) and never
+  clone the repository elsewhere to build or commit in it: work in the repository root,
+  where the build cache already is. `/tmp` is fine for scratch files.
 - Stop a process you started with `kill <pid>`, using the PID you kept; never `pkill`
   or `killall` by name or pattern, since other processes of the same program may be the
   user's.

@@ -444,6 +444,10 @@ pub(crate) fn start_turn(
     }
 
     let head = state.repo.as_ref().and_then(crate::git::head_id);
+    let start = match mode {
+        Mode::Commit => crate::git::turn_start(&state.root, head.as_deref()),
+        Mode::Feedback => crate::git::TurnStart::default(),
+    };
     let now = crate::util::time::now_secs();
     let meta = Metadata {
         node_type: Some(node_type),
@@ -452,7 +456,6 @@ pub(crate) fn start_turn(
         model: Some(spec.model.clone()),
         effort: Some(spec.effort.as_str().to_string()),
         status: Some(NodeStatus::Running),
-        head_before: head.clone(),
         command,
         no_system_prompt,
         ..Default::default()
@@ -502,6 +505,7 @@ pub(crate) fn start_turn(
         ancestor_dirs: context.ancestor_dirs,
         parent_head: context.parent_head,
         head,
+        start,
         root: state.root.clone(),
         workspace,
         repo: state.repo.clone(),

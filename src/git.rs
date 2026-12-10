@@ -330,39 +330,83 @@ pub fn status_short(root: &camino::Utf8Path) -> Result<String, String> {
     git_output(root, &["status", "--short", "--untracked-files=all"])
 }
 
-/// Full ids of the commits reachable from `after` and not from `before`, oldest first.
-/// Covers amended and rebased history; with no `before`, everything up to `after`.
-fn commits_between(
-    root: &camino::Utf8Path,
-    before: Option<&str>,
-    after: &str,
-) -> Result<Vec<String>, String> {
-    let range = match before {
-        Some(before) => format!("{before}..{after}"),
-        None => after.to_string(),
-    };
-    let listed = git_output(root, &["rev-list", "--reverse", &range])?;
-    Ok(listed.lines().map(str::to_string).collect())
+/// Where a commit turn starts. The turn may switch branches and commit on any of them, so
+/// its commits are those that no branch and not HEAD held when it started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnStart {
+    /// The branch HEAD is on; `None` when it is detached.
+    pub branch: Option<String>,
+    /// HEAD and the tip of every local branch, sorted.
+    pub tips: Vec<String>,
 }
 
-/// The commits made between `before` and `after`, oldest first; none when HEAD did not
-/// move. A range that cannot be listed falls back to `after` itself, so a commit that
-/// exists is never lost.
-pub fn commits_since(
-    root: &camino::Utf8Path,
-    before: Option<&str>,
-    after: Option<&str>,
-) -> Vec<String> {
-    let Some(after) = after else {
+/// The start of a commit turn whose HEAD is `head`.
+pub fn turn_start(root: &camino::Utf8Path, head: Option<&str>) -> TurnStart {
+    let mut tips: Vec<String> = match git_output(
+        root,
+        &["for-each-ref", "--format=%(objectname)", "refs/heads"],
+    ) {
+        Ok(listed) => listed.lines().map(str::to_string).collect(),
+        Err(e) => {
+            tracing::warn!("cannot list the branch tips before the turn: {e}");
+            Vec::new()
+        }
+    };
+    tips.extend(head.map(str::to_string));
+    tips.sort();
+    tips.dedup();
+    TurnStart {
+        branch: current_branch(root),
+        tips,
+    }
+}
+
+/// The branch HEAD is on, unborn included; `None` when it is detached.
+pub fn current_branch(root: &camino::Utf8Path) -> Option<String> {
+    git_output(root, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// The commits a turn that started at `start` made, oldest first: those reachable from a
+/// local branch or from `head` (HEAD now) and from none of the starting tips. An amend's
+/// new commit is one of them; a branch's older commits never are. A listing that fails
+/// falls back to `head` when it is new, so a commit that exists is never lost.
+pub fn commits_made(root: &camino::Utf8Path, start: &TurnStart, head: Option<&str>) -> Vec<String> {
+    let Some(head) = head else {
         return Vec::new();
     };
-    if before == Some(after) {
+    let mut args = vec!["rev-list", "--reverse", "--branches", head, "--not"];
+    args.extend(start.tips.iter().map(String::as_str));
+    match git_output(root, &args) {
+        Ok(listed) => listed.lines().map(str::to_string).collect(),
+        Err(e) => {
+            tracing::warn!("cannot list the commits of the turn: {e}");
+            match start.tips.iter().any(|tip| tip == head) {
+                true => Vec::new(),
+                false => vec![head.to_string()],
+            }
+        }
+    }
+}
+
+/// `<short id> <subject>` of each of `ids`, in their order.
+pub fn oneline_of(root: &camino::Utf8Path, ids: &[String]) -> Vec<String> {
+    if ids.is_empty() {
         return Vec::new();
     }
-    commits_between(root, before, after).unwrap_or_else(|e| {
-        tracing::warn!("cannot list the commits up to {after}: {e}");
-        vec![after.to_string()]
-    })
+    let mut args = vec!["log", "--no-walk=unsorted", "--format=%h %s"];
+    args.extend(ids.iter().map(String::as_str));
+    git_output(root, &args)
+        .map(|out| out.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a remote-tracking branch holds `commit`: amending it would make the local branch
+/// diverge from what was pushed.
+pub fn is_pushed(root: &camino::Utf8Path, commit: &str) -> Result<bool, String> {
+    git_output(root, &["branch", "-r", "--contains", commit]).map(|out| !out.trim().is_empty())
 }
 
 /// Repository-relative paths added, copied, modified or renamed from `before` to `after`.

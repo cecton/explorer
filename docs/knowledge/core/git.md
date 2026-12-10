@@ -1,7 +1,7 @@
 ---
 title: Reading and rewriting the repository's history
 summary: The main module for git: gix for in-memory reads, `git` for writes and file listings, and the rules that look like bugs.
-refs: src/git.rs, load_log, LogEntry, head_branch, head_commit_id, head_is_detached, load_commit_header, split_message, amend_all, discard_worktree, commits_since, is_dirty, status_short, classify_diff, files_under
+refs: src/git.rs, load_log, LogEntry, head_branch, head_commit_id, head_is_detached, load_commit_header, split_message, amend_all, discard_worktree, commits_made, is_dirty, status_short, classify_diff, files_under
 ---
 
 `src/git.rs` is where the crate talks to git; `src/knowledge.rs` runs its own `git grep`, and the agent's workspace and pin modules open it. Reads that fit in memory go through `gix` on a `ThreadSafeRepository` the UI opens at startup; anything that writes, or needs git's own listing, shells out through `git_output`. `gix` gives a fast in-memory walk while writes and pathspec rules are easier to get right by asking git.
@@ -10,7 +10,7 @@ The log is first-parent history of HEAD or a chosen ref. `load_log` takes the nu
 
 `load_commit_header` gives a commit's author and committer as `Signature`s with their dates formatted, and its message whole; `split_message` cuts that into summary, body and the trailer block at its end — its last paragraph, and only when every line of it is `Token: value`, the colon followed by a space. The space keeps a bare URL, whose `//` follows the colon, from reading as a `https` trailer.
 
-The writing half is for the agent: `amend_all` re-amends the last commit so a turn can format what it committed, `discard_worktree` resets and cleans what a turn left, and `commits_since` lists what a turn produced.
+The writing half is for the agent: `amend_all` re-amends the last commit so a turn can format what it committed, `discard_worktree` resets and cleans what a turn left, and `commits_made` lists what a commit turn produced, counted from the branch tips it started on (see `agent/commit-turn-branches`).
 
 Two details are easy to get wrong. `is_dirty` (gix, untracked files do not count) is a different question from `status_short` (`--untracked-files=all`), both asked deliberately. `classify_diff` reads `---` and `+++` as file lines only before the first `@@` of a file: inside a hunk they are changes.
 

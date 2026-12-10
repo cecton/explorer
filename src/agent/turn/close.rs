@@ -32,16 +32,11 @@ pub(super) async fn close(
         Mode::Commit => {
             let root = request.root.clone();
             let node = request.node.clone();
-            let before = request.head.clone();
+            let start = request.start.clone();
             let (commits, reset) = tokio::task::spawn_blocking(move || {
                 // A change in flight holds the store's mutex until its files are staged.
                 crate::knowledge::settle();
-                close_commit_turn(
-                    &root,
-                    node.as_str(),
-                    before.as_deref(),
-                    head_after.as_deref(),
-                )
+                close_commit_turn(&root, node.as_str(), &start, head_after.as_deref())
             })
             .await
             .unwrap_or_default();
@@ -138,12 +133,14 @@ fn left_uncommitted(copy: &camino::Utf8Path) -> bool {
 fn close_commit_turn(
     root: &camino::Utf8Path,
     node: &str,
-    head_before: Option<&str>,
+    start: &crate::git::TurnStart,
     head_after: Option<&str>,
 ) -> (Vec<String>, bool) {
-    let commits = crate::git::commits_since(root, head_before, head_after);
-    if commits.is_empty() && head_before != head_after {
-        tracing::warn!("commit turn {node} moved HEAD but listed no commits");
+    let commits = crate::git::commits_made(root, start, head_after);
+    if commits.is_empty()
+        && head_after.is_some_and(|head| !start.tips.iter().any(|tip| tip == head))
+    {
+        tracing::warn!("commit turn {node} moved HEAD to a new commit but listed no commits");
     }
     (commits, discard_turn_work(root))
 }
@@ -173,10 +170,11 @@ mod tests {
     fn closing_a_clean_turn_lists_its_commits_oldest_first() {
         let (_tmp, root) = temp_repo();
         let before = commit(&root, "a.txt", "1", "init");
+        let start = crate::git::turn_start(&root, Some(&before));
         let first = commit(&root, "a.txt", "2", "feat: one");
         let second = commit(&root, "b.txt", "x", "feat: two");
 
-        let (commits, reset) = close_commit_turn(&root, "node", Some(&before), Some(&second));
+        let (commits, reset) = close_commit_turn(&root, "node", &start, Some(&second));
         assert_eq!(commits, [first, second]);
         assert!(!reset);
     }
@@ -185,7 +183,8 @@ mod tests {
     fn closing_a_turn_that_changed_nothing_records_nothing() {
         let (_tmp, root) = temp_repo();
         let head = commit(&root, "a.txt", "1", "init");
-        let (commits, reset) = close_commit_turn(&root, "node", Some(&head), Some(&head));
+        let start = crate::git::turn_start(&root, Some(&head));
+        let (commits, reset) = close_commit_turn(&root, "node", &start, Some(&head));
         assert!(commits.is_empty());
         assert!(!reset);
     }
@@ -195,6 +194,7 @@ mod tests {
         let (_tmp, root) = temp_repo();
         let base = commit(&root, "a.txt", "1", "init");
         let before = commit(&root, "a.txt", "2", "feat: one");
+        let start = crate::git::turn_start(&root, Some(&before));
         std::fs::write(root.join("a.txt"), "3").unwrap();
         git(
             &root,
@@ -203,7 +203,7 @@ mod tests {
         let amended = git(&root, &["rev-parse", "HEAD"]);
         assert_ne!(amended, before);
 
-        let (commits, _) = close_commit_turn(&root, "node", Some(&before), Some(&amended));
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&amended));
         assert_eq!(commits, [amended]);
         assert_eq!(git(&root, &["rev-parse", "HEAD~1"]), base);
     }
@@ -236,10 +236,11 @@ mod tests {
     fn closing_a_dirty_turn_discards_tracked_and_untracked_leftovers() {
         let (_tmp, root) = temp_repo();
         let before = commit(&root, "a.txt", "1", "init");
+        let start = crate::git::turn_start(&root, Some(&before));
         std::fs::write(root.join("a.txt"), "changed").unwrap();
         std::fs::write(root.join("new.txt"), "untracked").unwrap();
 
-        let (commits, reset) = close_commit_turn(&root, "node-7", Some(&before), Some(&before));
+        let (commits, reset) = close_commit_turn(&root, "node-7", &start, Some(&before));
         assert!(commits.is_empty());
         assert!(reset);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "1");
@@ -253,13 +254,14 @@ mod tests {
     fn closing_a_turn_that_committed_keeps_the_commit_and_discards_the_rest() {
         let (_tmp, root) = temp_repo();
         let before = commit(&root, "a.txt", "1", "init");
+        let start = crate::git::turn_start(&root, Some(&before));
         std::fs::write(root.join("a.txt"), "2").unwrap();
         git(&root, &["commit", "-q", "-a", "-m", "feat: one"]);
         let after = git(&root, &["rev-parse", "HEAD"]);
         std::fs::write(root.join("a.txt"), "3").unwrap();
         std::fs::write(root.join("new.txt"), "untracked").unwrap();
 
-        let (commits, reset) = close_commit_turn(&root, "node", Some(&before), Some(&after));
+        let (commits, reset) = close_commit_turn(&root, "node", &start, Some(&after));
         assert_eq!(commits, std::slice::from_ref(&after));
         assert!(reset);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "2");
@@ -273,9 +275,10 @@ mod tests {
         use crate::conversation::NodeStatus;
         let (_tmp, root) = temp_repo();
         let before = commit(&root, "a.txt", "1", "init");
+        let start = crate::git::turn_start(&root, Some(&before));
         let made = commit(&root, "a.txt", "2", "feat: one");
 
-        let (commits, _) = close_commit_turn(&root, "node", Some(&before), Some(&made));
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&made));
         let (status, error) = crate::conversation::metadata::cut_short_outcome("", &commits);
         assert_eq!(commits, [made]);
         assert_eq!(status, NodeStatus::Cancelled);
@@ -285,9 +288,56 @@ mod tests {
     #[test]
     fn closing_the_first_commit_of_a_repository_lists_it() {
         let (_tmp, root) = temp_repo();
+        let start = crate::git::turn_start(&root, None);
         let first = commit(&root, "a.txt", "1", "init");
-        let (commits, _) = close_commit_turn(&root, "node", None, Some(&first));
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&first));
         assert_eq!(commits, [first]);
+    }
+
+    #[test]
+    fn closing_records_the_commits_made_on_another_branch_after_switching_back() {
+        let (_tmp, root) = temp_repo();
+        let before = commit(&root, "a.txt", "1", "init");
+        let start = crate::git::turn_start(&root, Some(&before));
+        git(&root, &["switch", "-qc", "topic"]);
+        let first = commit(&root, "b.txt", "1", "feat: one");
+        let second = commit(&root, "b.txt", "2", "feat: two");
+        git(&root, &["switch", "-q", start.branch.as_deref().unwrap()]);
+
+        let (commits, reset) = close_commit_turn(&root, "node", &start, Some(&before));
+        assert_eq!(commits, [first, second]);
+        assert!(!reset);
+    }
+
+    #[test]
+    fn closing_on_an_older_branch_records_only_the_turns_commits() {
+        let (_tmp, root) = temp_repo();
+        let base = commit(&root, "a.txt", "1", "init");
+        let main = crate::git::current_branch(&root).unwrap();
+        git(&root, &["switch", "-qc", "topic"]);
+        commit(&root, "b.txt", "1", "feat: older");
+        git(&root, &["switch", "-q", &main]);
+        let start = crate::git::turn_start(&root, Some(&base));
+        git(&root, &["switch", "-q", "topic"]);
+        let made = commit(&root, "b.txt", "2", "feat: made");
+
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&made));
+        assert_eq!(commits, [made]);
+    }
+
+    #[test]
+    fn switching_to_an_older_branch_without_committing_records_nothing() {
+        let (_tmp, root) = temp_repo();
+        let base = commit(&root, "a.txt", "1", "init");
+        let main = crate::git::current_branch(&root).unwrap();
+        git(&root, &["switch", "-qc", "topic"]);
+        let older = commit(&root, "b.txt", "1", "feat: older");
+        git(&root, &["switch", "-q", &main]);
+        let start = crate::git::turn_start(&root, Some(&base));
+        git(&root, &["switch", "-q", "topic"]);
+
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&older));
+        assert!(commits.is_empty());
     }
 
     /// A repository with a commit, and a knowledge entry staged for it.

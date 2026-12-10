@@ -8,7 +8,14 @@ const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""},"disableAllHooks"
 
 /// The knowledge tool is the one writer of the knowledge base: it keeps each entry in the
 /// formatter's layout and stages each change. `Edit(path)` covers every tool that writes a file.
-const DENIED_EDITS: &str = "Edit(docs/knowledge/**)";
+/// A worktree builds from cold into a target directory of its own, and commits Explorer does
+/// not watch: turns switch branches in the repository instead. The `Bash` rule is a speed
+/// bump, since a shell finds other ways to run the same command.
+const DENIED_TOOLS: [&str; 3] = [
+    "Edit(docs/knowledge/**)",
+    "EnterWorktree",
+    "Bash(git worktree add:*)",
+];
 
 /// How often the steering task looks for a message the user sent while the CLI works.
 const STEERING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -347,7 +354,8 @@ fn arguments(config: &Run<'_>, resume: Resume<'_>) -> Vec<String> {
         r#"{"mcpServers":{}}"#.to_string()
     } else {
         // The flag takes every argument after it for another rule, so another flag follows.
-        args.extend(["--disallowedTools", DENIED_EDITS].map(str::to_string));
+        args.push("--disallowedTools".to_string());
+        args.extend(DENIED_TOOLS.map(str::to_string));
         config
             .mcp
             .claude_config(config.root, config.privileged_socket, config.knowledge)
@@ -743,8 +751,11 @@ mod tests {
         let denied = rights.iter().position(|arg| arg == "--disallowedTools");
         let denied = denied.expect("every run denies edits of the knowledge base");
         assert_eq!(rights[denied + 1], "Edit(docs/knowledge/**)");
+        // Worktrees build in a cold target directory of their own.
+        assert_eq!(rights[denied + 2], "EnterWorktree");
+        assert_eq!(rights[denied + 3], "Bash(git worktree add:*)");
         // The flag takes every argument after it for another rule, so a flag follows.
-        assert!(rights[denied + 2].starts_with("--"), "{:?}", rights);
+        assert!(rights[denied + 4].starts_with("--"), "{:?}", rights);
         assert!(forked.contains("--resume abc --fork-session --disallowedTools"));
         assert!(forked.ends_with("--strict-mcp-config"));
         assert!(forked.contains("--append-system-prompt SYSTEM"));

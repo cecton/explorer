@@ -120,8 +120,7 @@ impl ConversationTreeComponent {
                 &node_dir,
                 &session,
                 &root,
-                meta.head_before,
-                meta.head_after,
+                meta.commits,
                 &backend,
                 &main_tx,
             )

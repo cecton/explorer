@@ -8,7 +8,6 @@ pub struct Metadata {
     pub effort: Option<String>,
     pub created: Option<String>,
     pub status: Option<crate::conversation::NodeStatus>,
-    pub head_before: Option<String>,
     pub head_after: Option<String>,
     pub commits: Vec<String>,
     pub scratch_reset: bool,
@@ -87,7 +86,6 @@ impl Metadata {
                 "effort" => meta.effort = Some(value.to_string()),
                 "created" => meta.created = Some(value.to_string()),
                 "status" => meta.status = NodeStatus::parse(value),
-                "head-before" => meta.head_before = Some(value.to_string()),
                 "head-after" => meta.head_after = Some(value.to_string()),
                 "commits" => {
                     meta.commits = value.split_whitespace().map(str::to_string).collect();
@@ -131,7 +129,6 @@ impl Metadata {
         push("effort", self.effort.as_deref());
         push("created", self.created.as_deref());
         push("status", self.status.map(NodeStatus::as_str));
-        push("head-before", self.head_before.as_deref());
         push("head-after", self.head_after.as_deref());
         push("commits", (!commits.is_empty()).then_some(commits.as_str()));
         push("scratch-reset", self.scratch_reset.then_some("true"));
@@ -220,7 +217,6 @@ mod tests {
             effort: Some("high".into()),
             created: Some("2026-10-05T14:32:07Z".into()),
             status: Some(NodeStatus::Done),
-            head_before: Some("aaaa".into()),
             head_after: Some("bbbb".into()),
             commits: vec!["bbbb".into(), "cccc".into()],
             scratch_reset: true,

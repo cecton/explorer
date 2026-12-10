@@ -100,6 +100,7 @@ mod tests {
             node_dir: node_dir.clone(),
             ancestor_dirs: Vec::new(),
             parent_head: None,
+            start: crate::git::turn_start(&root, Some(&head)),
             head: Some(head),
             root: root.clone(),
             workspace: (mode == Mode::Feedback)

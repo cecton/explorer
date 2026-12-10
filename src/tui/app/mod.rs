@@ -273,11 +273,9 @@ fn stop_running_turns(state: &crate::tui::state::AppState) {
         handle.cancel();
         let reply = handle.live.lock().reply.clone();
         let commits = match handle.mode {
-            Mode::Commit => crate::git::commits_since(
-                &state.root,
-                handle.head_before.as_deref(),
-                head_now.as_deref(),
-            ),
+            Mode::Commit => {
+                crate::git::commits_made(&state.root, &handle.start, head_now.as_deref())
+            }
             Mode::Feedback => Vec::new(),
         };
         let mut tree = state.conversations.write();

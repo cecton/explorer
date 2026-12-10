@@ -100,21 +100,20 @@ pub async fn title_todo(
 }
 
 /// Writes the title and summary of a node from its prompt, reply and commits.
-#[allow(clippy::too_many_arguments)]
 pub async fn retitle(
     node: &crate::conversation::NodeId,
     node_dir: &camino::Utf8Path,
     session: &str,
     root: &camino::Utf8Path,
-    head_before: Option<String>,
-    head_after: Option<String>,
+    mut commits: Vec<String>,
     backend: &crate::agent::Backend,
     main_tx: &crate::signal::MainTx,
 ) {
     let root = root.to_path_buf();
-    let commits = tokio::task::spawn_blocking(move || match (head_before, head_after) {
-        (Some(before), Some(after)) => crate::git::log_oneline(&root, &before, &after, COMMITS_MAX),
-        _ => Vec::new(),
+    let commits = tokio::task::spawn_blocking(move || {
+        commits.reverse();
+        commits.truncate(COMMITS_MAX);
+        crate::git::oneline_of(&root, &commits)
     })
     .await
     .unwrap_or_default();

@@ -87,8 +87,8 @@ pub struct TurnHandle {
     /// Set once the turn's copy is made, or can no longer be: until then the walk over the
     /// repository it is doing reads the tree as it is.
     copied: Arc<AtomicBool>,
-    /// HEAD when the prompt was sent: what a commit turn's commits are counted from.
-    pub head_before: Option<String>,
+    /// What a commit turn's commits are told apart from.
+    pub start: crate::git::TurnStart,
     cancel: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -121,7 +121,7 @@ impl TurnHandle {
             mode,
             claim: Claim::Exclusive,
             copied: Arc::new(AtomicBool::new(true)),
-            head_before: None,
+            start: crate::git::TurnStart::default(),
             cancel: Arc::new(cancel),
         }
     }
@@ -151,6 +151,9 @@ pub struct TurnRequest {
     pub parent_head: Option<String>,
     /// HEAD when this prompt was sent.
     pub head: Option<String>,
+    /// The branch tips when a commit turn's prompt was sent, which its commits are told
+    /// apart from; empty for any other turn.
+    pub start: crate::git::TurnStart,
     pub root: camino::Utf8PathBuf,
     /// What a feedback turn with tools does about the repository; `None` for any other turn.
     pub workspace: Option<crate::agent::workspace::Plan>,
@@ -299,7 +302,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         mode: request.mode,
         claim,
         copied: Arc::clone(&copied),
-        head_before: request.head.clone(),
+        start: request.start.clone(),
         cancel: Arc::new(cancel_tx),
     };
     // Before the handle leaves, so a window that mirrors the turn in its first frame
@@ -382,10 +385,16 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         // The markdown a commit turn committed is formatted into its newest commit.
         if request.mode == Mode::Commit {
             let root = request.root.clone();
+            let start = request.start.clone();
             let before = request.head.clone();
             let after = head_after.clone();
             let amended = tokio::task::spawn_blocking(move || {
-                crate::markdown_format::format_committed(&root, before.as_deref(), after.as_deref())
+                crate::markdown_format::format_committed(
+                    &root,
+                    &start,
+                    before.as_deref(),
+                    after.as_deref(),
+                )
             })
             .await
             .unwrap_or(false);
@@ -446,8 +455,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
                 &request.node_dir,
                 &request.session,
                 &request.root,
-                request.head.clone(),
-                head_after.clone(),
+                commits.clone(),
                 backend,
                 &main_tx,
             )
@@ -988,6 +996,7 @@ mod tests {
                 ancestor_dirs: Vec::new(),
                 parent_head: None,
                 head: None,
+                start: crate::git::TurnStart::default(),
                 root: camino::Utf8PathBuf::new(),
                 workspace: None,
                 repo: None,
