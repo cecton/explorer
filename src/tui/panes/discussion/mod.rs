@@ -137,7 +137,6 @@ impl DiscussionComponent {
     pub(crate) fn show(state: &mut crate::tui::state::AppState, id: usize) {
         use crate::tui::pane_manager::Window;
         crate::tui::focus::focus_window(state, Window::Discussion(id));
-        state.mark_session_dirty();
     }
 
     /// Runs the prompt of `node` again as a new sibling, with the model `spec`, and

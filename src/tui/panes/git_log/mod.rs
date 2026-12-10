@@ -128,8 +128,8 @@ impl GitLogPaneComponent {
     }
 
     /// Opens a git log window showing the history starting at `hash`: a new one, unless a
-    /// window already sits on that exact commit, which is moved after the focused column and
-    /// focused, its content untouched.
+    /// window already sits on that exact commit, which is focused and, when the view does not
+    /// show it, brought after the focused column with its content untouched.
     pub(crate) fn open_log_at_commit(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
@@ -166,7 +166,6 @@ impl GitLogPaneComponent {
         if let Some(source) = fresh {
             Self::reload_log(state.repo.clone(), main_tx, id, &source);
         }
-        state.mark_session_dirty();
     }
 
     pub(crate) fn reload_log(

@@ -1,5 +1,6 @@
-/// Focuses `window`: opens it after the focused column, or scrolls to it when it is already
-/// open (`push_window`), tells a terminal it lost or gained focus, and applies the grab rule.
+/// Focuses `window`: opens it after the focused column, or brings it there when it is open
+/// off screen (`push_window`), tells a terminal it lost or gained focus, and applies the grab
+/// rule. The stack may have changed, so the session is marked dirty.
 pub(crate) fn focus_window(
     state: &mut crate::tui::state::AppState,
     window: crate::tui::pane_manager::Window,
@@ -9,6 +10,7 @@ pub(crate) fn focus_window(
     state.pane_manager.set_focus(window);
     notify_terminal_focus_change(state, old, Some(window));
     sync_terminal_grabbed(state);
+    state.mark_session_dirty();
 }
 
 /// The focus half of a stack change the caller already made (`focus_along`,

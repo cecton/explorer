@@ -222,7 +222,6 @@ impl TodoComponent {
             id
         });
         crate::tui::focus::focus_window(state, Window::Todo(id));
-        state.mark_session_dirty();
         id
     }
 

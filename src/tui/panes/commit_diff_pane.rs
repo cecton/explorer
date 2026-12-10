@@ -205,7 +205,6 @@ impl CommitDiffPaneComponent {
         use crate::tui::pane_manager::Window;
         Self::load(state, main_tx, id, summary);
         crate::tui::focus::focus_window(state, Window::CommitDiff(id));
-        state.mark_session_dirty();
     }
 
     /// Starts loading the diff of `id` unless it is loaded or loading already.

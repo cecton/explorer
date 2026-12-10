@@ -135,7 +135,6 @@ pub(super) fn handle(
                     },
                 );
                 crate::tui::focus::focus_window(state, Window::GitLog(id));
-                state.mark_session_dirty();
                 let main_tx = global_data.main_thread_channel_sender.clone();
                 GitLogPaneComponent::reload_log(state.repo.clone(), main_tx, id, &source);
                 return Ok(EventPropagation::ConsumedRender);

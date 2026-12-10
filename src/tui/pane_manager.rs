@@ -129,9 +129,10 @@ pub struct PaneManager {
     /// moved to a column before the next layout runs.
     surface_rows: u16,
     surface_cols: u16,
-    /// The pane a window was opened from, as `(opened, opened_from)`, until focus moves or that
-    /// pane leaves the stack. Closing `opened` while it still has the focus goes back there; a
-    /// move elsewhere through `set_focus` forgets it, so a later close follows the slot rule.
+    /// The pane a window was opened or brought from, as `(opened, opened_from)`, until focus
+    /// moves or that pane leaves the stack. Closing `opened` while it still has the focus goes
+    /// back there; a move elsewhere through `set_focus` forgets it, so a later close follows the
+    /// slot rule.
     return_focus: Option<(Window, Window)>,
     /// The panes of the last `relayout`, empty until the first one.
     visible: Vec<PaneSlot>,
@@ -149,16 +150,27 @@ impl PaneManager {
     /// focused column was the last visible one the view slides one column right to show it.
     /// With nothing focused it comes to `view_start`, the top of the leftmost visible column.
     ///
-    /// A window already open keeps its place, chosen by the user, and the view scrolls to it
-    /// instead. It was not opened from the focused pane, so closing it does not return there.
+    /// A window already open that the view shows keeps its place; the caller moves focus to
+    /// it. One off screen leaves its place and opens after the focused column like a new
+    /// window, keeping its state: the stack's order follows what the user asks to see, it is
+    /// not preserved.
     pub fn push_window(&mut self, window: Window) {
         if self.focused_window.as_ref() == Some(&window) && self.window_stack.contains(&window) {
             return;
         }
         if let Some(pos) = self.window_stack.iter().position(|w| w == &window) {
-            self.return_focus = None;
-            self.reveal(pos);
-            return;
+            let shown = self
+                .drawn_range(self.view_start)
+                .is_some_and(|(first, end)| first <= pos && pos < end);
+            if shown {
+                self.return_focus = None;
+                return;
+            }
+            self.window_stack.remove(pos);
+            if pos < self.view_start {
+                self.view_start -= 1;
+            }
+            self.clamp_view_start();
         }
         let focused = self
             .focused_window
@@ -220,7 +232,7 @@ impl PaneManager {
     }
 
     /// Removes `window` from the stack entirely. Focus falls on the pane `window` was opened
-    /// from when it still has focus and focus has not moved since it was opened; otherwise on
+    /// or brought from when it still has focus and focus has not moved since; otherwise on
     /// the window that takes its place rather than on the front of the stack: the front can be
     /// scrolled out of view. When focus moves, the view scrolls to show it.
     pub fn remove_window(&mut self, window: &Window) {
@@ -304,7 +316,8 @@ impl PaneManager {
     ///
     /// A terminal closing gives back the preview it replaced, and that preview can be open
     /// elsewhere in the stack: it moves into `old`'s slot and keeps its own state, where
-    /// `push_window` would only scroll to it and leave it elsewhere.
+    /// `push_window` would leave it elsewhere when the view shows it, or bring it after the
+    /// focused column instead.
     pub fn replace_window(&mut self, old: &Window, new: Window) {
         let Some(pos) = self.window_stack.iter().position(|w| w == old) else {
             return;
@@ -480,9 +493,9 @@ impl PaneManager {
 
     /// Scrolls the view so the window at `pos` is on screen, if it is not already.
     ///
-    /// A window past the right edge brings its column to the right edge and a window past the
-    /// left one puts its column at the left edge: the view slides by whole columns rather
-    /// than jumping.
+    /// A window past the right edge scrolls the view as little as it takes to draw its column,
+    /// and a window past the left one puts its column at the left edge: the view slides by
+    /// whole columns rather than jumping.
     fn reveal(&mut self, pos: usize) {
         let columns = self.columns();
         let Some(view) = columns
@@ -494,39 +507,25 @@ impl PaneManager {
         let Some(target) = columns.iter().rposition(|(start, _)| *start <= pos) else {
             return;
         };
-        let visible = self.visible_columns();
-        if target >= view && target < view + visible {
+        let draws = |start: usize| {
+            self.drawn_range(start)
+                .is_some_and(|(first, end)| first <= pos && pos < end)
+        };
+        if target >= view && draws(self.view_start) {
             return;
         }
-        if target > view {
-            let first = (target + 1).saturating_sub(visible).max(view);
-            let last = columns.len().saturating_sub(visible);
-            self.view_start = columns[first.min(last).min(target)].0;
+        // How many columns a view draws depends on where it starts (`MAX_PANES` counts the
+        // panes from there), so the right edge is found by trying each start, nearest first.
+        // The target's own column always draws it, which ends the search.
+        self.view_start = if target > view {
+            columns[view..=target]
+                .iter()
+                .map(|(start, _)| *start)
+                .find(|start| draws(*start))
+                .unwrap_or(columns[target].0)
         } else {
-            self.view_start = columns[target].0;
-        }
-    }
-
-    /// How many columns the view shows at once: the surface's column count, minus any column
-    /// `MAX_PANES` leaves out of the frame. Counted from `view_start`, exactly as `layout`
-    /// counts it, so where `reveal` puts the view is always a column it draws.
-    fn visible_columns(&self) -> usize {
-        let cols = self.surface_column_count();
-        let mut shown = 0;
-        let mut panes = 0;
-        for (_, count) in self
-            .columns()
-            .into_iter()
-            .filter(|(start, _)| *start >= self.view_start)
-            .take(cols)
-        {
-            if shown > 0 && panes + count > MAX_PANES {
-                break;
-            }
-            panes += count;
-            shown += 1;
-        }
-        shown.max(1)
+            columns[target].0
+        };
     }
 
     /// The stack positions a view at `start` draws, from `start` to one past its last pane,
@@ -1635,11 +1634,23 @@ mod tests {
         ];
         assert_eq!(manager.window_stack, opened);
 
-        manager.push_window(Window::Terminal(0));
+        manager.relayout(size(80, 24));
 
+        manager.push_window(Window::Terminal(2));
         assert_eq!(
             manager.window_stack, opened,
-            "an open window keeps its place"
+            "a shown window keeps its place"
+        );
+
+        manager.push_window(Window::Terminal(0));
+        assert_eq!(
+            manager.window_stack,
+            vec![
+                Window::Terminal(0),
+                Window::Terminal(2),
+                Window::Terminal(1),
+            ],
+            "an off-screen window comes to the view start"
         );
     }
 
@@ -1665,8 +1676,36 @@ mod tests {
         );
     }
 
+    /// Only the window's place in the stack moves: its `window_states` entry, scroll and size,
+    /// comes along unchanged.
     #[test]
-    fn push_window_scrolls_to_an_existing_window_without_moving_it() {
+    fn push_window_keeps_the_state_of_a_brought_window() {
+        let stack = [
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+            Window::Terminal(3),
+        ];
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, PaneSize::Full);
+        manager.relayout(size(80, 24));
+        let brought = manager.window_states.get_mut(&Window::Terminal(3)).unwrap();
+        brought.scroll.offset = 7;
+        brought.page_width = 42;
+        brought.pane_size = PaneSize::Half;
+        manager.focused_window = Some(Window::Terminal(0));
+
+        manager.push_window(Window::Terminal(3));
+
+        assert_eq!(manager.window_stack[1], Window::Terminal(3));
+        let state = &manager.window_states[&Window::Terminal(3)];
+        assert_eq!(state.scroll.offset, 7);
+        assert_eq!(state.page_width, 42);
+        assert_eq!(state.pane_size, PaneSize::Half);
+    }
+
+    #[test]
+    fn push_window_brings_an_off_screen_window_after_the_focused_column() {
         let stack = [
             Window::Terminal(0),
             Window::Terminal(1),
@@ -1681,8 +1720,30 @@ mod tests {
 
         manager.push_window(Window::Terminal(3));
 
-        assert_eq!(manager.window_stack, stack.to_vec());
-        assert_eq!(manager.view_start(), 3, "the view scrolls to the window");
+        assert_eq!(
+            manager.window_stack,
+            vec![
+                Window::Terminal(0),
+                Window::Terminal(1),
+                Window::Terminal(3),
+                Window::Terminal(2),
+            ]
+        );
+        assert_eq!(manager.view_start(), 2, "the view shows the brought window");
+
+        manager.focused_window = Some(Window::Terminal(3));
+        manager.push_window(Window::Terminal(0));
+
+        assert_eq!(
+            manager.window_stack,
+            vec![
+                Window::Terminal(1),
+                Window::Terminal(3),
+                Window::Terminal(0),
+                Window::Terminal(2),
+            ]
+        );
+        assert_eq!(manager.view_start(), 2);
     }
 
     #[test]
@@ -1883,7 +1944,7 @@ mod tests {
     }
 
     #[test]
-    fn focusing_an_open_window_does_not_make_closing_it_return_focus() {
+    fn closing_a_brought_window_returns_focus_to_where_it_was_brought() {
         let mut manager = make_manager(&[
             Window::Terminal(0),
             Window::Terminal(1),
@@ -1893,6 +1954,26 @@ mod tests {
         manager.focused_window = Some(Window::Terminal(0));
         manager.push_window(Window::Terminal(1));
         manager.set_focus(Window::Terminal(1));
+
+        manager.remove_window(&Window::Terminal(1));
+
+        assert_eq!(manager.focused_window, Some(Window::Terminal(0)));
+    }
+
+    #[test]
+    fn focusing_a_shown_window_does_not_make_closing_it_return_focus() {
+        let stack = [
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ];
+        let mut manager = make_manager(&stack);
+        manager.relayout(size(200, 24));
+        manager.focused_window = Some(Window::Terminal(0));
+        manager.push_window(Window::Terminal(1));
+        manager.set_focus(Window::Terminal(1));
+
+        assert_eq!(manager.window_stack, stack.to_vec());
 
         manager.remove_window(&Window::Terminal(1));
 
@@ -2040,8 +2121,8 @@ mod tests {
         manager.push_window(Window::Terminal(1));
         manager.push_window(Window::Terminal(2));
         manager.push_window(Window::FilePreview(FileKey::default()));
-        // push_window places each new window at the front, so reverse to the
-        // desired order before setting focus.
+        // Set the stack directly: the test needs this exact order whatever
+        // push_window chose.
         manager.window_stack = vec![
             Window::Terminal(1),
             Window::Terminal(2),
@@ -2353,6 +2434,31 @@ mod tests {
             manager.window_stack.len() > slots.len(),
             "the rest of the stack stays open behind the view"
         );
+    }
+
+    /// `reveal` counts the columns a view draws from the view it lands on, not from the one it
+    /// leaves: quarter columns on the right fill `MAX_PANES` in fewer columns than full ones on
+    /// the left, so the target column must still be drawn once the view has moved.
+    #[test]
+    fn reveal_draws_its_target_when_max_panes_shortens_the_new_view() {
+        let stack: Vec<Window> = (0..30).map(Window::Terminal).collect();
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, PaneSize::Quarter);
+        for window in &stack[..2] {
+            manager.window_states.get_mut(window).unwrap().pane_size = PaneSize::Full;
+        }
+        manager.relayout(size(500, 40));
+        assert_eq!(manager.view_start(), 0);
+
+        manager.reveal(18);
+
+        let (first, end) = manager.drawn_range(manager.view_start()).unwrap();
+        assert!(
+            first <= 18 && 18 < end,
+            "the view at {} draws {first}..{end}",
+            manager.view_start()
+        );
+        assert_eq!(manager.view_start(), 6, "the smallest scroll that draws it");
     }
 
     /// `MAX_PANES` can leave the column focus is in out of a frame near the end of a long
