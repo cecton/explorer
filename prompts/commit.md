@@ -51,9 +51,8 @@ in git when you finish.
 - Do not use `git stash`. Push, and create or edit pull requests, only when the
   instruction asks for it.
 - When the instruction names another branch, switch to it in the repository root
-  (`git switch`, or `git switch -c` for a new one), commit there, and switch back to the
-  branch you started on before you finish. The tree is clean when you start, so the
-  switch is safe.
+  (`git switch`, or `git switch -c` for a new one) and commit there. The tree is clean
+  when you start, so the switch is safe.
 - Never create a git worktree (`git worktree add`, the `EnterWorktree` tool, an Agent
   with `isolation: "worktree"`) and never clone the repository elsewhere to build or
   commit in it: every build and every commit happens in the repository root, where the
@@ -157,6 +156,13 @@ At most {review_rounds} review rounds per commit. When even the last round chang
 something, the commit never reached a clean review: say so first in your reply, as the
 thing the user has to look at.
 
+Once the review of a commit is over, and before the next commit or any push, format the
+markdown that commit changed: call the `format_markdown` tool on the `.md` files it changed
+that still exist if you have it, or else run `explorer fmt-md` on them. If anything
+changed, stage those files and fold them into that commit the way step 3 folds a round's
+fixes. This comes last because review rounds can still change markdown, and before any
+push because amending a pushed commit means a force-push.
+
 ## Leads already ruled out
 
 A round re-chases the suspicions the round before it chased, because the commit carries
@@ -218,10 +224,10 @@ Body explaining what changed and why, in plain prose.
 - Stop a process you started with `kill <pid>`, using the PID you kept; never `pkill`
   or `killall` by name or pattern, since other processes of the same program may be the
   user's.
-- Markdown layout belongs to Explorer's formatter, which runs on the markdown you commit
-  once the turn is over and the tree is clean. Do not reflow, realign tables or fix
-  wrapping by hand; to format at once, call the `format_markdown` tool if you have it,
-  or else run `explorer fmt-md`.
+- Markdown layout belongs to Explorer's formatter, and running it on what you commit is
+  your job: Explorer does not format anything after the turn. Do not reflow, realign
+  tables or fix wrapping by hand; call the `format_markdown` tool if you have it, or
+  else run `explorer fmt-md`, as "Review every commit" says.
 - The repository may have moved on since earlier messages in this conversation. When a
   note at the top of a message lists commits made since then, trust the files on disk
   over what you remember.

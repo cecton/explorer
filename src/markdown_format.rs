@@ -1,4 +1,4 @@
-//! The markdown formatter behind `fmt-md`, the `format_markdown` tool and commit turns.
+//! The markdown formatter behind `fmt-md`, the `format_markdown` tool and the knowledge store.
 
 /// Directories (relative to the repository root) whose markdown is not ours to format.
 const EXCLUDED: [&str; 3] = ["vendor", "target", "tests/fixtures"];
@@ -87,55 +87,6 @@ fn format_files(
         changed.push(relative.clone());
     }
     Ok(changed)
-}
-
-/// The empty tree: the base of a repository that had no commit before the turn.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-/// Amends the markdown a commit turn committed into HEAD; skipped while the tree is dirty,
-/// when HEAD left the branch the turn started on, and when HEAD was pushed, since amending
-/// it would rewrite what the remote holds.
-pub fn format_committed(
-    root: &camino::Utf8Path,
-    start: &crate::git::TurnStart,
-    before: Option<&str>,
-    after: Option<&str>,
-) -> bool {
-    let Some(after) = after else {
-        return false;
-    };
-    if before == Some(after) {
-        return false;
-    }
-    let before = before.unwrap_or(EMPTY_TREE);
-    let result = (|| {
-        if !crate::git::status_short(root)?.trim().is_empty() {
-            return Ok(false);
-        }
-        let branch = crate::git::current_branch(root);
-        if branch != start.branch {
-            tracing::warn!(
-                "the turn ended on {} instead of {}: its markdown is left as committed",
-                branch.as_deref().unwrap_or("a detached HEAD"),
-                start.branch.as_deref().unwrap_or("a detached HEAD"),
-            );
-            return Ok(false);
-        }
-        if crate::git::is_pushed(root, after)? {
-            tracing::warn!("{after} is already pushed: the turn's markdown is left as committed");
-            return Ok(false);
-        }
-        let files = crate::git::files_changed_between(root, before, after)?;
-        if format_files(root, &files)?.is_empty() {
-            return Ok(false);
-        }
-        crate::git::amend_all(root)?;
-        Ok::<_, String>(true)
-    })();
-    result.unwrap_or_else(|error| {
-        tracing::warn!("cannot format the markdown of the turn: {error}");
-        false
-    })
 }
 
 #[cfg(test)]
@@ -287,97 +238,6 @@ mod tests {
             expand_directories(root, vec![camino::Utf8PathBuf::from("a[1]")]).unwrap(),
             [camino::Utf8PathBuf::from("a[1]/x.md")]
         );
-    }
-
-    #[test]
-    fn formats_what_a_turn_committed_into_its_newest_commit() {
-        let (_tmp, root) = temp_repo();
-        let root = root.as_path();
-        std::fs::write(root.join("a.txt"), "1").unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-qm", "init"]);
-        let before = git(root, &["rev-parse", "HEAD"]);
-        let start = crate::git::turn_start(root, Some(&before));
-
-        std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n|1|2|\n").unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-qm", "docs: table"]);
-        let after = git(root, &["rev-parse", "HEAD"]);
-
-        assert!(format_committed(root, &start, Some(&before), Some(&after)));
-        assert_ne!(git(root, &["rev-parse", "HEAD"]), after);
-        assert_eq!(git(root, &["log", "-1", "--format=%s"]), "docs: table");
-        assert!(git(root, &["status", "--short"]).is_empty());
-        let head = git(root, &["rev-parse", "HEAD"]);
-        assert!(!format_committed(root, &start, Some(&before), Some(&head)));
-    }
-
-    /// A turn whose markdown is unformatted, committed on `branch` from a start on the
-    /// default branch: the start and the HEAD before and after the commit.
-    fn unformatted_commit_on(
-        root: &camino::Utf8Path,
-        branch: Option<&str>,
-    ) -> (crate::git::TurnStart, String, String) {
-        std::fs::write(root.join("a.txt"), "1").unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-qm", "init"]);
-        let before = git(root, &["rev-parse", "HEAD"]);
-        let start = crate::git::turn_start(root, Some(&before));
-        if let Some(branch) = branch {
-            git(root, &["switch", "-qc", branch]);
-        }
-        std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n|1|2|\n").unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-qm", "docs: table"]);
-        let after = git(root, &["rev-parse", "HEAD"]);
-        (start, before, after)
-    }
-
-    #[test]
-    fn a_turn_that_ends_on_another_branch_is_not_amended() {
-        let (_tmp, root) = temp_repo();
-        let root = root.as_path();
-        let (start, before, after) = unformatted_commit_on(root, Some("topic"));
-
-        assert!(!format_committed(root, &start, Some(&before), Some(&after)));
-        assert_eq!(git(root, &["rev-parse", "HEAD"]), after);
-        assert_eq!(
-            std::fs::read_to_string(root.join("a.md")).unwrap(),
-            "|a|b|\n|-|-|\n|1|2|\n"
-        );
-    }
-
-    #[test]
-    fn a_pushed_head_is_not_amended() {
-        let (_tmp, root) = temp_repo();
-        let root = root.as_path();
-        let (start, before, after) = unformatted_commit_on(root, None);
-        git(root, &["update-ref", "refs/remotes/origin/topic", &after]);
-
-        assert!(!format_committed(root, &start, Some(&before), Some(&after)));
-        assert_eq!(git(root, &["rev-parse", "HEAD"]), after);
-        assert!(git(root, &["status", "--short"]).is_empty());
-    }
-
-    #[test]
-    fn formats_the_first_commit_of_a_repository_without_commits() {
-        let (_tmp, root) = temp_repo();
-        let root = root.as_path();
-        let start = crate::git::turn_start(root, None);
-        std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n|1|2|\n").unwrap();
-        git(root, &["add", "-A"]);
-        git(root, &["commit", "-qm", "docs: table"]);
-        let after = git(root, &["rev-parse", "HEAD"]);
-
-        assert!(format_committed(root, &start, None, Some(&after)));
-        assert_ne!(git(root, &["rev-parse", "HEAD"]), after);
-        assert_eq!(git(root, &["log", "-1", "--format=%s"]), "docs: table");
-        assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), "1");
-        assert_eq!(
-            std::fs::read_to_string(root.join("a.md")).unwrap(),
-            "| a | b |\n| - | - |\n| 1 | 2 |\n"
-        );
-        assert!(git(root, &["status", "--short"]).is_empty());
     }
 
     #[test]

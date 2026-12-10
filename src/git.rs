@@ -334,8 +334,6 @@ pub fn status_short(root: &camino::Utf8Path) -> Result<String, String> {
 /// its commits are those that no branch and not HEAD held when it started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnStart {
-    /// The branch HEAD is on; `None` when it is detached.
-    pub branch: Option<String>,
     /// HEAD and the tip of every local branch, sorted.
     pub tips: Vec<String>,
 }
@@ -355,18 +353,7 @@ pub fn turn_start(root: &camino::Utf8Path, head: Option<&str>) -> TurnStart {
     tips.extend(head.map(str::to_string));
     tips.sort();
     tips.dedup();
-    TurnStart {
-        branch: current_branch(root),
-        tips,
-    }
-}
-
-/// The branch HEAD is on, unborn included; `None` when it is detached.
-pub fn current_branch(root: &camino::Utf8Path) -> Option<String> {
-    git_output(root, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .ok()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
+    TurnStart { tips }
 }
 
 /// The commits a turn that started at `start` made, oldest first: those reachable from a
@@ -401,32 +388,6 @@ pub fn oneline_of(root: &camino::Utf8Path, ids: &[String]) -> Vec<String> {
     git_output(root, &args)
         .map(|out| out.lines().map(str::to_string).collect())
         .unwrap_or_default()
-}
-
-/// Whether a remote-tracking branch holds `commit`: amending it would make the local branch
-/// diverge from what was pushed.
-pub fn is_pushed(root: &camino::Utf8Path, commit: &str) -> Result<bool, String> {
-    git_output(root, &["branch", "-r", "--contains", commit]).map(|out| !out.trim().is_empty())
-}
-
-/// Repository-relative paths added, copied, modified or renamed from `before` to `after`.
-pub fn files_changed_between(
-    root: &camino::Utf8Path,
-    before: &str,
-    after: &str,
-) -> Result<Vec<camino::Utf8PathBuf>, String> {
-    let listed = git_output(
-        root,
-        &[
-            "diff",
-            "-z",
-            "--name-only",
-            "--diff-filter=ACMR",
-            before,
-            after,
-        ],
-    )?;
-    Ok(nul_separated(&listed))
 }
 
 /// Paths changed since HEAD, untracked included; without a commit, the staged ones.
@@ -488,12 +449,6 @@ fn nul_separated(listed: &str) -> Vec<camino::Utf8PathBuf> {
         .filter(|path| !path.is_empty())
         .map(camino::Utf8PathBuf::from)
         .collect()
-}
-
-/// Stages every change and folds it into HEAD, keeping its message.
-pub fn amend_all(root: &camino::Utf8Path) -> Result<(), String> {
-    git_output(root, &["add", "-A"])?;
-    git_output(root, &["commit", "--amend", "--no-edit", "--allow-empty"]).map(|_| ())
 }
 
 /// Hard-resets tracked files and removes untracked ones. Ignored files are kept.

@@ -390,30 +390,10 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         }
         // Only a commit turn moves HEAD, and only one runs at a time: a feedback turn records
         // the HEAD it read, so a commit landing beside it is not mistaken for its own.
-        let mut head_after = match request.mode {
+        let head_after = match request.mode {
             Mode::Commit => request.repo.as_ref().and_then(crate::git::head_id),
             Mode::Feedback => request.head.clone(),
         };
-        // The markdown a commit turn committed is formatted into its newest commit.
-        if request.mode == Mode::Commit {
-            let root = request.root.clone();
-            let start = request.start.clone();
-            let before = request.head.clone();
-            let after = head_after.clone();
-            let amended = tokio::task::spawn_blocking(move || {
-                crate::markdown_format::format_committed(
-                    &root,
-                    &start,
-                    before.as_deref(),
-                    after.as_deref(),
-                )
-            })
-            .await
-            .unwrap_or(false);
-            if amended {
-                head_after = request.repo.as_ref().and_then(crate::git::head_id);
-            }
-        }
         // Whatever a turn left uncommitted is discarded, however it ended.
         let (commits, reset) = close::close(&request, head_after.clone(), workspace.as_ref()).await;
         if let Some(workspace) = workspace {

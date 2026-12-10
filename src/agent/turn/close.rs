@@ -298,11 +298,12 @@ mod tests {
     fn closing_records_the_commits_made_on_another_branch_after_switching_back() {
         let (_tmp, root) = temp_repo();
         let before = commit(&root, "a.txt", "1", "init");
+        let main = git(&root, &["symbolic-ref", "--short", "HEAD"]);
         let start = crate::git::turn_start(&root, Some(&before));
         git(&root, &["switch", "-qc", "topic"]);
         let first = commit(&root, "b.txt", "1", "feat: one");
         let second = commit(&root, "b.txt", "2", "feat: two");
-        git(&root, &["switch", "-q", start.branch.as_deref().unwrap()]);
+        git(&root, &["switch", "-q", &main]);
 
         let (commits, reset) = close_commit_turn(&root, "node", &start, Some(&before));
         assert_eq!(commits, [first, second]);
@@ -313,7 +314,7 @@ mod tests {
     fn closing_on_an_older_branch_records_only_the_turns_commits() {
         let (_tmp, root) = temp_repo();
         let base = commit(&root, "a.txt", "1", "init");
-        let main = crate::git::current_branch(&root).unwrap();
+        let main = git(&root, &["symbolic-ref", "--short", "HEAD"]);
         git(&root, &["switch", "-qc", "topic"]);
         commit(&root, "b.txt", "1", "feat: older");
         git(&root, &["switch", "-q", &main]);
@@ -329,7 +330,7 @@ mod tests {
     fn switching_to_an_older_branch_without_committing_records_nothing() {
         let (_tmp, root) = temp_repo();
         let base = commit(&root, "a.txt", "1", "init");
-        let main = crate::git::current_branch(&root).unwrap();
+        let main = git(&root, &["symbolic-ref", "--short", "HEAD"]);
         git(&root, &["switch", "-qc", "topic"]);
         let older = commit(&root, "b.txt", "1", "feat: older");
         git(&root, &["switch", "-q", &main]);
