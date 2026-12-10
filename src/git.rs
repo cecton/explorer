@@ -687,7 +687,9 @@ pub fn load_commit_header(
 
 /// The unified diff of commit `id` against its first parent, or against an empty tree for
 /// a root commit, cut into the files it touches. The files come from the tree diff, not
-/// from the text: a path holding ` b/` would split a `diff --git` line wrongly.
+/// from the text: a path holding ` b/` would split a `diff --git` line wrongly. The files
+/// come in path order, compared byte by byte like `git diff`, not in the breadth-first order
+/// of gix's tree walk, which lists a tree's own files before its subdirectories.
 pub fn load_commit_diff(
     repo: &gix::ThreadSafeRepository,
     id: [u8; 20],
@@ -710,9 +712,10 @@ pub fn load_commit_diff(
 
     let mut options = gix::diff::Options::default();
     options.track_rewrites(None);
-    let changes = repo
+    let mut changes = repo
         .diff_tree_to_tree(Some(&parent_tree), Some(&tree), Some(options))
         .map_err(|e| format!("tree diff: {e}"))?;
+    changes.sort_by(|a, b| a.location().cmp(b.location()));
     let algorithm = repo
         .diff_algorithm()
         .map_err(|e| format!("diff algorithm: {e}"))?;
@@ -1172,6 +1175,8 @@ mod tests {
         std::fs::remove_file(root.join("gone.txt")).unwrap();
         std::fs::create_dir(root.join("x b")).unwrap();
         std::fs::write(root.join("x b/y.txt"), "spaced\n").unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/z.txt"), "deep\n").unwrap();
         let head = commit(&root, "new.txt", "fresh\n", "change");
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).expect("open repo");
         let id: [u8; 20] = gix::ObjectId::from_hex(head.as_bytes())
@@ -1184,6 +1189,7 @@ mod tests {
             summary(&diff),
             [
                 ("a.txt", FileStatus::Modified, 2, 1, false),
+                ("dir/z.txt", FileStatus::Added, 1, 0, false),
                 ("gone.txt", FileStatus::Deleted, 0, 1, false),
                 ("img.bin", FileStatus::Added, 0, 0, true),
                 ("new.txt", FileStatus::Added, 1, 0, false),
