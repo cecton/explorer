@@ -17,6 +17,11 @@
 //! A commit turn works in the repository itself, with no copy to shadow it, and its sandbox
 //! mounts nothing read-only yet: the `--ro` paths `sandbox-exec` takes are the hook for the
 //! parts of the tree that will be.
+//!
+//! Every sandboxed turn gets a private `/tmp`, `<pid>-<node>.tmp` beside the copies, so what
+//! agents leave in `/tmp` stays out of the user's and goes with the turn. It is only made
+//! where `target/` is already a real directory and git ignores `target/explorer/`, and never
+//! for a repository under `/tmp`, which the mount would hide.
 
 use std::fs::File;
 use std::io;
@@ -25,6 +30,9 @@ const DIR: &str = "target/explorer";
 
 /// A copy that is still being made; no turn ever sees one.
 const BUILDING: &str = ".building-";
+
+/// The suffix of a turn's private `/tmp`, named like its copy.
+const TMP: &str = ".tmp";
 
 /// What a feedback turn does about the repository, decided when it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,22 +107,36 @@ pub(crate) fn clear_failed() {
     FAILED.lock().take();
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Sandbox {
     pub root: camino::Utf8PathBuf,
     /// A copy shown at `root`; `None` for a turn that works in the repository itself.
     pub workspace: Option<camino::Utf8PathBuf>,
+    /// Shown at `/tmp`; `None` where none could be made, and the host's is used.
+    pub tmp: Option<camino::Utf8PathBuf>,
     /// Directories the agent cannot write.
     pub read_only: Vec<camino::Utf8PathBuf>,
 }
 
 impl Sandbox {
-    /// Starts in `/`: an inherited cwd would name the real repository.
-    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    /// Starts in `/`: an inherited cwd would name the real repository. `keep` is the turn's tool
+    /// socket, which falls back to `/tmp` where the runtime dir is unusable, and the private
+    /// `/tmp` would then hide it.
+    pub fn command(
+        &self,
+        program: impl AsRef<std::ffi::OsStr>,
+        keep: Option<&camino::Utf8Path>,
+    ) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(explorer());
         command.args(["sandbox-exec", "--root"]).arg(&self.root);
         if let Some(workspace) = &self.workspace {
             command.arg("--workspace").arg(workspace);
+        }
+        if let Some(tmp) = &self.tmp {
+            command.arg("--tmp").arg(tmp);
+        }
+        if let Some(keep) = keep {
+            command.arg("--keep").arg(keep);
         }
         for path in &self.read_only {
             command.arg("--ro").arg(path);
@@ -126,7 +148,7 @@ impl Sandbox {
     /// The sandbox of a commit turn, which works in the repository itself: no copy, and no
     /// read-only path yet. `None` where the host has no namespaces, and the turn then runs
     /// unprotected. Blocking: the first call runs the namespace check.
-    pub fn commit(root: &camino::Utf8Path) -> Option<Self> {
+    pub fn commit(root: &camino::Utf8Path, node: &str) -> Option<Self> {
         if let Err(reason) = sandbox_works(root) {
             tracing::warn!(
                 "a commit turn runs unprotected, the sandbox does not work here: {reason}"
@@ -136,8 +158,66 @@ impl Sandbox {
         Some(Self {
             root: root.to_path_buf(),
             workspace: None,
+            tmp: private_tmp(root, &format!("{}-{node}", std::process::id())),
             read_only: Vec::new(),
         })
+    }
+
+    /// Deletes the private `/tmp` in the background, as `Workspace::release` does the copy.
+    pub fn release(mut self) {
+        if let Some(path) = self.tmp.take() {
+            std::thread::spawn(move || {
+                let _ = remove_copy(&path);
+                forget(&path);
+            });
+        }
+    }
+}
+
+/// A sandbox dropped without `release` leaves its `/tmp` to the next sweep.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if let Some(path) = &self.tmp {
+            forget(path);
+        }
+    }
+}
+
+/// Makes the private `/tmp` named `<name>.tmp`, held until its sandbox goes.
+fn private_tmp(root: &camino::Utf8Path, name: &str) -> Option<camino::Utf8PathBuf> {
+    if let Err(reason) = private_tmp_allowed(root) {
+        tracing::info!("the agent uses the host's /tmp, {reason}");
+        return None;
+    }
+    let path = root.join(DIR).join(format!("{name}{TMP}"));
+    keep(&path);
+    match std::fs::create_dir_all(&path) {
+        Ok(()) => Some(path),
+        Err(error) => {
+            forget(&path);
+            tracing::warn!("the agent uses the host's /tmp, {path} cannot be made: {error}");
+            None
+        }
+    }
+}
+
+/// Why no private `/tmp` may be made in `root`, if one may not.
+fn private_tmp_allowed(root: &camino::Utf8Path) -> Result<(), String> {
+    if root.starts_with("/tmp") {
+        return Err("the repository is under /tmp, which the mount would hide".to_string());
+    }
+    if !std::fs::symlink_metadata(root.join("target")).is_ok_and(|meta| meta.is_dir()) {
+        return Err("target/ is not a real directory".to_string());
+    }
+    // A link here would put the directory, and its deletion, outside the repository.
+    if std::fs::symlink_metadata(root.join(DIR)).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(format!("{DIR} is not a directory"));
+    }
+    // Unignored, it would show in a commit turn's `git status`, and a `git add -A` would take it.
+    match crate::git::is_ignored(root, &format!("{DIR}/")) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("git does not ignore {DIR}/")),
+        Err(error) => Err(format!("{DIR}/ may not be ignored: {error}")),
     }
 }
 
@@ -218,11 +298,15 @@ impl Workspace {
             .map_err(|reason| crate::util::text::single_line(&reason))
     }
 
+    /// Blocking: making the private `/tmp` runs git.
     pub fn sandbox(&self, root: &camino::Utf8Path) -> Option<Sandbox> {
         match self {
             Self::Cloned(workspace) => Some(Sandbox {
                 root: root.to_path_buf(),
                 workspace: Some(workspace.clone()),
+                tmp: workspace
+                    .file_name()
+                    .and_then(|name| private_tmp(root, name)),
                 read_only: Vec::new(),
             }),
             Self::InPlace { .. } => None,
@@ -1218,9 +1302,13 @@ mod tests {
         let sandbox = Sandbox {
             root: camino::Utf8PathBuf::from("/repo"),
             workspace: Some(camino::Utf8PathBuf::from("/repo/target/explorer/1-n")),
+            tmp: Some(camino::Utf8PathBuf::from("/repo/target/explorer/1-n.tmp")),
             read_only: Vec::new(),
         };
-        let command = sandbox.command("claude");
+        let command = sandbox.command(
+            "claude",
+            Some(camino::Utf8Path::new("/tmp/explorer-turn-x/tools.sock")),
+        );
         let std = command.as_std();
         let args: Vec<_> = std
             .get_args()
@@ -1234,6 +1322,10 @@ mod tests {
                 "/repo",
                 "--workspace",
                 "/repo/target/explorer/1-n",
+                "--tmp",
+                "/repo/target/explorer/1-n.tmp",
+                "--keep",
+                "/tmp/explorer-turn-x/tools.sock",
                 "--",
                 "claude"
             ]
@@ -1246,9 +1338,10 @@ mod tests {
         let sandbox = Sandbox {
             root: camino::Utf8PathBuf::from("/repo"),
             workspace: None,
+            tmp: None,
             read_only: Vec::new(),
         };
-        let command = sandbox.command("claude");
+        let command = sandbox.command("claude", None);
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -1260,7 +1353,7 @@ mod tests {
     #[test]
     fn the_commit_sandbox_has_no_copy_and_a_copy_less_plan_gets_none() {
         let (_tmp, root) = temp_root();
-        if let Some(sandbox) = Sandbox::commit(&root) {
+        if let Some(sandbox) = Sandbox::commit(&root, "n1") {
             assert_eq!(sandbox.workspace, None);
             assert!(sandbox.read_only.is_empty());
         }
@@ -1268,6 +1361,65 @@ mod tests {
             reason: "no build".to_string(),
         };
         assert!(in_place.sandbox(&root).is_none());
+    }
+
+    #[test]
+    fn a_sandbox_gets_a_private_tmp_beside_its_copy_that_release_deletes() {
+        let (_tmp, root) = temp_root_in_target("private-tmp-");
+        crate::util::test_support::init_repo(&root);
+        std::fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
+        let copy = root.join(DIR).join(format!("{}-n1", std::process::id()));
+        let sandbox = Workspace::Cloned(copy.clone()).sandbox(&root).unwrap();
+        let tmp = root
+            .join(DIR)
+            .join(format!("{}-n1{TMP}", std::process::id()));
+        assert_eq!(sandbox.tmp.as_ref(), Some(&tmp));
+        assert!(tmp.is_dir());
+        assert!(held(&tmp));
+        std::fs::write(tmp.join("left"), "x").unwrap();
+        sweep(&root);
+        assert!(tmp.is_dir(), "a held /tmp survives the sweep");
+        sandbox.release();
+        for _ in 0..250 {
+            if !tmp.exists() && !held(&tmp) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the private /tmp was not deleted");
+    }
+
+    #[test]
+    fn no_private_tmp_without_a_target_directory_or_under_tmp() {
+        let (_tmp, root) = temp_root_in_target("private-tmp-");
+        assert_eq!(private_tmp(&root, "1-n1"), None);
+        assert!(
+            !root.join("target").exists(),
+            "nothing is made in the repository"
+        );
+        assert_eq!(
+            private_tmp(camino::Utf8Path::new("/tmp/repo"), "1-n1"),
+            None
+        );
+    }
+
+    #[test]
+    fn no_private_tmp_where_git_does_not_ignore_target_explorer() {
+        let (_tmp, root) = temp_root_in_target("private-tmp-");
+        crate::util::test_support::init_repo(&root);
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        assert_eq!(private_tmp(&root, "1-n1"), None);
+        assert!(
+            !root.join(DIR).exists(),
+            "nothing is made where git would see it"
+        );
+        std::fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        assert_eq!(
+            private_tmp(&root, "1-n1"),
+            Some(root.join(DIR).join(format!("1-n1{TMP}")))
+        );
+        forget(&root.join(DIR).join(format!("1-n1{TMP}")));
     }
 
     #[test]

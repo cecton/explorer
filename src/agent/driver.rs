@@ -111,7 +111,10 @@ impl Drop for ChildGuard {
 }
 
 /// The command that starts `explorer agent`.
-fn command(sandbox: Option<&crate::agent::workspace::Sandbox>) -> tokio::process::Command {
+fn command(
+    sandbox: Option<&crate::agent::workspace::Sandbox>,
+    socket: Option<&camino::Utf8Path>,
+) -> tokio::process::Command {
     use std::process::Stdio;
     // The program of this process, even if the file was replaced since it started.
     #[cfg(not(test))]
@@ -123,7 +126,7 @@ fn command(sandbox: Option<&crate::agent::workspace::Sandbox>) -> tokio::process
         ["--exact", "agent::child::tests::as_agent", "--nocapture"],
     );
     let mut command = match sandbox {
-        Some(sandbox) => sandbox.command(&program),
+        Some(sandbox) => sandbox.command(&program, socket),
         None => tokio::process::Command::new(&program),
     };
     command.args(args);
@@ -168,7 +171,7 @@ pub async fn run(
         return Err(CANCELLED.to_string());
     }
     let mut child = ChildGuard::new(
-        command(closing.sandbox)
+        command(closing.sandbox, start.socket.as_deref())
             .spawn()
             .map_err(|e| format!("failed to start the agent process: {e}"))?,
     )?;

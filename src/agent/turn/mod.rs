@@ -331,17 +331,29 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
             Err(reason) => (None, Err(reason)),
         };
         drop(preparing);
-        let sandbox = match &workspace {
-            Some(workspace) => workspace.sandbox(&request.root),
+        let (workspace, sandbox) = match workspace {
+            Some(workspace) => {
+                let root = request.root.clone();
+                // A panic re-raised here is the body's, which `report_panic` reports.
+                match tokio::task::spawn_blocking(move || {
+                    let sandbox = workspace.sandbox(&root);
+                    (Some(workspace), sandbox)
+                })
+                .await
+                {
+                    Ok(pair) => pair,
+                    Err(error) => std::panic::resume_unwind(error.into_panic()),
+                }
+            }
             // A commit turn's commits must land in the repository itself, so it gets no copy.
             None if request.mode == Mode::Commit && request.compact.is_none() => {
-                let root = request.root.clone();
-                tokio::task::spawn_blocking(move || Sandbox::commit(&root))
-                    .await
-                    .ok()
-                    .flatten()
+                let (root, node) = (request.root.clone(), request.node.as_str().to_string());
+                match tokio::task::spawn_blocking(move || Sandbox::commit(&root, &node)).await {
+                    Ok(sandbox) => (None, sandbox),
+                    Err(error) => std::panic::resume_unwind(error.into_panic()),
+                }
             }
-            None => None,
+            None => (None, None),
         };
         let in_place = workspace
             .as_ref()
@@ -406,6 +418,9 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         let (commits, reset) = close::close(&request, head_after.clone(), workspace.as_ref()).await;
         if let Some(workspace) = workspace {
             workspace.release();
+        }
+        if let Some(sandbox) = sandbox {
+            sandbox.release();
         }
         // A turn cut short before it said anything has nothing to show and nothing to
         // build on: it fails. One with a reply or commits stays cancelled, part of the

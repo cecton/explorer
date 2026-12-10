@@ -707,7 +707,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn two_feedback_turns_work_in_copies_at_the_same_time() {
         let (tmp, root) = repo_with_a_build();
-        let (_flags_tmp, flags) = temp_root();
+        // Under target/, not /tmp: each sandboxed turn has its own /tmp, so flags there would never meet.
+        let (_flags_tmp, flags) = temp_root_in_target("pin-flags-");
         let meet = |mine: &str, theirs: &str| {
             format!(
                 "touch {flags}/{mine}; for i in $(seq 400); do [ -f {flags}/{theirs} ] && break; sleep 0.05; done; \
@@ -839,7 +840,16 @@ mod tests {
         let setup = setup_in(Mode::Commit, script, repo_with_a_build()).await;
         let (_, outcome, _) = run_turn(&setup, async |_| {}).await;
         assert_eq!(outcome.in_place, None);
-        assert!(!setup.root.join("target/explorer").exists());
+        // Its private /tmp may sit there, but never a copy.
+        let copies = std::fs::read_dir(setup.root.join("target/explorer"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp"))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(copies, 0);
     }
 
     #[tokio::test]

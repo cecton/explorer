@@ -424,7 +424,7 @@ async fn run(
     // The recorder may come from a run that closed it: a commit nudge, a lost session.
     injector.open();
     let mut command = match config.sandbox {
-        Some(sandbox) => sandbox.command("claude"),
+        Some(sandbox) => sandbox.command("claude", config.privileged_socket),
         None => {
             let mut command = tokio::process::Command::new("claude");
             command.current_dir(config.root);

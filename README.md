@@ -395,7 +395,9 @@ Explorer is used every day by its owner and by nobody else. Know this before try
   is git. A feedback turn in a repository that has a build works in a reflink copy of it,
   mounted at the repository's own path: the agent's writes land in the copy, which is
   deleted when the turn ends. That is a guard against accidents, not a sandbox: the agent
-  still reaches the rest of the host.
+  still reaches the rest of the host. Where `target/` exists and git ignores
+  `target/explorer/`, a sandboxed turn also gets its own `/tmp`, kept under it and deleted
+  with the turn, so files an agent writes to `/tmp` stay out of the host's `/tmp`.
 - Code intelligence is Rust only.
 - There is no file tree: files are opened by name.
 - Not built yet: git status and blame panes, an export of the tree into the repository,

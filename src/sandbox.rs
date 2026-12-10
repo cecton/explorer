@@ -1,14 +1,25 @@
-//! `explorer sandbox-exec --root <repo> [--workspace <dir>] [--ro <path>]... -- <cmd> [args]`:
-//! runs a command in a user and mount namespace where, given a workspace, the repository
-//! path is replaced by it, and where the `--ro` paths cannot be written. It guards against
-//! accidents: an agent that writes to the repository path writes the workspace, and its
-//! edits are thrown away with it; one that writes a read-only path gets `EROFS`. It does
-//! not confine the agent, which can still reach everything else on the host.
+//! `explorer sandbox-exec --root <repo> [--workspace <dir>] [--tmp <dir>] [--keep <path>]...
+//! [--ro <path>]... -- <cmd> [args]`: runs a command in a user and mount namespace where, given a workspace, the
+//! repository path is replaced by it, where, given `--tmp`, `/tmp` is that directory, and
+//! where the `--ro` paths cannot be written. It guards against accidents: an agent that
+//! writes to the repository path writes the workspace, and its edits are thrown away with
+//! it; one that writes a read-only path gets `EROFS`. It does not confine the agent, which
+//! can still reach everything else on the host.
+//!
+//! The private `/tmp` is a mount and not a `TMPDIR` override: agents write the literal
+//! `/tmp/...` whatever the variable says, and a socket path under a long directory would
+//! pass the 108 bytes a Unix socket address holds. `TMPDIR` is still set to `/tmp`, since an
+//! inherited one (a nix shell's `/tmp/nix-shell.*`) names a directory the mount hides. The
+//! host's `/tmp/.X11-unix` and `/tmp/.ICE-unix` are bound back in for the clients that
+//! connect by path, and so are an `SSH_AUTH_SOCK`, a `unix:path=` D-Bus session socket, an
+//! `XAUTHORITY` file and the `--keep` paths (Explorer's tool socket) under `/tmp`; abstract
+//! sockets need nothing, as there is no network namespace. A root, a
+//! workspace or a `--ro` path under `/tmp` is refused beside `--tmp`, which would hide it.
 //!
 //! `unshare` into a user namespace must happen in a single-threaded process, so
 //! `sandbox-exec` re-execs itself as `sandbox-child` and that child enters the
-//! namespaces, binds the workspace over the root if there is one, remounts the `--ro` paths
-//! and `exec`s the command. The command
+//! namespaces, mounts the private `/tmp`, binds the workspace over the root if there is one,
+//! remounts the `--ro` paths and `exec`s the command. The command
 //! then runs with the child process's pid, process group and standard streams, so the
 //! caller's signal and group handling works as without a sandbox.
 
@@ -73,6 +84,71 @@ fn shadow(root: &camino::Utf8Path, workspace: &camino::Utf8Path) {
     if let Err(error) = rustix::mount::mount_bind(workspace.as_std_path(), root.as_std_path()) {
         fail(&format!("could not bind {workspace} over {root}: {error}"));
     }
+}
+
+/// Shows `dir` at `/tmp`, with the host's display, ssh-agent, D-Bus and X auth files and the
+/// `keep` paths bound back in. Runs before the workspace is bound over the root: `dir` lives
+/// under the root, and the copy leaves it out.
+fn private_tmp(dir: &camino::Utf8Path, keep: &[camino::Utf8PathBuf]) {
+    let host = camino::Utf8Path::new("/tmp");
+    // Bound before `/tmp` is covered, which hides the originals.
+    for name in kept_in_tmp(keep) {
+        let source = host.join(&name);
+        let Ok(meta) = std::fs::metadata(&source) else {
+            continue;
+        };
+        let target = dir.join(&name);
+        // A bind needs a target of the source's kind; a socket binds onto a plain file.
+        let made = if meta.is_dir() {
+            std::fs::create_dir_all(&target)
+        } else {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&target)
+                .map(drop)
+        };
+        if let Err(error) = made {
+            fail(&format!("could not create {target}: {error}"));
+        }
+        if let Err(error) = rustix::mount::mount_bind(source.as_std_path(), target.as_std_path()) {
+            fail(&format!("could not bind {source} onto {target}: {error}"));
+        }
+    }
+    if let Err(error) = rustix::mount::mount_recursive_bind(dir.as_std_path(), host.as_std_path()) {
+        fail(&format!("could not bind {dir} over {host}: {error}"));
+    }
+}
+
+/// The names under `/tmp` the command still needs from the host: the display socket
+/// directories, and the first component of an ssh-agent or D-Bus session socket, an X auth
+/// file or a `keep` path under `/tmp`. An abstract D-Bus address needs nothing, as there is
+/// no network namespace.
+fn kept_in_tmp(keep: &[camino::Utf8PathBuf]) -> Vec<String> {
+    let mut names = vec![".X11-unix".to_string(), ".ICE-unix".to_string()];
+    let from_env = ["SSH_AUTH_SOCK", "XAUTHORITY"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok());
+    let dbus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    let dbus_paths = dbus
+        .split(';')
+        .filter_map(|address| address.strip_prefix("unix:"))
+        .flat_map(|options| options.split(','))
+        .filter_map(|option| option.strip_prefix("path="))
+        .map(str::to_string);
+    let kept = keep.iter().map(|path| path.to_string());
+    for path in from_env.chain(dbus_paths).chain(kept) {
+        let Ok(rest) = camino::Utf8Path::new(&path).strip_prefix("/tmp") else {
+            continue;
+        };
+        if let Some(camino::Utf8Component::Normal(name)) = rest.components().next()
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// Makes `path` read-only for this namespace: bound onto itself, then remounted with the
@@ -143,6 +219,16 @@ pub(crate) fn child(arguments: &[std::ffi::OsString]) -> ! {
     let workspace = args
         .opt_value_from_os_str("--workspace", path)
         .unwrap_or_else(|error| fail(&error.to_string()));
+    let tmp = args
+        .opt_value_from_os_str("--tmp", path)
+        .unwrap_or_else(|error| fail(&error.to_string()));
+    let mut keep = Vec::new();
+    while let Some(path) = args
+        .opt_value_from_os_str("--keep", path)
+        .unwrap_or_else(|error| fail(&error.to_string()))
+    {
+        keep.push(path);
+    }
     let mut read_only_paths = Vec::new();
     while let Some(ro) = args
         .opt_value_from_os_str("--ro", path)
@@ -156,17 +242,31 @@ pub(crate) fn child(arguments: &[std::ffi::OsString]) -> ! {
     }
     let Some(root) = root else {
         fail(
-            "usage: sandbox-exec --root <repo> [--workspace <dir>] [--ro <path>]... [--check] \
-             -- <cmd> [args]",
+            "usage: sandbox-exec --root <repo> [--workspace <dir>] [--tmp <dir>] \
+             [--keep <path>]... [--ro <path>]... [--check] -- <cmd> [args]",
         );
     };
     if !root.is_absolute()
         || !workspace
             .iter()
+            .chain(&tmp)
+            .chain(&keep)
             .chain(&read_only_paths)
             .all(|p| p.is_absolute())
     {
-        fail("the root, the workspace and the read-only paths must be absolute paths");
+        fail(
+            "the root, the workspace, the tmp, the kept and the read-only paths must be absolute \
+             paths",
+        );
+    }
+    // The mount over `/tmp` would hide a root, a workspace or a read-only path under it.
+    if tmp.is_some()
+        && std::iter::once(&root)
+            .chain(&workspace)
+            .chain(&read_only_paths)
+            .any(|p| p.starts_with("/tmp"))
+    {
+        fail("a private /tmp would hide the root, the workspace or a read-only path under /tmp");
     }
     // A workspace inside the root is bound over it; the other way round would shadow the root.
     if workspace
@@ -180,6 +280,9 @@ pub(crate) fn child(arguments: &[std::ffi::OsString]) -> ! {
     }
     enter_namespaces();
     make_private();
+    if let Some(tmp) = &tmp {
+        private_tmp(tmp, &keep);
+    }
     if let Some(workspace) = &workspace {
         shadow(&root, workspace);
     }
@@ -194,10 +297,12 @@ pub(crate) fn child(arguments: &[std::ffi::OsString]) -> ! {
         fail(&format!("could not chdir to {root}: {error}"));
     }
     // The inherited PWD names the caller's directory, not the root the cwd was just set to.
-    let error = Command::new(&command[0])
-        .args(&command[1..])
-        .env("PWD", root.as_str())
-        .exec();
+    let mut exec = Command::new(&command[0]);
+    exec.args(&command[1..]).env("PWD", root.as_str());
+    if tmp.is_some() {
+        exec.env("TMPDIR", "/tmp");
+    }
+    let error = exec.exec();
     eprintln!(
         "sandbox-exec: could not exec {}: {error}",
         command[0].to_string_lossy()
@@ -242,7 +347,7 @@ pub(crate) fn built_explorer() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_support::temp_root;
+    use crate::util::test_support::{temp_root, temp_root_in_target};
 
     /// Whether namespaces work here; the namespace tests skip without them, the setup check does not.
     fn usable() -> bool {
@@ -521,5 +626,240 @@ mod tests {
         std::fs::write(inner.join("copy"), "copy").unwrap();
         let output = exec(&root, &inner, &["cat", "copy"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "copy");
+    }
+
+    /// A root, a copy and a private `/tmp` outside `/tmp`, which the mount would hide.
+    fn dirs_with_tmp() -> (
+        tempfile::TempDir,
+        camino::Utf8PathBuf,
+        camino::Utf8PathBuf,
+        camino::Utf8PathBuf,
+    ) {
+        let (tmp, base) = temp_root_in_target("sandbox-tmp-");
+        let (root, workspace, private) =
+            (base.join("repo"), base.join("workspace"), base.join("tmp"));
+        for dir in [&root, &workspace, &private] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        (tmp, root, workspace, private)
+    }
+
+    fn exec_with_tmp(
+        root: &camino::Utf8Path,
+        workspace: &camino::Utf8Path,
+        private: &camino::Utf8Path,
+        command: &[&str],
+    ) -> std::process::Command {
+        let mut cmd = std::process::Command::new(built_explorer());
+        cmd.arg("sandbox-exec")
+            .arg("--root")
+            .arg(root)
+            .arg("--workspace")
+            .arg(workspace)
+            .arg("--tmp")
+            .arg(private)
+            .arg("--")
+            .args(command);
+        cmd
+    }
+
+    #[test]
+    fn a_file_written_to_tmp_lands_in_the_private_tmp() {
+        if !usable() {
+            return;
+        }
+        let (_dirs, root, workspace, private) = dirs_with_tmp();
+        let name = format!("explorer-sandbox-{}", std::process::id());
+        let output = exec_with_tmp(
+            &root,
+            &workspace,
+            &private,
+            &["sh", "-c", &format!("echo hi > /tmp/{name}")],
+        )
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            private.join(&name).exists(),
+            "the write reached the private tmp"
+        );
+        assert!(
+            !std::path::Path::new("/tmp").join(&name).exists(),
+            "the host /tmp was untouched"
+        );
+    }
+
+    #[test]
+    fn the_host_x11_sockets_are_visible_in_the_private_tmp() {
+        if !usable() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir("/tmp/.X11-unix") else {
+            return;
+        };
+        let mut host: Vec<String> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        host.sort();
+        let (_dirs, root, workspace, private) = dirs_with_tmp();
+        let output = exec_with_tmp(&root, &workspace, &private, &["ls", "-A", "/tmp/.X11-unix"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut inside: Vec<&str> = stdout.lines().collect();
+        inside.sort_unstable();
+        assert_eq!(inside, host);
+    }
+
+    #[test]
+    fn tmpdir_is_tmp_inside_even_when_the_caller_s_points_under_tmp() {
+        if !usable() {
+            return;
+        }
+        let (_dirs, root, workspace, private) = dirs_with_tmp();
+        let output = exec_with_tmp(
+            &root,
+            &workspace,
+            &private,
+            &["sh", "-c", "echo \"$TMPDIR\"; mktemp"],
+        )
+        .env("TMPDIR", "/tmp/nix-shell.gone")
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines.first(), Some(&"/tmp"), "{stdout}");
+        let made = lines[1].strip_prefix("/tmp/").unwrap();
+        assert!(private.join(made).exists(), "{stdout}");
+    }
+
+    #[test]
+    fn a_private_tmp_with_a_root_under_tmp_is_refused() {
+        let (_dirs, _root, _workspace, private) = dirs_with_tmp();
+        let output = std::process::Command::new(built_explorer())
+            .args(["sandbox-exec", "--root", "/tmp/repo", "--tmp"])
+            .arg(&private)
+            .args(["--", "true"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(SETUP_FAILED));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("under /tmp"), "{stderr}");
+    }
+
+    #[test]
+    fn a_private_tmp_with_a_read_only_path_under_tmp_is_refused() {
+        let (_dirs, root, _workspace, private) = dirs_with_tmp();
+        let output = std::process::Command::new(built_explorer())
+            .arg("sandbox-exec")
+            .arg("--root")
+            .arg(&root)
+            .arg("--tmp")
+            .arg(&private)
+            .args(["--ro", "/tmp/knowledge", "--", "true"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(SETUP_FAILED));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("read-only path under /tmp"), "{stderr}");
+    }
+
+    #[test]
+    fn ssh_agent_d_bus_and_x_auth_files_under_tmp_stay_in_the_private_tmp() {
+        if !usable() {
+            return;
+        }
+        let agent_dir = tempfile::Builder::new()
+            .prefix("explorer-ssh-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let agent = agent_dir.path().join("agent.sock");
+        let _agent = std::os::unix::net::UnixListener::bind(&agent).unwrap();
+        let bus =
+            std::path::PathBuf::from(format!("/tmp/explorer-bus-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&bus);
+        let _bus = std::os::unix::net::UnixListener::bind(&bus).unwrap();
+        let xauth = tempfile::Builder::new()
+            .prefix("explorer-xauth-")
+            .tempfile_in("/tmp")
+            .unwrap();
+        std::fs::write(xauth.path(), "cookie").unwrap();
+        let (_dirs, root, workspace, private) = dirs_with_tmp();
+        let output = exec_with_tmp(
+            &root,
+            &workspace,
+            &private,
+            &[
+                "sh",
+                "-c",
+                "test -S \"$SSH_AUTH_SOCK\" && test -S \"$BUS\" && cat \"$XAUTHORITY\"",
+            ],
+        )
+        .env("SSH_AUTH_SOCK", &agent)
+        .env("XAUTHORITY", xauth.path())
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:guid=x,path={};unix:abstract=/tmp/gone", bus.display()),
+        )
+        .env("BUS", &bus)
+        .output()
+        .unwrap();
+        let _ = std::fs::remove_file(&bus);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "cookie");
+    }
+
+    #[test]
+    fn a_kept_socket_under_tmp_stays_a_socket_in_the_private_tmp() {
+        if !usable() {
+            return;
+        }
+        let socket_dir = tempfile::Builder::new()
+            .prefix("explorer-turn-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let socket = socket_dir.path().join("tools.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (_dirs, root, workspace, private) = dirs_with_tmp();
+        let output = std::process::Command::new(built_explorer())
+            .arg("sandbox-exec")
+            .arg("--root")
+            .arg(&root)
+            .arg("--workspace")
+            .arg(&workspace)
+            .arg("--tmp")
+            .arg(&private)
+            .arg("--keep")
+            .arg(&socket)
+            .args(["--", "sh", "-c", "test -S \"$SOCK\" && echo kept"])
+            .env("SOCK", &socket)
+            .env_remove("SSH_AUTH_SOCK")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "kept\n");
     }
 }

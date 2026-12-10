@@ -600,6 +600,20 @@ pub fn switch_to(root: &camino::Utf8Path, branch: &str) -> Result<(), String> {
     git_output(root, &["switch", branch]).map(|_| ())
 }
 
+/// Whether git ignores `path`, which need not exist yet.
+pub fn is_ignored(root: &camino::Utf8Path, path: &str) -> Result<bool, String> {
+    let code = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["check-ignore", "-q", "--", path])
+        .output()
+        .map_err(|e| format!("git check-ignore: {e}"))?;
+    match code.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        other => Err(format!("git check-ignore: exit {other:?}")),
+    }
+}
+
 /// Whether `commit` is already in `branch`'s history.
 pub fn is_ancestor(root: &camino::Utf8Path, commit: &str, branch: &str) -> Result<bool, String> {
     let code = std::process::Command::new("git")
