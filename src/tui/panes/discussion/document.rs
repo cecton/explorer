@@ -66,6 +66,12 @@ pub(crate) fn part_text(
     }
 }
 
+/// Rows of the prompt at the top of `doc`: the window holds them in a band of their own,
+/// and the rows after them are the body it scrolls.
+pub(crate) fn body_start(doc: &Doc) -> usize {
+    doc.section_start(THINKING)
+}
+
 /// Points the view of window `id` at a document that starts now: at its top, with no
 /// height of its own yet, so the render reads a running turn as one to follow.
 pub(crate) fn start_view(state: &mut crate::tui::state::AppState, id: usize) {
@@ -123,10 +129,6 @@ fn lay_out(
                 DocPart::Prompt,
                 text_fg,
             );
-            cache
-                .doc
-                .section_mut(PROMPT)
-                .push(crate::tui::document::blank_line());
         }
         cache.node_shown = shown;
         cache.prompt_len = discussion.prompt.len();

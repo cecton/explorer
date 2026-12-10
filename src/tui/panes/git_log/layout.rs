@@ -10,10 +10,12 @@ pub(crate) fn split_rows(total_rows: usize) -> (usize, usize) {
     }
 }
 
-/// How the detail area's rows divide between the fixed block and the body under it: the
-/// block takes what it needs and is cut from the bottom when the area cannot hold it, so
-/// the `commit` row is always there and the body gets whatever is left over.
-pub(crate) fn split_detail(block: usize, detail_rows: usize) -> (usize, usize) {
+/// How the detail area's rows divide between the fixed block, the gap under it and the body:
+/// the block takes what it needs and is cut from the bottom when the area cannot hold it, so
+/// the `commit` row is always there. The gap is only there when the body gets a row under it.
+pub(crate) fn split_detail(block: usize, detail_rows: usize, gap: usize) -> (usize, usize, usize) {
     let block_rows = block.min(detail_rows);
-    (block_rows, detail_rows - block_rows)
+    let rest = detail_rows - block_rows;
+    let gap = if rest > gap { gap } else { 0 };
+    (block_rows, gap, rest - gap)
 }

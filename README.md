@@ -145,7 +145,8 @@ blame are planned, to finish replacing `tig`.
 ### The agent
 
 `<leader>c` opens the Conversation Tree panel, and each node of it opens in a Discussion
-window: the prompt, the reply rendered as Markdown, and an input for the next prompt.
+window: the prompt, fixed at the top; the thinking, the work log of the tool calls and the
+reply rendered as Markdown, which scroll; a status line; and an input for the next prompt.
 `<leader>t` opens the same panel on the todo list.
 
 **A tree, not a line.** Agent CLIs keep a conversation as one flat session. Work does
@@ -293,6 +294,8 @@ after-agents {
     grace-seconds 5
 }
 
+padding 1
+
 alias poweroff "systemctl poweroff"
 alias notify "notify-send %project"
 
@@ -326,6 +329,12 @@ agent {
   `send-to-back`, …). The names are the slugs in `Action::from_slug` (`src/tui/keymap.rs`).
 - `after-agents`: `grace-seconds` is the time during which a key press, paste or mouse
   event cancels the command once the agents are done. The default is 5, and 0 runs it at once.
+- `padding`: the space a window leaves around text you read, in rows; the sides take twice
+  as many columns. It pads a conversation window (between its parts and below its input,
+  with no gap above the prompt), a rendered markdown file and a report (above and at the
+  sides), a git log's commit description (at the sides, with a gap above it), and a todo window (at the sides). Code, diffs, lists and terminals keep every
+  column. The default is 1, and 0 fills the windows edge to edge, apart from a todo's
+  cursor gutter.
 - `alias`: each `alias <name> "<command>"` line names a command for the shell commands
   (`!` and `after-agents`): the text typed after the name is appended unquoted, so
   `after-agents notify build done` runs `notify-send 'repo' build done`. An alias shadows a

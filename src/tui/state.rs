@@ -834,6 +834,8 @@ pub struct AppState {
     pub after_agents_grace: Duration,
     /// Aliases from `config.kdl`.
     pub config_aliases: Vec<crate::config::Alias>,
+    /// `padding` from `config.kdl`.
+    pub padding: usize,
     /// Aliases of this repository, saved in its session; they win over the config's.
     pub project_aliases: Vec<crate::config::Alias>,
     /// The user allowed agent turns in this repository, saved in its session. Until it is
@@ -1072,6 +1074,7 @@ impl AppState {
             saved_theme,
             mcp,
             after_agents_grace: Duration::from_secs(crate::config::DEFAULT_GRACE_SECONDS),
+            padding: crate::config::DEFAULT_PADDING,
             keymap,
             ..Self::default()
         }

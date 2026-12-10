@@ -202,7 +202,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollUp,
                 ..
-            }) if pointer.is_some_and(|(row, col)| self.on_body(row, col)) => {
+            }) if pointer.is_some_and(|(row, _)| self.on_body_rows(row)) => {
                 win.detail.scroll_to(
                     win.detail
                         .offset
@@ -213,7 +213,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::ScrollDown,
                 ..
-            }) if pointer.is_some_and(|(row, col)| self.on_body(row, col)) => {
+            }) if pointer.is_some_and(|(row, _)| self.on_body_rows(row)) => {
                 win.detail.scroll_to(
                     win.detail
                         .offset

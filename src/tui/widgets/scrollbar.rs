@@ -15,8 +15,9 @@ pub struct Scroll {
 pub struct Track {
     pub origin_row: usize,
     pub origin_col: usize,
-    /// Width of the whole content box, not of the bar: the bar is its last column. It only
-    /// locates the bar, since a drag in progress takes every pointer event.
+    /// Columns from `origin_col` up to and including the bar, which is column
+    /// `origin_col + cols - 1`; a padded window's ends at its right padding, not the pane's edge.
+    /// It only locates the bar, since a drag in progress takes every pointer event.
     pub cols: usize,
     /// Rows between `origin_row` and the bar's top, e.g. a header the bar sits under.
     pub first_row: usize,

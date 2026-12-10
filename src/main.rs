@@ -245,6 +245,7 @@ async fn run() {
     initial_state.after_agents_grace =
         std::time::Duration::from_secs(config.after_agents.grace_seconds);
     initial_state.config_aliases = config.aliases;
+    initial_state.padding = config.padding;
     initial_state.agent = Arc::new(agent::AgentConfig::resolve(
         config.agent,
         &config::load_auth(),

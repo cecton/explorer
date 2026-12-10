@@ -3,6 +3,7 @@ use r3bl_tui::*;
 
 pub(crate) mod document;
 pub(crate) mod launch;
+pub(crate) mod layout;
 pub(crate) mod queue;
 pub(crate) mod selection;
 pub(crate) mod status;
@@ -43,12 +44,12 @@ impl Drag {
 
 pub struct DiscussionComponent {
     id: FlexBoxId,
-    /// Screen row and column of the document area at last render, and its height, used
-    /// for mouse event handling.
-    doc_origin: (usize, usize),
-    doc_rows: usize,
-    doc_width: usize,
-    status_rows: usize,
+    /// Screen row and column of the pane's content at last render, its width, where its
+    /// bands were and the document row its body started at, used for mouse event handling.
+    origin: (usize, usize),
+    pane_width: usize,
+    bands: crate::tui::panes::discussion::layout::Bands,
+    body_start: usize,
     drag: Option<Drag>,
 }
 
@@ -56,10 +57,10 @@ impl DiscussionComponent {
     pub fn new(id: FlexBoxId) -> Self {
         Self {
             id,
-            doc_origin: (0, 0),
-            doc_rows: 0,
-            doc_width: 0,
-            status_rows: 0,
+            origin: (0, 0),
+            pane_width: 0,
+            bands: crate::tui::panes::discussion::layout::Bands::default(),
+            body_start: 0,
             drag: None,
         }
     }
@@ -86,16 +87,28 @@ impl DiscussionComponent {
         state.mouse_drag_active = false;
     }
 
-    /// The rows the pane's scrollbar spans: the document and the status line, not the input.
-    pub fn scrollbar_rows(&self) -> usize {
-        self.doc_rows + self.status_rows
+    pub fn scrollbar_track(&self) -> (usize, usize, usize) {
+        (
+            self.bands.body_top,
+            self.bands.body_rows,
+            self.pane_width - self.bands.side,
+        )
     }
+
     fn in_doc(&self, pos: VPPos) -> bool {
-        let (origin_row, origin_col) = self.doc_origin;
-        let row = pos.row_index.as_usize();
-        let col = pos.col_index.as_usize();
-        (origin_row..origin_row + self.doc_rows).contains(&row)
-            && (origin_col..origin_col + self.doc_width).contains(&col)
+        let (origin_row, origin_col) = self.origin;
+        let (Some(row), Some(col)) = (
+            pos.row_index.as_usize().checked_sub(origin_row),
+            pos.col_index
+                .as_usize()
+                .checked_sub(origin_col + self.bands.side),
+        ) else {
+            return false;
+        };
+        let bands = &self.bands;
+        col < bands.text_width()
+            && (row < bands.prompt_rows
+                || (bands.body_top..bands.body_top + bands.body_rows).contains(&row))
     }
     /// The text and source offset under a screen position, clamped to the document area.
     fn locate(
@@ -107,17 +120,18 @@ impl DiscussionComponent {
     ) -> Option<(crate::tui::selection::DocPart, usize)> {
         use crate::tui::pane_manager::Window;
         let cache = Some(&discussion.doc_cache).filter(|cache| cache.shows(discussion))?;
-        let (origin_row, origin_col) = self.doc_origin;
-        let row = pos
-            .row_index
+        let (origin_row, origin_col) = self.origin;
+        let bands = &self.bands;
+        let row = pos.row_index.as_usize().saturating_sub(origin_row);
+        let col = pos
+            .col_index
             .as_usize()
-            .saturating_sub(origin_row)
-            .min(self.doc_rows.saturating_sub(1));
-        let col = pos.col_index.as_usize().saturating_sub(origin_col);
+            .saturating_sub(origin_col + bands.side);
         let scroll = state
             .pane_manager
             .window_scroll(&Window::Discussion(window_id));
-        crate::tui::document::locate(&cache.doc, scroll + row, col)
+        let doc_row = bands.doc_row(row, self.body_start, scroll);
+        crate::tui::document::locate(&cache.doc, doc_row, col)
     }
 
     pub(crate) fn show(state: &mut crate::tui::state::AppState, id: usize) {
@@ -690,8 +704,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             let bounds = current_box.style_adjusted_bounds.bounds_size;
             let total_rows = bounds.row_height.as_usize();
             let pane_width = bounds.col_width.as_usize();
-            // The pane's scrollbar takes the last column, down to the status line.
-            let doc_width = pane_width.saturating_sub(1);
+            // The early returns below paint nothing, so the scrollbar and the mouse must not
+            // keep using the bands of an earlier frame.
+            self.origin = (origin.row_index.as_usize(), origin.col_index.as_usize());
+            self.pane_width = pane_width;
+            self.bands = crate::tui::panes::discussion::layout::Bands::default();
+            self.body_start = 0;
             let Some(window_id) = self.window_id(&global_data.state) else {
                 return Ok(());
             };
@@ -739,36 +757,17 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                     .or_else(|| {
                         crate::tui::panes::discussion::status::resume_hint(state, discussion)
                     });
-            let input_rows = discussion
-                .draft
-                .height(
-                    hint.as_deref(),
-                    "",
-                    pane_width as u16,
-                    (total_rows / 2).max(1),
-                )
-                .min(total_rows);
-            let status_rows = usize::from(total_rows > input_rows);
-            let doc_rows = total_rows - input_rows - status_rows;
-
-            let mut input_ops = RenderOpIRVec::new();
-            let input_origin = origin + vp_height((doc_rows + status_rows) as u16);
-            let input_style = text_fg.on(input_bg);
-            for row_offset in 0..input_rows {
-                input_ops += RenderOpCommon::MoveCursorPositionRelTo(
-                    input_origin,
-                    vp_col(0) + vp_row(row_offset as u16),
-                );
-                input_ops += RenderOpCommon::ApplyColors(Some(input_style));
-                input_ops += RenderOpIR::PaintTextWithAttributes(
-                    " ".repeat(pane_width).into(),
-                    Some(input_style),
-                );
-            }
-            self.doc_origin = (origin.row_index.as_usize(), origin.col_index.as_usize());
-            self.doc_rows = doc_rows;
-            self.doc_width = doc_width;
-            self.status_rows = status_rows;
+            let padding = state.padding;
+            let band_width =
+                pane_width - 2 * crate::tui::widgets::padding::side(padding, pane_width);
+            let text_width = band_width.saturating_sub(1);
+            let input_rows = discussion.draft.height(
+                hint.as_deref(),
+                "",
+                band_width as u16,
+                (total_rows / 2).max(1),
+            );
+            let status_lines = crate::tui::widgets::text_layout::wrap(&status, text_width);
 
             // As in the file preview, a selection in progress hides the highlights.
             let selection = match &state.text_selection {
@@ -818,14 +817,26 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 return Ok(());
             };
             let doc = crate::tui::panes::discussion::document::doc_lines(
-                discussion, shown, theme, doc_width,
+                discussion, shown, theme, text_width,
             );
-            let line_count = doc.len();
-            let max_scroll = line_count.saturating_sub(doc_rows);
+            let body_start = crate::tui::panes::discussion::document::body_start(doc);
+            let bands = crate::tui::panes::discussion::layout::lay_out(
+                padding,
+                pane_width,
+                total_rows,
+                input_rows,
+                status_lines.len(),
+                body_start,
+            );
+            self.bands = bands;
+            self.body_start = body_start;
+
+            let body_lines = doc.len() - body_start;
+            let max_scroll = body_lines.saturating_sub(bands.body_rows);
             let previous = state.pane_manager.window_scroll_state(&window);
-            // The view rides the bottom of the document across anything that changes how
-            // much of it fits, `previous` being the previous frame's scroll and `at_end` its
-            // bottom. A running turn rides it from its first frame, where the document still
+            // The view rides the bottom of the body across anything that changes how much
+            // of it fits, `previous` being the previous frame's scroll and `at_end` its
+            // bottom. A running turn rides it from its first frame, where the body still
             // fits and its two ends are the same row; a finished one only while the user left
             // it there, so a scroll away from the bottom holds.
             let follow = (running || previous.offset > 0) && previous.at_end();
@@ -836,46 +847,131 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             };
 
             let mut render_ops = RenderOpIRVec::new();
-            for row_offset in 0..doc_rows {
-                let (spans, part, bg) = match doc.line(scroll + row_offset) {
-                    Some(line) => {
-                        let bg = match line.part {
-                            Some(DocPart::Prompt) => prompt_bg,
-                            _ => line.bg.unwrap_or(pane_bg),
-                        };
-                        (&line.spans[..], line.part, bg)
-                    }
-                    None => (&[][..], None, pane_bg),
-                };
+            let paint = |ops: &mut RenderOpIRVec,
+                         origin: VPPos,
+                         row: usize,
+                         spans: &[crate::tui::widgets::markdown::Span],
+                         (fg, bg): (crate::tui::theme::Color, crate::tui::theme::Color),
+                         marks: &crate::tui::widgets::markdown::Marks<'_>,
+                         width: usize| {
                 crate::tui::widgets::markdown::paint_row(
+                    ops,
+                    origin,
+                    row,
+                    spans,
+                    &crate::tui::widgets::markdown::RowColors { fg, bg },
+                    marks,
+                    width,
+                );
+            };
+            for row in 0..total_rows {
+                paint(
                     &mut render_ops,
                     origin,
-                    row_offset,
-                    spans,
-                    &crate::tui::widgets::markdown::RowColors { fg: text_fg, bg },
-                    &marks_of(part),
-                    doc_width,
+                    row,
+                    &[],
+                    (text_fg, pane_bg),
+                    &crate::tui::widgets::markdown::Marks::none(pane_bg),
+                    pane_width,
                 );
             }
-            if status_rows > 0 {
-                let fg = if alert { error_fg } else { status_fg };
-                let text = crate::tui::widgets::text_layout::truncate(&status, doc_width);
-                let span = [crate::tui::widgets::markdown::Span::plain(text, fg)];
-                crate::tui::widgets::markdown::paint_row(
+            let band_origin = origin + vp_width(bands.side as u16);
+            let cut_prompt = body_start > bands.prompt_rows;
+            for row in 0..bands.prompt_rows {
+                let Some(line) = doc.line(row) else {
+                    break;
+                };
+                let ellipsized;
+                let spans = if cut_prompt && row + 1 == bands.prompt_rows {
+                    let text: String = line.spans.iter().map(|span| span.text.as_str()).collect();
+                    // The ellipsis gets no source offset of its own, so a highlight running
+                    // past the cut does not paint it.
+                    ellipsized = [
+                        crate::tui::widgets::markdown::Span {
+                            src: line.spans.first().and_then(|span| span.src),
+                            ..crate::tui::widgets::markdown::Span::plain(
+                                crate::tui::widgets::text_layout::truncate(
+                                    &text,
+                                    text_width.saturating_sub(1),
+                                ),
+                                text_fg,
+                            )
+                        },
+                        crate::tui::widgets::markdown::Span::plain("…", text_fg),
+                    ];
+                    &ellipsized[..]
+                } else {
+                    &line.spans[..]
+                };
+                paint(
                     &mut render_ops,
-                    origin,
-                    doc_rows,
-                    &span,
-                    &crate::tui::widgets::markdown::RowColors { fg, bg: pane_bg },
+                    band_origin,
+                    row,
+                    spans,
+                    (text_fg, prompt_bg),
+                    &marks_of(line.part),
+                    band_width,
+                );
+            }
+            for row_offset in 0..bands.body_rows {
+                let (spans, part, bg) = match doc.line(body_start + scroll + row_offset) {
+                    Some(line) => (&line.spans[..], line.part, line.bg.unwrap_or(pane_bg)),
+                    None => (&[][..], None, pane_bg),
+                };
+                paint(
+                    &mut render_ops,
+                    band_origin,
+                    bands.body_top + row_offset,
+                    spans,
+                    (text_fg, bg),
+                    &marks_of(part),
+                    band_width,
+                );
+            }
+            let status_color = if alert { error_fg } else { status_fg };
+            let cut_status = status_lines.len() > bands.status_rows;
+            for row in 0..bands.status_rows {
+                let line = status_lines.get(row).map_or("", |(_, line)| line);
+                let text = if cut_status && row + 1 == bands.status_rows {
+                    crate::tui::panes::discussion::layout::ellipsized(line, text_width)
+                } else {
+                    line.to_string()
+                };
+                paint(
+                    &mut render_ops,
+                    band_origin,
+                    bands.status_top + row,
+                    &[crate::tui::widgets::markdown::Span::plain(
+                        text,
+                        status_color,
+                    )],
+                    (status_color, pane_bg),
                     &crate::tui::widgets::markdown::Marks::none(pane_bg),
-                    doc_width,
+                    band_width,
                 );
             }
 
-            state.pane_manager.set_window_page_size(&window, doc_rows);
+            let mut input_ops = RenderOpIRVec::new();
+            let input_origin = band_origin + vp_height(bands.input_top as u16);
+            let input_style = text_fg.on(input_bg);
+            for row_offset in 0..bands.input_rows {
+                input_ops += RenderOpCommon::MoveCursorPositionRelTo(
+                    input_origin,
+                    vp_col(0) + vp_row(row_offset as u16),
+                );
+                input_ops += RenderOpCommon::ApplyColors(Some(input_style));
+                input_ops += RenderOpIR::PaintTextWithAttributes(
+                    " ".repeat(band_width).into(),
+                    Some(input_style),
+                );
+            }
+
             state
                 .pane_manager
-                .set_window_scroll_max(&window, line_count);
+                .set_window_page_size(&window, bands.body_rows);
+            state
+                .pane_manager
+                .set_window_scroll_max(&window, body_lines);
             state.pane_manager.set_window_scroll(&window, scroll);
             if let Some(discussion) = state.discussions.get_mut(&window_id) {
                 discussion.draft.render(
@@ -883,8 +979,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                     hint.as_deref().map(|hint| (hint, status_fg)),
                     "",
                     input_origin,
-                    pane_width as u16,
-                    input_rows,
+                    band_width as u16,
+                    bands.input_rows,
                     focused,
                     (input_bg, text_fg, selection_bg),
                 );
@@ -2823,6 +2919,64 @@ mod tests {
             );
         }
         crate::tui::test_support::global_data(state)
+    }
+
+    /// The prompt stays under the title bar and the scrollbar spans the body band only, in
+    /// its last column, inside the side padding.
+    #[test]
+    fn the_scrollbar_spans_the_body_band_under_the_fixed_prompt() {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        use crate::tui::state::DiscussionState;
+        let mut state = AppState::blank_for_test();
+        state.discussions.insert(
+            0,
+            DiscussionState {
+                node: Some(crate::conversation::NodeId::new("2026-11-11T10-00-00Z")),
+                prompt: "do it".to_string(),
+                reply: "line\n\n".repeat(30),
+                ..Default::default()
+            },
+        );
+        state.pane_manager.push_window(Window::Discussion(0));
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let frame = frame_box(40, 20);
+        let mut component = DiscussionComponent::new(crate::tui::pane_component::pane_id(0));
+        component
+            .render(
+                &mut global_data,
+                frame,
+                frame.style_adjusted_bounds,
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+
+        let (first_row, rows, cols) = component.scrollbar_track();
+        assert_eq!(first_row, 2, "one prompt row, then a gap");
+        assert_eq!(cols, 38, "the bar is inside the right padding");
+        assert_eq!(rows, component.bands.body_rows);
+        let scroll = global_data
+            .state
+            .pane_manager
+            .window_scroll_state(&Window::Discussion(0));
+        assert_eq!(scroll.page_size, rows);
+        let body_lines = global_data.state.discussions[&0].doc_cache.doc.len() - 1;
+        assert_eq!(scroll.scroll_max, body_lines, "the prompt is not scrolled");
+
+        global_data.state.discussions.remove(&0);
+        component
+            .render(
+                &mut global_data,
+                frame,
+                frame.style_adjusted_bounds,
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            component.scrollbar_track().1,
+            0,
+            "a frame that paints nothing keeps no bar from the last one"
+        );
     }
 
     /// A window opened with nothing focused lands at the view start and moves a Discussion

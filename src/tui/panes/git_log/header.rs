@@ -69,8 +69,11 @@ pub(crate) struct Detail<'a> {
     /// First pane row the detail area owns.
     pub(crate) first_row: usize,
     pub(crate) pane_width: usize,
-    /// The columns the body's text may use: `pane_width` less the scrollbar's column.
+    /// The padding at each side of the body; the block above it spans the whole pane.
+    pub(crate) body_side: usize,
+    /// The columns the body's text may use: inside the padding, less the scrollbar's column.
     pub(crate) body_width: usize,
+    pub(crate) gap: usize,
     pub(crate) block: &'a [HeaderRow],
     pub(crate) block_rows: usize,
     pub(crate) header: Option<&'a crate::git::CommitHeader>,
@@ -148,7 +151,7 @@ pub(crate) fn paint_detail(
             }
         }
     }
-    let body_row = row;
+    let body_row = row + detail.gap;
     // Whatever the block left of the area, up to the rows the body has.
     let body_rows = (detail.first_row + detail.rows).saturating_sub(body_row);
     let marks = match detail.selection {
@@ -159,11 +162,12 @@ pub(crate) fn paint_detail(
         },
         None => crate::tui::widgets::markdown::Marks::none(bg),
     };
+    let body_origin = origin + vp_width(detail.body_side as u16);
     for row_offset in 0..body_rows {
         let line = detail.body.get(detail.scroll + row_offset);
         crate::tui::widgets::markdown::paint_row(
             render_ops,
-            origin,
+            body_origin,
             body_row + row_offset,
             line.map_or(&[][..], |line| &line.spans),
             &crate::tui::widgets::markdown::RowColors {
@@ -420,25 +424,23 @@ mod tests {
 
     #[test]
     fn the_detail_area_cuts_the_block_from_the_bottom_and_the_body_takes_the_rest() {
+        let split = crate::tui::panes::git_log::layout::split_detail;
         // A five-row block in a six-row area: the body gets the row that is left.
-        assert_eq!(
-            crate::tui::panes::git_log::layout::split_detail(5, 6),
-            (5, 1)
-        );
+        assert_eq!(split(5, 6, 0), (5, 0, 1));
         // The area cannot hold the block: it is cut, and the body gets nothing.
-        assert_eq!(
-            crate::tui::panes::git_log::layout::split_detail(5, 3),
-            (3, 0)
-        );
-        assert_eq!(
-            crate::tui::panes::git_log::layout::split_detail(5, 0),
-            (0, 0)
-        );
+        assert_eq!(split(5, 3, 0), (3, 0, 0));
+        assert_eq!(split(5, 0, 0), (0, 0, 0));
         // A one-line message leaves the body the rest of the area.
-        assert_eq!(
-            crate::tui::panes::git_log::layout::split_detail(2, 6),
-            (2, 4)
-        );
+        assert_eq!(split(2, 6, 0), (2, 0, 4));
+    }
+
+    #[test]
+    fn the_gap_under_the_block_is_dropped_when_the_body_would_get_no_row() {
+        let split = crate::tui::panes::git_log::layout::split_detail;
+        assert_eq!(split(2, 6, 1), (2, 1, 3));
+        assert_eq!(split(5, 7, 1), (5, 1, 1));
+        assert_eq!(split(5, 6, 1), (5, 0, 1));
+        assert_eq!(split(5, 5, 1), (5, 0, 0));
     }
 
     /// Clicking a row copies that row's value, which is what a `Co-Authored-By:` trailer

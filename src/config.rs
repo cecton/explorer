@@ -8,7 +8,7 @@ pub struct Alias {
     pub command: String,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Config {
     /// Fallback theme used only when a project has no session (or no session-saved
     /// theme) yet. Theme selection normally lives in the session; this can only be
@@ -23,6 +23,24 @@ pub struct Config {
     pub after_agents: AfterAgentsConfig,
     /// The `alias <name> "<command>"` lines.
     pub aliases: Vec<Alias>,
+    /// The space between a reading window's edges and its text: rows above or between its
+    /// parts, twice as many columns at its sides, cells being about twice as tall as wide.
+    pub padding: usize,
+}
+
+pub const DEFAULT_PADDING: usize = 1;
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            keybindings: Vec::new(),
+            agent: AgentSettings::default(),
+            after_agents: AfterAgentsConfig::default(),
+            aliases: Vec::new(),
+            padding: DEFAULT_PADDING,
+        }
+    }
 }
 
 /// Settings for the `after-agents` command line command.
@@ -256,6 +274,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
     let mut agent_seen = false;
     let mut after_agents = AfterAgentsConfig::default();
     let mut aliases: Vec<Alias> = Vec::new();
+    let mut padding = DEFAULT_PADDING;
 
     for node in doc.nodes() {
         match node.name().value() {
@@ -294,6 +313,11 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
                             )?;
                     }
                 }
+            }
+            "padding" => {
+                padding = int_arg(node)
+                    .and_then(|rows| usize::try_from(rows).ok())
+                    .ok_or("padding must have a non-negative integer argument")?;
             }
             "agent" => {
                 if std::mem::replace(&mut agent_seen, true) {
@@ -334,6 +358,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
         agent,
         after_agents,
         aliases,
+        padding,
     })
 }
 
@@ -506,6 +531,17 @@ mod config_tests {
     fn an_agent_block_declared_twice_is_an_error() {
         let config = "agent {\n endpoint \"a\" {\n url \"u\"\n }\n}\nagent {\n}";
         assert_eq!(parse(config).unwrap_err(), "agent is defined twice");
+    }
+
+    #[test]
+    fn padding_defaults_to_one_and_must_be_a_non_negative_integer() {
+        assert_eq!(parse("").unwrap().padding, DEFAULT_PADDING);
+        assert_eq!(Config::default().padding, DEFAULT_PADDING);
+        assert_eq!(parse("padding 0").unwrap().padding, 0);
+        assert_eq!(parse("padding 3").unwrap().padding, 3);
+        assert!(parse("padding -1").is_err());
+        assert!(parse("padding \"wide\"").is_err());
+        assert!(parse("padding").is_err());
     }
 
     #[test]

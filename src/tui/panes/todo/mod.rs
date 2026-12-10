@@ -6,7 +6,8 @@ pub(crate) mod edit;
 pub(crate) mod selection;
 pub(crate) mod summary;
 
-/// Columns the block cursor's marker takes at the left of the document.
+/// Columns the block cursor's marker takes left of the document: inside the left padding
+/// when it is that wide, so the text keeps the same space at both sides.
 const GUTTER: usize = 2;
 const CURSOR_BAR: &str = "│";
 
@@ -609,10 +610,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
             let Some(id) = self.window_id(&global_data.state) else {
                 return Ok(());
             };
-            if rows == 0 || pane_width <= GUTTER {
+            let state = &mut global_data.state;
+            let side = crate::tui::widgets::padding::side(state.padding, pane_width);
+            let (left, text_width) = text_columns(side, pane_width);
+            if rows == 0 || text_width == 0 {
                 return Ok(());
             }
-            let state = &mut global_data.state;
             if let Some(draft) = state.todo_drafts.get_mut(&id) {
                 let theme = &state.theme;
                 let mut ops = RenderOpIRVec::new();
@@ -623,8 +626,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                         theme.ui.dim,
                     )),
                     "",
-                    origin,
-                    pane_width as u16,
+                    origin + vp_width(left as u16),
+                    text_width as u16,
                     rows,
                     true,
                     (theme.ui.background, theme.ui.text, theme.ui.selection),
@@ -632,7 +635,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 global_data.pipeline.push(ZOrder::Normal, ops);
                 return Ok(());
             }
-            let text_width = pane_width - GUTTER;
             Self::refresh_layout(state, id, text_width);
             let window = Window::Todo(id);
             let Some(shown) = state.todo_windows.get(&id) else {
@@ -653,7 +655,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
 
             self.doc_origin = (
                 origin.row_index.as_usize(),
-                origin.col_index.as_usize() + GUTTER,
+                origin.col_index.as_usize() + left,
             );
             self.doc_rows = rows;
             self.doc_width = text_width;
@@ -719,7 +721,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 }
             };
 
-            let text_origin = origin + vp_width(GUTTER as u16);
+            let text_origin = origin + vp_width(left as u16);
             let mut ops = RenderOpIRVec::new();
             for row_offset in 0..rows {
                 let row = scroll + row_offset;
@@ -743,7 +745,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 let gutter = " ".repeat(GUTTER);
                 ops += RenderOpCommon::MoveCursorPositionRelTo(
                     origin,
-                    vp_col(0) + vp_row(row_offset as u16),
+                    vp_col(left - GUTTER) + vp_row(row_offset as u16),
                 );
                 ops += RenderOpCommon::ApplyColors(Some(cursor_style));
                 ops += RenderOpIR::PaintTextWithAttributes(
@@ -796,6 +798,13 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
     }
 }
 
+/// Where the document starts and how wide it is, in a window `pane_width` wide without its
+/// scrollbar: the cursor's gutter sits in the left padding, or widens it when narrower.
+fn text_columns(side: usize, pane_width: usize) -> (usize, usize) {
+    let left = side.max(GUTTER);
+    (left, pane_width.saturating_sub(left + side))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +812,18 @@ mod tests {
     use crate::tui::selection::TodoPart;
 
     const NOW: i64 = 1_700_000_000;
+
+    #[test]
+    fn the_cursor_gutter_sits_in_the_left_padding_and_the_text_is_inset_evenly() {
+        let side = crate::tui::widgets::padding::side(1, 60);
+        assert_eq!(text_columns(side, 59), (2, 55), "2 columns at both sides");
+        assert_eq!(
+            text_columns(0, 59),
+            (GUTTER, 57),
+            "without padding the gutter stays, the text runs to the bar"
+        );
+        assert_eq!(text_columns(6, 59), (6, 47));
+    }
 
     struct Fixture {
         _dir: tempfile::TempDir,

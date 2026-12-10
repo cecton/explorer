@@ -32,6 +32,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             self.help_rows.clear();
             self.body_origin_row = 0;
             self.body_rows = 0;
+            self.body_side = 0;
             self.body_width = 0;
             self.body_scroll = 0;
 
@@ -174,8 +175,12 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 }
                 _ => Vec::new(),
             };
-            let (block_rows, body_rows) =
-                crate::tui::panes::git_log::layout::split_detail(block.len(), detail_rows);
+            let side = crate::tui::widgets::padding::side(state.padding, pane_width);
+            let (block_rows, gap, body_rows) = crate::tui::panes::git_log::layout::split_detail(
+                block.len(),
+                detail_rows,
+                crate::tui::widgets::padding::top(state.padding, detail_rows),
+            );
 
             // The cache moves out for the length of the frame, so the body can be laid out
             // against the theme while it is on this side of the borrow. A loading header
@@ -185,8 +190,9 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .git_logs
                 .get_mut(&window_id)
                 .and_then(|win| win.body_cache.take());
-            // The last column is the description's scrollbar, so its text stops short of it.
-            let body_width = pane_width.saturating_sub(1);
+            // The last column inside the right padding is the description's scrollbar, so its
+            // text stops short of it.
+            let body_width = (pane_width - 2 * side).saturating_sub(1);
             let body_lines: &[crate::tui::widgets::markdown::MdLine] =
                 match (selected_id, message.as_ref()) {
                     (Some(id), Some(message)) => crate::tui::widgets::markdown::Rendered::of(
@@ -283,7 +289,9 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     let detail = crate::tui::panes::git_log::header::Detail {
                         first_row: list_rows,
                         pane_width,
+                        body_side: side,
                         body_width,
+                        gap,
                         block: &block,
                         block_rows,
                         header: header.as_deref(),
@@ -303,10 +311,13 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         &detail,
                     );
                     self.block_origin_row = list_rows;
-                    self.block.clone_from(&block);
+                    // Only the painted rows: a row the area cut must not name a field.
+                    self.block.clear();
+                    self.block.extend_from_slice(&block[..block_rows]);
                     self.ref_spans = painted.ref_spans;
                     self.body_origin_row = painted.body_row;
                     self.body_rows = painted.body_rows;
+                    self.body_side = side;
                     self.body_width = body_width;
                     self.body_scroll = detail_scroll;
                 }

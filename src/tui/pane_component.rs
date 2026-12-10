@@ -452,8 +452,21 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 Some(Window::GitLog(_)) => size.col_width,
                 _ => scrollbar_col,
             };
+            // Text read as prose sits inside the padding, its bar just inside the right one;
+            // code, lists and terminals keep every column.
+            let (top, side) = match active_window {
+                Some(Window::Report(_)) => text_padding(global_data.state.padding, size),
+                Some(Window::FilePreview(key)) if global_data.state.shows_markdown(key) => {
+                    text_padding(global_data.state.padding, size)
+                }
+                _ => (0, 0),
+            };
             let inner_bounds = FlexBox {
-                style_adjusted_bounds: VPBoundingBox::new(origin, child_col + size.row_height),
+                style_adjusted_bounds: VPBoundingBox::new(
+                    origin + vp_height(top as u16) + vp_width(side as u16),
+                    vp_width(child_col.as_usize().saturating_sub(2 * side) as u16)
+                        + vp_height(size.row_height.as_usize().saturating_sub(top) as u16),
+                ),
                 ..current_box
             };
 
@@ -498,25 +511,33 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
                 None => {}
             };
 
-            // What the bar covers: the whole pane, but for a Discussion, which keeps its
-            // input out of the column, and a git log, whose bar is under its list and so
-            // scrolls the description beside the fixed header.
-            let (first_row, rows, target) = match active_window {
+            // What the bar covers: the whole pane, less the top padding of a prose window, but
+            // for a Discussion, whose bar rides its body band inside the padding, and a git
+            // log, whose bar is under its list and so scrolls the description beside the
+            // fixed header.
+            let (origin_row, origin_col, pane_cols) = self.content_geometry();
+            let (first_row, rows, cols, target) = match active_window {
                 Some(Window::Discussion(_)) => {
-                    (0, self.discussion.scrollbar_rows(), ScrollTarget::Window)
+                    let (first_row, rows, cols) = self.discussion.scrollbar_track();
+                    (first_row, rows, cols, ScrollTarget::Window)
                 }
                 Some(Window::GitLog(id)) => (
                     self.git_log.body_first_row(),
                     self.git_log.body_rows(),
+                    pane_cols - self.git_log.body_side(),
                     ScrollTarget::GitLogBody(id),
                 ),
-                _ => (0, size.row_height.as_usize(), ScrollTarget::Window),
+                _ => (
+                    top,
+                    size.row_height.as_usize().saturating_sub(top),
+                    pane_cols - side,
+                    ScrollTarget::Window,
+                ),
             };
             // No scrollbar is painted where the window has no scroll metrics (a terminal on
             // its alternate screen): that column belongs to the window.
             let scroll =
                 active_window.and_then(|window| span_metrics(&global_data.state, &window, target));
-            let (origin_row, origin_col, cols) = self.content_geometry();
             self.scrollbar_target = target;
             self.scrollbar.set_track(match scroll {
                 Some(_) => crate::tui::widgets::scrollbar::Track {
@@ -537,6 +558,13 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
             }
         });
     }
+}
+
+fn text_padding(padding: usize, size: VPSize) -> (usize, usize) {
+    (
+        crate::tui::widgets::padding::top(padding, size.row_height.as_usize()),
+        crate::tui::widgets::padding::side(padding, size.col_width.as_usize()),
+    )
 }
 
 /// The id of the first pane slot; each slot takes the next value.
@@ -649,6 +677,83 @@ mod tests {
                 _ => None,
             }
         }
+    }
+
+    /// A rendered markdown preview sits inside the padding, its bar just inside the right
+    /// one, below the top padding; a click maps from the inset text, and one in the padding
+    /// selects nothing.
+    #[test]
+    fn a_markdown_preview_is_padded_and_clicks_map_from_its_inset_text() {
+        use crate::loader::FileKey;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::selection::SelPoint;
+        use crate::tui::state::AppState;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        std::fs::write(&path, "foo bar baz\n").unwrap();
+        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let mut state =
+            AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
+        let window = Window::FilePreview(FileKey(0));
+        state.pane_manager.push_window(window);
+        state.pane_manager.set_focus(window);
+        assert!(state.shows_markdown(FileKey(0)));
+        let size = vp_width(80) + vp_height(24);
+        state.pane_manager.relayout(size);
+        let pane_box = *state.pane_manager.slot_box(0).unwrap();
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let mut component = PaneComponent::new(0, pane_id(0));
+        let origin = pane_box.style_adjusted_bounds.origin_pos;
+        component
+            .render(
+                &mut global_data,
+                pane_box,
+                VPBoundingBox::new(origin, size),
+                &mut HasFocus::default(),
+            )
+            .unwrap();
+
+        let (origin_row, origin_col, pane_cols) = component.content_geometry();
+        let content_rows = component
+            .content_box
+            .style_adjusted_bounds
+            .bounds_size
+            .row_height
+            .as_usize();
+        let track = component.scrollbar.track();
+        assert_eq!(track.first_row, 1, "one row of padding above the text");
+        assert_eq!(track.rows, content_rows - 1);
+        assert_eq!(
+            track.cols,
+            pane_cols - 2,
+            "the bar is inside the right padding"
+        );
+        assert_eq!(
+            global_data.state.pane_manager.window_page_width(&window),
+            pane_cols - 2 * 2 - 1
+        );
+
+        let mut press = |col: usize| {
+            let click = InputEvent::Mouse(MouseInput {
+                pos: vp_col(col as u16) + vp_row((origin_row + 1) as u16),
+                kind: MouseInputKind::MouseDown(Button::Left),
+                maybe_modifier_keys: None,
+            });
+            component
+                .handle_event(&mut global_data, click, &mut HasFocus::default())
+                .unwrap();
+            global_data.state.text_selection.take().map(|sel| sel.start)
+        };
+        assert_eq!(
+            press(origin_col + 1),
+            None,
+            "the left padding selects nothing"
+        );
+        assert_eq!(
+            press(origin_col + 2 + 4),
+            Some(SelPoint::Markdown { offset: 4 }),
+            "the click lands on `bar`"
+        );
     }
 
     /// A click on the rightmost column of a full-screen program reaches the program.
@@ -787,10 +892,12 @@ mod tests {
             }
         }
 
-        /// A click in the scrolling column on content row `row`.
+        /// A click in the description's scrollbar column, inside the right padding, on
+        /// content row `row`.
         fn click_at(&mut self, row: usize) {
+            let col = self.col_count - 1 - self.component.git_log.body_side();
             let click = InputEvent::Mouse(MouseInput {
-                pos: vp_col((self.col_count - 1) as u16) + vp_row(row as u16),
+                pos: vp_col(col as u16) + vp_row(row as u16),
                 kind: MouseInputKind::MouseDown(Button::Left),
                 maybe_modifier_keys: None,
             });

@@ -56,6 +56,11 @@ impl<P> Doc<P> {
         self.rows = at;
     }
 
+    /// Row the lines of section `index` start at; past the last section, the end.
+    pub(crate) fn section_start(&self, index: usize) -> usize {
+        self.starts.get(index).copied().unwrap_or(self.rows)
+    }
+
     /// The line at `row` of the document.
     pub(crate) fn line(&self, row: usize) -> Option<&DocLine<P>> {
         // Sections are cumulative, so the one holding `row` is the last that starts at

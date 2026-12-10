@@ -73,8 +73,11 @@ pub struct GitLogPaneComponent {
     help_rows: Vec<(usize, crate::tui::panes::git_log::actions::LogAction)>,
     /// Where the body was painted, over how many rows and columns, and how far it was
     /// scrolled: a drag there selects its text, and a click needs all of it to map back.
+    /// `body_side` is the padding left of the body and right of its scrollbar; the block
+    /// above it spans the whole pane.
     body_origin_row: usize,
     body_rows: usize,
+    body_side: usize,
     body_width: usize,
     body_scroll: usize,
     /// The drag over the body in progress.
@@ -107,6 +110,7 @@ impl GitLogPaneComponent {
             help_rows: Vec::new(),
             body_origin_row: 0,
             body_rows: 0,
+            body_side: 0,
             body_width: 0,
             body_scroll: 0,
             drag: None,
@@ -288,6 +292,10 @@ impl GitLogPaneComponent {
         self.body_rows
     }
 
+    pub(crate) fn body_side(&self) -> usize {
+        self.body_side
+    }
+
     /// The header field painted on pane row `row`, when the row is one of the fixed block's.
     fn field_at(&self, row: usize) -> Option<crate::tui::panes::git_log::header::HeaderRow> {
         let index = row.checked_sub(self.block_origin_row)?;
@@ -323,11 +331,15 @@ impl GitLogPaneComponent {
         (row < self.content_rows && col < self.content_cols).then_some((row, col))
     }
 
+    /// Whether pane row `row` is one of the description's: the wheel scrolls it there, over
+    /// its padding too.
+    fn on_body_rows(&self, row: usize) -> bool {
+        row >= self.body_origin_row && row < self.body_origin_row + self.body_rows
+    }
+
     /// Whether pane row `row` and column `col` are on the body of the selected commit.
     fn on_body(&self, row: usize, col: usize) -> bool {
-        row >= self.body_origin_row
-            && row < self.body_origin_row + self.body_rows
-            && col < self.body_width
+        self.on_body_rows(row) && col >= self.body_side && col < self.body_side + self.body_width
     }
 
     /// The byte offset in the selected commit's body under pane row `row` and column `col`.
@@ -340,7 +352,7 @@ impl GitLogPaneComponent {
         let lines = win.body_cache.as_ref()?.lines.as_slice();
         let index = self.body_scroll + row.checked_sub(self.body_origin_row)?;
         let line = lines.get(index)?;
-        crate::tui::widgets::markdown::offset_at(&line.spans, col)
+        crate::tui::widgets::markdown::offset_at(&line.spans, col.checked_sub(self.body_side)?)
     }
 
     /// The body text a drag covers, and the offsets it spans.
@@ -395,7 +407,10 @@ impl GitLogPaneComponent {
                     self.body_origin_row,
                     self.body_origin_row + self.body_rows.saturating_sub(1),
                 );
-                let col = col.min(self.body_width.saturating_sub(1));
+                let col = col.clamp(
+                    self.body_side,
+                    self.body_side + self.body_width.saturating_sub(1),
+                );
                 if let Some(offset) = self.body_offset(win, row, col) {
                     self.drag = Some(BodyDrag {
                         cursor: offset,
@@ -792,6 +807,11 @@ mod tests {
         assert_eq!(list_rows, 3, "40% of the eight rows the pane has");
         // Six block rows in a five-row detail area: the subject is cut off, and the pane row
         // it would take is one under the content.
+        assert_eq!(
+            component.field_at(list_rows + 5),
+            None,
+            "the cut row names no field, whatever reaches the lookup"
+        );
         let click = |row: u16| {
             InputEvent::Mouse(MouseInput {
                 pos: vp_col(2) + vp_row(row),
@@ -1110,6 +1130,42 @@ mod tests {
             "the description moved"
         );
         assert_eq!(win.selected, 0, "the commit under it did not");
+    }
+
+    /// Only the description is inset by the side padding, under a full-width header block
+    /// and a row of padding; a click maps from the inset text, and one in the padding does
+    /// not start a drag.
+    #[tokio::test]
+    async fn the_description_is_padded_under_its_header() {
+        let (mut global, mut component, origin) = long_body_frame(false).await;
+        assert_eq!(
+            component.body_origin_row,
+            component.list_rows + component.block.len() + 1,
+            "a gap under the block"
+        );
+        assert_eq!(component.body_side, 2);
+        assert_eq!(component.body_width, 60 - 2 * 2 - 1);
+        let mut has_focus = HasFocus::default();
+        let press = |col: u16| {
+            InputEvent::Mouse(MouseInput {
+                pos: vp_col(origin.0 + col) + vp_row(origin.1 + component.body_origin_row as u16),
+                kind: MouseInputKind::MouseDown(Button::Left),
+                maybe_modifier_keys: None,
+            })
+        };
+        let (in_padding, on_text) = (press(1), press(2 + 5));
+        component
+            .handle_event(&mut global, in_padding, &mut has_focus)
+            .unwrap();
+        assert!(component.drag.is_none(), "the padding starts no drag");
+        component
+            .handle_event(&mut global, on_text, &mut has_focus)
+            .unwrap();
+        assert_eq!(
+            component.drag.map(|drag| drag.anchor),
+            Some(5),
+            "the drag starts on the sixth byte of the body"
+        );
     }
 
     /// Renders one frame of a log whose commit has a description far longer than the pane.
