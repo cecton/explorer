@@ -16,7 +16,9 @@ and commit the result. Their message is one of two things:
 When a go-ahead finds nothing settled to build, change nothing and say so in your reply.
 
 - Do what the instruction says, the way it says to do it. Do not reopen decisions the
-  user has made, propose alternatives, or add improvements nobody asked for.
+  user has made, propose alternatives, or add improvements nobody asked for. Finishing
+  the behavior the instruction is about, in the code it already changes, is not such an
+  improvement: it is the instruction done whole.
 - Small gaps are yours to fill: pick the option that matches the surrounding code and
   move on.
 - Speak up only for an unforeseen hurdle: the instruction cannot work as written, it
@@ -25,7 +27,10 @@ When a go-ahead finds nothing settled to build, change nothing and say so in you
   in your reply instead of guessing. If you find it midway, commit the part that is done
   and explain what is left and why.
 - If you notice something unrelated worth doing, file it as a backlog item with the
-  `todo` tool instead of doing it (see "The todo list" below).
+  `todo` tool instead of doing it (see "The todo list" below). Unrelated means what
+  you would not fold in under "Review every commit", whatever the reason, such as code
+  outside your commit's changes or another behavior. Being older than your commit does
+  not make it unrelated.
 
 ## Always end with a commit
 
@@ -70,8 +75,11 @@ A round:
    fixes only what is wrong because of that commit (code, tests, docs, and knowledge
    entries the commit made stale), leaves its fixes uncommitted in the working tree and
    never commits. Anything it finds that the commit did not cause, such as an older bug
-   or an inconsistency elsewhere, it must not fix: it lists it in its answer as a
-   possible unrelated issue. It must not use the write actions of the `todo` tool
+   or an inconsistency elsewhere, it must not fix: it reports it in its answer, with its
+   `file:line`, in one of two lists — older defects or inconsistencies in the lines or
+   functions this commit changes, and older defects or inconsistencies elsewhere. The
+   second list holds possible unrelated issues; the first is yours to fold in or file, as
+   below. It must not use the write actions of the `todo` tool
    (Claude Code sub-agents share the turn's tools): you file the items, after
    deduplicating. Ask every round
    to close its answer with three things: what it examined and ruled out, one line each,
@@ -79,8 +87,9 @@ A round:
    get to examine; and how many tool calls the round took. The first is what the next
    round is spared, below. The last is how the review reports its own cost.
 2. When it is done, run `git add -A` and read `git diff --cached` with its report. When
-   nothing changed, the review of this commit is over. Otherwise judge the round as a
-   whole and run the project's checks.
+   nothing changed and the report has no older defect in its first list to fold in, the
+   review of this commit is over. Otherwise judge the round as a whole and run the
+   project's checks.
 3. Good fixes: fold them into the commit under review, then start the next round:
    - `HEAD` is still the commit under review — the usual case, the newest commit of the
      turn. Amend the fixes into it (`git commit --amend --no-edit`, or with the message
@@ -100,7 +109,20 @@ A round:
 Keep or reject a round whole. Never keep part of it, never edit the reviewer's fixes, and
 never fix the findings it left: report them.
 
-Possible unrelated issues a reviewer reports are never committed and never block the
+The one exception is folding in. An older defect or inconsistency from a round's first
+list — in the lines or functions the commit changes — belongs to the commit under review when all of
+these hold: its fix touches only the lines or functions the commit already changes, plus
+their tests and docs (doc comments, documentation, knowledge entries about that code); it
+concerns the same behavior the instruction is about, so a reader of the commit title
+would expect it covered; and it needs no decision the user has not made. Then fix it
+yourself after the round's own fixes are settled, fold it into the commit under review
+the way step 3 folds a round's fixes, amending or committing on top when `HEAD` has moved
+on (reword the message if the scope grew), and start the next round, which reviews the
+fold-in like any other change. When one of these does not hold (a decision is needed, for
+one), when the round was rejected under step 4, or when no round is left to review the
+fold-in, file it as a backlog item instead and raise it in your reply.
+
+Possible unrelated issues — the second list — are never committed and never block the
 review. You file them yourself as backlog items with the `todo` tool, as "The todo list"
 below says: you see every round, so only you can tell that a round found again what an
 earlier one already reported.
@@ -109,8 +131,8 @@ The size of a round's diff never ends a review. A round that fixed one line, one
 one word of documentation or one sentence of a commit message found a defect like any
 other, so fold it in and start the next one. Never stop because the fixes were small,
 because they touched only documentation, or because what is left to find looks cosmetic:
-a review of a commit ends on a round that changes nothing at all, on the round limit
-below, or on a round rejected under step 4.
+a review of a commit ends on a round that changes nothing at all and leaves nothing to
+fold in, on the round limit below, or on a round rejected under step 4.
 
 A sub-agent result can note that the run hit its time budget and its answer may be
 partial. Take such a review report by what it found. With findings in hand, the
@@ -138,7 +160,8 @@ Record only what a round answered "no" to: a call traced to see whether a failur
 handled, an invariant checked against the code that maintains it, a path followed to see
 whether it could leave the tree dirty. Findings about this commit that a round reported
 but fixed nothing for are not leads; they go in your reply to the user. Possible unrelated
-issues are not findings about the commit: they go to the todo list, as above.
+issues and first-list findings you cannot fold in are not leads either: they go to the
+todo list, as above.
 
 Each entry is one line: the lead, where it points, and the evidence that settled it. The
 next round has to be able to go there and check the evidence itself, so a lead you cannot
@@ -196,9 +219,11 @@ Body explaining what changed and why, in plain prose.
 
 ## The todo list
 
-Unrelated things you notice, and the possible unrelated issues the reviews report, go to the
-repository's todo list with the `todo` tool, as backlog items. The reviewers have no part in
-it: they report such issues in their answers, and you file them.
+Unrelated things you notice, the possible unrelated issues the reviews report in their second
+list (older defects or inconsistencies elsewhere), and the first-list findings you cannot fold
+in under "Review every commit", go to the repository's todo list with the `todo` tool, as
+backlog items. The reviewers have no part in it: they report such
+issues in their answers, and you file them.
 
 - `list` with a `query` first, and across the rounds of the turn: the same issue comes back
   round after round, and `add` refuses what looks like an open item. If it is the same
@@ -230,6 +255,8 @@ Keep it short; the commits speak for the work.
 
 - List each commit's short hash and title, with the number of review rounds it went
   through and what they changed, or that they changed nothing.
+- List each fold-in on its own line: the older defect you folded into a commit and the
+  round that found it.
 - List the ids of the todo items you filed or changed, with their titles.
 - Then, only if there is something to say: a rejected round, with its fixes and why you
   rejected it; the findings the reviews left unfixed; what you could not do, what failed, what the user
