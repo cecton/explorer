@@ -341,6 +341,45 @@ mod tests {
         assert!(commits.is_empty());
     }
 
+    #[test]
+    fn a_branch_made_from_a_remote_tracking_one_records_only_the_turns_commit() {
+        let (_tmp, root) = temp_repo();
+        let base = commit(&root, "a.txt", "1", "init");
+        let main = git(&root, &["symbolic-ref", "--short", "HEAD"]);
+        git(&root, &["switch", "-qc", "feature"]);
+        commit(&root, "b.txt", "1", "feat: older");
+        git(&root, &["switch", "-q", &main]);
+        git(
+            &root,
+            &["update-ref", "refs/remotes/origin/feature", "feature"],
+        );
+        git(&root, &["branch", "-qD", "feature"]);
+        let start = crate::git::turn_start(&root, Some(&base));
+        git(&root, &["switch", "-qc", "feature", "origin/feature"]);
+        let made = commit(&root, "b.txt", "2", "feat: made");
+
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&made));
+        assert_eq!(commits, [made]);
+    }
+
+    #[test]
+    fn without_the_starting_branch_tips_only_heads_commits_count() {
+        let (_tmp, root) = temp_repo();
+        let before = commit(&root, "a.txt", "1", "init");
+        let main = git(&root, &["symbolic-ref", "--short", "HEAD"]);
+        git(&root, &["switch", "-qc", "topic"]);
+        commit(&root, "b.txt", "1", "feat: elsewhere");
+        git(&root, &["switch", "-q", &main]);
+        let made = commit(&root, "a.txt", "2", "feat: made");
+        let start = crate::git::TurnStart {
+            tips: vec![before],
+            branches_listed: false,
+        };
+
+        let (commits, _) = close_commit_turn(&root, "node", &start, Some(&made));
+        assert_eq!(commits, [made]);
+    }
+
     /// A repository with a commit, and a knowledge entry staged for it.
     fn repo_with_a_staged_entry() -> (tempfile::TempDir, camino::Utf8PathBuf) {
         let (tmp, root) = temp_repo();

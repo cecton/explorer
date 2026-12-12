@@ -334,16 +334,28 @@ pub fn status_short(root: &camino::Utf8Path) -> Result<String, String> {
 /// its commits are those that no branch and not HEAD held when it started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnStart {
-    /// HEAD and the tip of every local branch, sorted.
+    /// HEAD and the tip of every local and remote-tracking branch, sorted.
     pub tips: Vec<String>,
+    /// Whether the branch tips could be listed. When not, `tips` is HEAD alone and holds
+    /// back no branch, so only the commits reachable from HEAD may count.
+    pub branches_listed: bool,
 }
 
 /// The start of a commit turn whose HEAD is `head`.
 pub fn turn_start(root: &camino::Utf8Path, head: Option<&str>) -> TurnStart {
-    let mut tips: Vec<String> = match git_output(
+    // Remote-tracking tips count too: a branch the turn creates from one, such as a PR
+    // branch only fetched so far, would otherwise bring all its older commits along.
+    let listed = git_output(
         root,
-        &["for-each-ref", "--format=%(objectname)", "refs/heads"],
-    ) {
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    );
+    let branches_listed = listed.is_ok();
+    let mut tips: Vec<String> = match listed {
         Ok(listed) => listed.lines().map(str::to_string).collect(),
         Err(e) => {
             tracing::warn!("cannot list the branch tips before the turn: {e}");
@@ -353,18 +365,26 @@ pub fn turn_start(root: &camino::Utf8Path, head: Option<&str>) -> TurnStart {
     tips.extend(head.map(str::to_string));
     tips.sort();
     tips.dedup();
-    TurnStart { tips }
+    TurnStart {
+        tips,
+        branches_listed,
+    }
 }
 
 /// The commits a turn that started at `start` made, oldest first: those reachable from a
 /// local branch or from `head` (HEAD now) and from none of the starting tips. An amend's
-/// new commit is one of them; a branch's older commits never are. A listing that fails
-/// falls back to `head` when it is new, so a commit that exists is never lost.
+/// new commit is one of them; a branch's older commits never are. Without the starting
+/// branch tips, only `head` is walked. A listing that fails falls back to `head` when it
+/// is new, so a commit that exists is never lost.
 pub fn commits_made(root: &camino::Utf8Path, start: &TurnStart, head: Option<&str>) -> Vec<String> {
     let Some(head) = head else {
         return Vec::new();
     };
-    let mut args = vec!["rev-list", "--reverse", "--branches", head, "--not"];
+    let mut args = vec!["rev-list", "--reverse"];
+    if start.branches_listed {
+        args.push("--branches");
+    }
+    args.extend([head, "--not"]);
     args.extend(start.tips.iter().map(String::as_str));
     match git_output(root, &args) {
         Ok(listed) => listed.lines().map(str::to_string).collect(),
