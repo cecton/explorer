@@ -158,7 +158,7 @@ thing the user has to look at.
 
 Once the review of a commit is over, and before the next commit or any push, format the
 markdown that commit changed: call the `format_markdown` tool on the `.md` files it changed
-that still exist if you have it, or else run `explorer fmt-md` on them. If anything
+if you have it, or else run `explorer fmt-md` on them. If anything
 changed, stage those files and fold them into that commit the way step 3 folds a round's
 fixes. This comes last because review rounds can still change markdown, and before any
 push because amending a pushed commit means a force-push.

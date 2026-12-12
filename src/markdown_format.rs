@@ -65,6 +65,8 @@ pub fn format_paths(
 }
 
 /// Formats the files in place and returns the paths rewritten; a read error writes nothing.
+///
+/// A commit that deletes a markdown file lists it, and a deleted file has no layout to fix.
 fn format_files(
     root: &camino::Utf8Path,
     relatives: &[camino::Utf8PathBuf],
@@ -75,6 +77,12 @@ fn format_files(
             continue;
         }
         let path = root.join(relative);
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{relative}: {e}")),
+        }
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{relative}: {e}"))?;
         let formatted = format_markdown(&text).map_err(|e| format!("{relative}: {e}"))?;
         if formatted != text {
@@ -168,15 +176,18 @@ mod tests {
     }
 
     #[test]
-    fn writes_nothing_when_a_listed_file_is_missing() {
+    fn skips_a_listed_file_that_is_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let root = camino::Utf8Path::from_path(tmp.path()).unwrap();
         std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n").unwrap();
-        let relatives = ["a.md", "missing.md"].map(camino::Utf8PathBuf::from);
-        assert!(format_files(root, &relatives).is_err());
+        let relatives = ["missing.md", "a.md"].map(camino::Utf8PathBuf::from);
+        assert_eq!(
+            format_files(root, &relatives).unwrap(),
+            [camino::Utf8PathBuf::from("a.md")]
+        );
         assert_eq!(
             std::fs::read_to_string(root.join("a.md")).unwrap(),
-            "|a|b|\n|-|-|\n"
+            "| a | b |\n| - | - |\n"
         );
     }
 
@@ -256,6 +267,49 @@ mod tests {
         );
         let outside = format_paths(root, &["../x.md"]).unwrap_err();
         assert!(outside.contains("outside the repository"), "{outside}");
+    }
+
+    #[test]
+    fn format_paths_skips_a_file_the_commit_deleted() {
+        let (_tmp, root) = temp_repo();
+        let root = root.as_path();
+        std::fs::write(root.join("gone.md"), "|a|b|\n|-|-|\n").unwrap();
+        std::fs::write(root.join("kept.md"), "|a|b|\n|-|-|\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-m", "init"]);
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        assert_eq!(
+            format_paths(root, &["gone.md", "kept.md"]).unwrap(),
+            [camino::Utf8PathBuf::from("kept.md")]
+        );
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_inspected_is_an_error_not_a_skip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n").unwrap();
+        std::fs::write(root.join("file.md"), "|a|b|\n|-|-|\n").unwrap();
+        let relatives = ["a.md", "file.md/x.md"].map(camino::Utf8PathBuf::from);
+        assert!(format_files(root, &relatives).is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.md")).unwrap(),
+            "|a|b|\n|-|-|\n"
+        );
+    }
+
+    #[test]
+    fn a_read_error_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        std::fs::write(root.join("a.md"), "|a|b|\n|-|-|\n").unwrap();
+        std::fs::write(root.join("bad.md"), [0xff, 0xfe, b'\n']).unwrap();
+        let relatives = ["a.md", "bad.md"].map(camino::Utf8PathBuf::from);
+        assert!(format_files(root, &relatives).is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.md")).unwrap(),
+            "|a|b|\n|-|-|\n"
+        );
     }
 
     #[test]
