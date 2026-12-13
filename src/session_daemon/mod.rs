@@ -6,6 +6,10 @@ pub(crate) mod client;
 mod daemon;
 mod protocol;
 
+/// What the app prints to ask the daemon to detach its client: an OSC with a private number,
+/// which a terminal that sees it anyway ignores. The daemon removes it from the stream.
+pub(crate) const DETACH_SEQUENCE: &[u8] = b"\x1b]5379;detach\x07";
+
 pub(crate) struct Paths {
     pub(crate) socket: std::path::PathBuf,
     pub(crate) lock: std::path::PathBuf,

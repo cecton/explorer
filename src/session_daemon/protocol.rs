@@ -16,6 +16,8 @@ const TO_CLIENT_OUTPUT: u8 = 3;
 const TO_CLIENT_DETACHED: u8 = 4;
 const TO_CLIENT_EXITED: u8 = 5;
 
+const DETACHED_VOLUNTARY: u8 = 1;
+
 const REFUSED_OTHER_BUILD: u8 = 0;
 const REFUSED_ENDING: u8 = 1;
 const REFUSED_OTHER_BUILD_UNKNOWN_PID: u8 = 2;
@@ -44,6 +46,12 @@ pub(crate) enum Refusal {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DetachReason {
+    Taken,
+    Voluntary,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ToClient {
     /// Its layout must never change: see the tags above.
     Welcome,
@@ -53,7 +61,7 @@ pub(crate) enum ToClient {
         message: String,
     },
     Output(Vec<u8>),
-    Detached,
+    Detached(DetachReason),
     /// `tail` is the end of what the app printed, kept only for a non-zero `code`: a crash
     /// message written on the alternate screen is gone once the client leaves it.
     Exited {
@@ -166,7 +174,10 @@ impl ToClient {
                 write_frame(out, TO_CLIENT_REFUSED, &payload)
             }
             Self::Output(bytes) => write_frame(out, TO_CLIENT_OUTPUT, bytes),
-            Self::Detached => write_frame(out, TO_CLIENT_DETACHED, &[]),
+            Self::Detached(DetachReason::Taken) => write_frame(out, TO_CLIENT_DETACHED, &[]),
+            Self::Detached(DetachReason::Voluntary) => {
+                write_frame(out, TO_CLIENT_DETACHED, &[DETACHED_VOLUNTARY])
+            }
             Self::Exited { code, tail } => {
                 let mut payload = code.to_be_bytes().to_vec();
                 payload.extend_from_slice(tail);
@@ -200,7 +211,10 @@ impl ToClient {
                 })
             }
             TO_CLIENT_OUTPUT => Ok(Self::Output(payload)),
-            TO_CLIENT_DETACHED => Ok(Self::Detached),
+            TO_CLIENT_DETACHED => Ok(Self::Detached(match payload.as_slice() {
+                [DETACHED_VOLUNTARY, ..] => DetachReason::Voluntary,
+                _ => DetachReason::Taken,
+            })),
             TO_CLIENT_EXITED => {
                 let [c0, c1, c2, c3, tail @ ..] = payload.as_slice() else {
                     return Err(invalid("short exit code"));
@@ -261,7 +275,8 @@ mod tests {
                 message: "over".into(),
             },
             ToClient::Output(vec![0, 255]),
-            ToClient::Detached,
+            ToClient::Detached(DetachReason::Taken),
+            ToClient::Detached(DetachReason::Voluntary),
             ToClient::Exited {
                 code: -3,
                 tail: b"boom".to_vec(),
@@ -296,7 +311,14 @@ mod tests {
             ToClient::read(&mut reader).unwrap(),
             ToClient::Output(vec![0, 255])
         );
-        assert_eq!(ToClient::read(&mut reader).unwrap(), ToClient::Detached);
+        assert_eq!(
+            ToClient::read(&mut reader).unwrap(),
+            ToClient::Detached(DetachReason::Taken)
+        );
+        assert_eq!(
+            ToClient::read(&mut reader).unwrap(),
+            ToClient::Detached(DetachReason::Voluntary)
+        );
         assert_eq!(
             ToClient::read(&mut reader).unwrap(),
             ToClient::Exited {

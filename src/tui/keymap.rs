@@ -14,6 +14,7 @@ use r3bl_tui::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Quit,
+    Detach,
     FocusNext,
     FocusPrev,
     OpenWindowPicker,
@@ -40,6 +41,7 @@ impl Action {
     fn from_slug(slug: &str) -> Option<Action> {
         Some(match slug {
             "quit" => Action::Quit,
+            "detach" => Action::Detach,
             "focus-next" => Action::FocusNext,
             "focus-prev" => Action::FocusPrev,
             "open-window-picker" => Action::OpenWindowPicker,
@@ -93,6 +95,7 @@ impl Default for Keymap {
                 (plain_char('m'), Action::OpenModelPicker),
                 (plain_char(':'), Action::OpenCommandLine),
                 (plain_char('q'), Action::Quit),
+                (plain_char('d'), Action::Detach),
                 (plain_char('x'), Action::ClosePane),
                 (plain_special(SpecialKey::Tab), Action::FocusNext),
                 (plain_special(SpecialKey::BackTab), Action::FocusPrev),
@@ -304,6 +307,7 @@ mod tests {
     fn defaults_match_historical_bindings() {
         let km = Keymap::default();
         assert_eq!(km.leader_action(&plain_char('q')), Some(Action::Quit));
+        assert_eq!(km.leader_action(&plain_char('d')), Some(Action::Detach));
         assert_eq!(
             km.leader_action(&plain_char(' ')),
             Some(Action::OpenWindowPicker)

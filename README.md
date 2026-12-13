@@ -120,8 +120,8 @@ runs in (see Sessions), but not quitting Explorer.
 Explorer keeps one background session per repository. The first `explorer` started in a
 repository starts it and attaches to it; closing the terminal only detaches, so terminals
 and running agent turns carry on. Running `explorer` again, from any terminal, takes the
-session over: the terminal that had it is detached and told so. Quitting Explorer ends the
-session.
+session over: the terminal that had it is detached and told so. `<leader>d` detaches the
+terminal you are in and leaves the session running. Quitting Explorer ends the session.
 
 - `--no-session` runs a separate instance, as Explorer did before sessions.
 - `--replace` ends the running session and starts a new one with the arguments you gave.

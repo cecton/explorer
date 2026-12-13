@@ -156,7 +156,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
         (
             " Leader ".to_string(),
             Cow::Owned(format!(
-                "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Quit  {}:Next/Prev  {}:Cancel",
+                "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Detach  {}:Quit  {}:Next/Prev  {}:Cancel",
                 leader_label(state, Action::OpenWindowPicker),
                 leader_label(state, Action::OpenTerminal),
                 leader_label(state, Action::OpenCommandLine),
@@ -168,6 +168,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 leader_label(state, Action::OpenModelPicker),
                 leader_label(state, Action::SendToBack),
                 leader_label(state, Action::ClosePane),
+                leader_label(state, Action::Detach),
                 leader_label(state, Action::Quit),
                 state
                     .keymap
@@ -247,6 +248,11 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
             } else {
                 Cow::Borrowed(rest)
             }
+        };
+        // A notice is the answer to the last key, which outside the panel only this bar shows.
+        let pane = match &state.tree_view.notice {
+            Some(notice) => Cow::Owned(notice.clone()),
+            None => pane,
         };
         (
             format!(
@@ -365,6 +371,13 @@ fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::{clock_text, conversation_tree_alert};
+
+    #[test]
+    fn a_notice_outside_the_panel_replaces_the_hints() {
+        let mut state = crate::tui::state::AppState::default();
+        state.tree_view.notice = Some("not in a session".to_string());
+        assert_eq!(super::hints(&state).1, "not in a session");
+    }
 
     #[test]
     fn clock_text_is_local_24h() {

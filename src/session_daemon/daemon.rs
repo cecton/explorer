@@ -21,9 +21,67 @@ pub(crate) struct Config {
     pub(crate) build_id: String,
 }
 
+enum Piece {
+    Bytes(Vec<u8>),
+    Detach,
+}
+
+/// Cuts [`DETACH_SEQUENCE`] out of the app's output. A read may end inside it, so the end
+/// of a chunk that could still become the sequence waits for the next chunk.
+#[derive(Default)]
+struct DetachScanner {
+    held: Vec<u8>,
+}
+
+impl DetachScanner {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<Piece> {
+        let sequence = crate::session_daemon::DETACH_SEQUENCE;
+        let mut data = std::mem::take(&mut self.held);
+        data.extend_from_slice(chunk);
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        while let Some(at) = data[start..]
+            .windows(sequence.len())
+            .position(|window| window == sequence)
+        {
+            if at > 0 {
+                pieces.push(Piece::Bytes(data[start..start + at].to_vec()));
+            }
+            pieces.push(Piece::Detach);
+            start += at + sequence.len();
+        }
+        let rest = &data[start..];
+        let keep = (1..sequence.len().min(rest.len() + 1))
+            .rev()
+            .find(|&n| rest.ends_with(&sequence[..n]))
+            .unwrap_or(0);
+        if rest.len() > keep {
+            pieces.push(Piece::Bytes(rest[..rest.len() - keep].to_vec()));
+        }
+        self.held = rest[rest.len() - keep..].to_vec();
+        pieces
+    }
+
+    fn finish(&mut self) -> Vec<Piece> {
+        let held = std::mem::take(&mut self.held);
+        if held.is_empty() {
+            Vec::new()
+        } else {
+            vec![Piece::Bytes(held)]
+        }
+    }
+}
+
 struct Attached {
     id: u64,
     stream: std::os::unix::net::UnixStream,
+}
+
+/// Shut down as well, so the client learns of it instead of waiting on a silent socket.
+fn evict(mut old: Attached, reason: crate::session_daemon::protocol::DetachReason) {
+    use crate::session_daemon::protocol::ToClient;
+    let _ = ToClient::Detached(reason).write(&mut old.stream);
+    let _ = old.stream.shutdown(std::net::Shutdown::Both);
 }
 
 struct Shared {
@@ -50,6 +108,13 @@ impl Shared {
             // socket nobody writes to.
             let _ = attached.stream.shutdown(std::net::Shutdown::Both);
             *client = None;
+        }
+    }
+
+    fn detach(&self) {
+        use crate::session_daemon::protocol::DetachReason;
+        if let Some(old) = self.client.lock().take() {
+            evict(old, DetachReason::Voluntary);
         }
     }
 
@@ -193,13 +258,25 @@ pub(crate) fn serve(config: Config) -> i32 {
     std::thread::spawn(move || {
         use std::io::Read;
         let mut buffer = vec![0u8; 16 * 1024];
+        let mut scanner = DetachScanner::default();
+        let emit = |pieces: Vec<Piece>| {
+            for piece in pieces {
+                match piece {
+                    Piece::Bytes(bytes) => {
+                        pump.remember(&bytes);
+                        pump.send(&ToClient::Output(bytes));
+                    }
+                    Piece::Detach => pump.detach(),
+                }
+            }
+        };
         while let Ok(n) = reader.read(&mut buffer) {
             if n == 0 {
                 break;
             }
-            pump.remember(&buffer[..n]);
-            pump.send(&ToClient::Output(buffer[..n].to_vec()));
+            emit(scanner.feed(&buffer[..n]));
         }
+        emit(scanner.finish());
         let _ = drained_tx.send(());
     });
 
@@ -250,7 +327,7 @@ pub(crate) fn serve(config: Config) -> i32 {
 }
 
 fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id: &str) {
-    use crate::session_daemon::protocol::{Refusal, ToClient, ToDaemon};
+    use crate::session_daemon::protocol::{DetachReason, Refusal, ToClient, ToDaemon};
     let _ = stream.set_read_timeout(Some(WRITE_TIMEOUT));
     let (cols, rows, theirs) = match ToDaemon::read(&mut stream) {
         Ok(ToDaemon::Hello {
@@ -292,9 +369,8 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
             .write(&mut writer);
             return;
         }
-        if let Some(mut old) = client.take() {
-            let _ = ToClient::Detached.write(&mut old.stream);
-            let _ = old.stream.shutdown(std::net::Shutdown::Both);
+        if let Some(old) = client.take() {
+            evict(old, DetachReason::Taken);
         }
         if ToClient::Welcome.write(&mut writer).is_err() {
             return;
@@ -332,7 +408,7 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_daemon::protocol::{Refusal, ToClient, ToDaemon};
+    use crate::session_daemon::protocol::{DetachReason, Refusal, ToClient, ToDaemon};
 
     fn start(script: &str, socket: &std::path::Path) -> std::thread::JoinHandle<i32> {
         let config = Config {
@@ -507,7 +583,7 @@ mod tests {
             match ToClient::read(&mut first).unwrap() {
                 ToClient::Output(_) => {}
                 other => {
-                    assert_eq!(other, ToClient::Detached);
+                    assert_eq!(other, ToClient::Detached(DetachReason::Taken));
                     break;
                 }
             }
@@ -521,6 +597,85 @@ mod tests {
             .unwrap();
         read_until(&mut second, "20 90");
         std::fs::write(&stop, "").unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_scanner_cuts_the_sequence_wherever_a_read_splits_it() {
+        let mut whole = b"ab".to_vec();
+        whole.extend_from_slice(crate::session_daemon::DETACH_SEQUENCE);
+        whole.extend_from_slice(b"cd\x1b[0m");
+        for split in 0..=whole.len() {
+            let mut scanner = DetachScanner::default();
+            let mut bytes = Vec::new();
+            let mut detaches = 0;
+            for chunk in [&whole[..split], &whole[split..]] {
+                for piece in scanner.feed(chunk) {
+                    match piece {
+                        Piece::Bytes(b) => bytes.extend(b),
+                        Piece::Detach => detaches += 1,
+                    }
+                }
+            }
+            assert_eq!(detaches, 1, "split at {split}");
+            assert_eq!(bytes, b"abcd\x1b[0m", "split at {split}");
+        }
+    }
+
+    #[test]
+    fn the_scanner_releases_a_partial_sequence_when_the_output_ends() {
+        let sequence = crate::session_daemon::DETACH_SEQUENCE;
+        let mut scanner = DetachScanner::default();
+        assert!(scanner.feed(&sequence[..3]).is_empty());
+        let mut out = Vec::new();
+        for piece in scanner.finish() {
+            match piece {
+                Piece::Bytes(b) => out.extend(b),
+                Piece::Detach => panic!("not a detach"),
+            }
+        }
+        assert_eq!(out, &sequence[..3]);
+    }
+
+    #[test]
+    fn the_scanner_passes_other_escapes_through() {
+        let mut scanner = DetachScanner::default();
+        let mut out = Vec::new();
+        for piece in scanner.feed(b"\x1b]52;c;aGk=\x07x") {
+            match piece {
+                Piece::Bytes(b) => out.extend(b),
+                Piece::Detach => panic!("not a detach"),
+            }
+        }
+        assert_eq!(out, b"\x1b]52;c;aGk=\x07x");
+    }
+
+    #[test]
+    fn the_app_asking_to_detach_drops_the_client_and_the_session_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start(
+            "read line; printf 'before\\033]5379;detach\\007after'; read line; echo again; exit 0",
+            &socket,
+        );
+        let (mut first, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut first).unwrap();
+        loop {
+            match ToClient::read(&mut first).unwrap() {
+                ToClient::Output(bytes) => {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("5379"));
+                }
+                other => {
+                    assert_eq!(other, ToClient::Detached(DetachReason::Voluntary));
+                    break;
+                }
+            }
+        }
+        let (mut second, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut second).unwrap();
+        read_until(&mut second, "again");
         handle.join().unwrap();
     }
 

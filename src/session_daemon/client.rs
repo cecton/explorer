@@ -204,7 +204,7 @@ impl Drop for AbortOnDrop {
 }
 
 enum Outcome {
-    Detached,
+    Detached(crate::session_daemon::protocol::DetachReason),
     Exited {
         code: i32,
         tail: Vec<u8>,
@@ -280,8 +280,8 @@ fn relay(stream: std::os::unix::net::UnixStream, size: (u16, u16)) -> std::io::R
     loop {
         match ToClient::read(&mut stream) {
             Ok(ToClient::Output(bytes)) => write_stdout(&bytes),
-            Ok(ToClient::Detached) => {
-                return Ok(Outcome::Detached);
+            Ok(ToClient::Detached(reason)) => {
+                return Ok(Outcome::Detached(reason));
             }
             Ok(ToClient::Exited { code, tail }) => {
                 return Ok(Outcome::Exited { code, tail });
@@ -439,8 +439,14 @@ pub(crate) fn attach(
             }
             code
         }
-        Ok(Outcome::Detached) => {
-            eprintln!("detached: another Explorer took this session");
+        Ok(Outcome::Detached(reason)) => {
+            use crate::session_daemon::protocol::DetachReason;
+            match reason {
+                DetachReason::Taken => {
+                    eprintln!("detached: another Explorer took this session");
+                }
+                DetachReason::Voluntary => eprintln!("detached"),
+            }
             0
         }
         Ok(Outcome::Signalled(signal)) => 128 + signal,

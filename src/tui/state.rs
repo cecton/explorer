@@ -100,7 +100,7 @@ pub struct TreeViewState {
     pub expanded: HashSet<crate::conversation::NodeId>,
     /// Node a first `d` marked for deletion; a second one on it deletes.
     pub armed_delete: Option<crate::conversation::NodeId>,
-    /// Last failure to report in the status bar, cleared by the next key.
+    /// Last message to report in the status bar, cleared by the next key.
     pub notice: Option<String>,
     /// The `/` filter: while it holds a word, the window lists the matching nodes flat.
     pub query: crate::tui::widgets::input_line::InputLine,

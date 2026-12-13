@@ -16,6 +16,14 @@ pub fn mark_nested() {
     }
 }
 
+static INNER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether this process is the app a session runs on its pty, the only one whose detach
+/// request the daemon reads.
+pub fn in_session() -> bool {
+    INNER.get().copied().unwrap_or(false)
+}
+
 fn is_standalone(no_session: bool, inner: bool, nested: bool) -> bool {
     no_session || inner || nested
 }
@@ -125,9 +133,11 @@ pub fn parse_args() -> Args {
     let theme: Option<String> = args.opt_value_from_str("--theme").expect("invalid --theme");
     let scan = args.contains("--scan");
     // `--inner` is how the session runs the app on its pty.
+    let inner = args.contains("--inner");
+    let _ = INNER.set(inner);
     let standalone = is_standalone(
         args.contains("--no-session"),
-        args.contains("--inner"),
+        inner,
         NESTED.get().copied().unwrap_or(false),
     );
     let replace = args.contains("--replace");

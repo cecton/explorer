@@ -64,6 +64,11 @@ pub(super) fn handle(
         _ => None,
     };
 
+    // A notice outside the panel is the answer to the last key, so the next one clears it.
+    if keyboard.is_some() {
+        global_data.state.tree_view.notice = None;
+    }
+
     // Leader key activation.
     if let Some(kp) = keyboard
         && kp == global_data.state.keymap.leader_key
@@ -244,7 +249,8 @@ pub(super) fn handle(
 
 /// Runs the shortcuts that mean the same thing in both keymap contexts, so the leader and
 /// global tables share one body. Returns the propagation when it acted, `None` when the
-/// action is one only the context that resolved it may handle.
+/// action is one only the context that resolved it may handle. `Quit` and `Detach` are
+/// bound in the leader table alone, so the global path never reaches them.
 fn apply_action(
     action: crate::tui::keymap::Action,
     global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
@@ -293,6 +299,17 @@ fn apply_action(
         }
         // Only the leader table binds this, so the global path can never reach it.
         Action::Quit => return Some(EventPropagation::ExitMainEventLoop),
+        Action::Detach => {
+            if crate::cli::in_session() {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = out
+                    .write_all(crate::session_daemon::DETACH_SEQUENCE)
+                    .and_then(|()| out.flush());
+            } else {
+                state.tree_view.notice = Some("not in a session".to_string());
+            }
+        }
         Action::DismissLeader => {}
         // The rest needs the context that resolved it: opening a window, or grabbing.
         Action::GrabTerminal
