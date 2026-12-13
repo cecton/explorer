@@ -8,8 +8,9 @@ no migration or backward-compatibility code. `README.md` describes the features.
 
 - Nightly pinned in `flake.nix` (`nix develop`); there is no `rust-toolchain` file.
   **Never run `rustup`.**
-- `vendor/r3bl-open-core` is a git submodule (the TUI framework, a fork). Never build,
-  format or lint it on its own; work on it only when asked.
+- `r3bl_tui` (the TUI framework) is a git dependency on a fork, `cecton/r3bl-open-core`
+  on `main`. To hack on it, use a `[patch]` pointing at a clone outside this repository,
+  and never commit that patch.
 
 ## Commands
 
@@ -22,7 +23,7 @@ so every switch between the two costs minutes and gigabytes of disk for no gain.
 cargo build --release                            # always release, even while developing
 cargo fmt                                        # required before every commit
 cargo xtask check-imports                        # enforces the import rules below
-cargo clippy --release --no-deps --all-targets   # --no-deps skips vendor; --all-targets lints tests
+cargo clippy --release --no-deps --all-targets   # --all-targets lints tests
 cargo test --release <name>                      # single test or module path filter
 cargo check --release                            # never plain `cargo check`
 cargo xtask update-themes                        # after touching themes/*.toml

@@ -262,13 +262,12 @@ Requirements:
   `claude` CLI, logged in, for `claude-code` endpoints.
 
 ```sh
-git clone --recursive https://github.com/cecton/explorer
+git clone https://github.com/cecton/explorer
 cd explorer
 cargo build --release
 ```
 
-The `--recursive` matters: the TUI framework Explorer is built on is vendored as a
-submodule in `vendor/r3bl-open-core`. Run the binary from anywhere inside a git
+Run the binary from anywhere inside a git
 repository; `--theme <name>` overrides the theme.
 
 The leader key is `` Alt+` ``. Press it and the status bar lists every shortcut of the
@@ -424,6 +423,6 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 inclusion in this work, as defined in the Apache-2.0 license, shall be dual licensed as
 above, without any additional terms or conditions.
 
-Two directories hold other people's work: `vendor/r3bl-open-core`, the TUI framework,
-which is Apache-2.0, and `themes/`, copied from Helix, where each theme keeps its own
+Two things hold other people's work: the TUI framework, `r3bl_tui`, pulled as a git
+dependency and Apache-2.0, and `themes/`, copied from Helix, where each theme keeps its own
 license and names it in its header when it has one.
