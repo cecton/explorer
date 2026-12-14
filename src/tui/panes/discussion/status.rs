@@ -1,50 +1,58 @@
 use std::time::Instant;
-/// One-line description of the outcome of a node, and whether it reports a failure.
-pub(crate) fn status_text(meta: &crate::conversation::metadata::Metadata) -> (String, bool) {
+/// One-line description of the outcome of a node. A failure comes last, as one line, with
+/// the byte range it takes in the text, for the error color.
+pub(crate) fn status_text(
+    meta: &crate::conversation::metadata::Metadata,
+) -> (String, Option<std::ops::Range<usize>>) {
     use crate::conversation::NodeStatus;
     use crate::conversation::NodeType;
     let kind = match meta.node_type {
         Some(NodeType::Compact) => "compact",
         _ => "",
     };
-    let (mut text, failed) = match meta.status {
-        Some(NodeStatus::Failed) => {
-            let error = meta.error.as_deref().unwrap_or("unknown error");
-            (format!("failed: {error}"), true)
-        }
-        Some(NodeStatus::Cancelled) => ("cancelled".to_string(), false),
-        Some(NodeStatus::Running) => ("running".to_string(), false),
-        Some(NodeStatus::Done) => ("done".to_string(), false),
-        None => (String::new(), false),
+    let mut text = match meta.status {
+        Some(NodeStatus::Cancelled) => "cancelled".to_string(),
+        Some(NodeStatus::Running) => "running".to_string(),
+        Some(NodeStatus::Done) => "done".to_string(),
+        Some(NodeStatus::Failed) | None => String::new(),
     };
-    let mut push = |part: &str| {
+    fn push(text: &mut String, part: &str) {
         if !part.is_empty() {
             if !text.is_empty() {
                 text.push_str(" · ");
             }
             text.push_str(part);
         }
-    };
-    push(kind);
+    }
+    push(&mut text, kind);
     let hashes: Vec<String> = meta
         .commits
         .iter()
         .map(|hash| hash.chars().take(7).collect())
         .collect();
-    push(&hashes.join(" "));
+    push(&mut text, &hashes.join(" "));
     if let Some(model) = meta.model_label() {
-        push(&model);
+        push(&mut text, &model);
     }
     if let Some(tokens) = meta.tokens_in {
-        push(&fmt_tokens(tokens));
+        push(&mut text, &fmt_tokens(tokens));
     }
     if let Some(cached) = meta.cached_in {
-        push(&format!("{} cached", fmt_tokens(cached)));
+        push(&mut text, &format!("{} cached", fmt_tokens(cached)));
     }
     if let Some(secs) = meta.secs {
-        push(&fmt_elapsed(secs));
+        push(&mut text, &fmt_elapsed(secs));
     }
-    (text, failed)
+    if meta.status != Some(NodeStatus::Failed) {
+        return (text, None);
+    }
+    // Provider errors can be a JSON blob over many lines: the first one says enough.
+    let error = meta.error.as_deref().unwrap_or("unknown error");
+    let error = error.lines().next().unwrap_or_default();
+    let start = text.len() + if text.is_empty() { 0 } else { " · ".len() };
+    push(&mut text, &format!("failed: {error}"));
+    let end = text.len();
+    (text, Some(start..end))
 }
 
 /// Size of the context of a turn: `962`, `96k`, `1.2M`.
@@ -91,39 +99,65 @@ pub(crate) fn resume_hint(
         .then(|| "sending a message resumes the interrupted turn".to_string())
 }
 
-/// Status line of window `id`: a refusal, the progress of a running turn, the place of
-/// its prompt in the queue, or the outcome of the node shown. The flag asks for the
-/// error color.
+/// Status line of window `id`: the progress of a running turn, the place of its prompt in
+/// the queue, or the outcome of the node shown, followed by what needs attention: the
+/// window's notice and a quota hold on its prompt. The range is that part of the text, for
+/// the error color; it always runs to the end of the text.
 pub(crate) fn status_line(
     state: &crate::tui::state::AppState,
     id: usize,
     discussion: &crate::tui::state::DiscussionState,
-) -> (String, bool) {
-    if let Some(notice) = &discussion.notice {
-        return (notice.clone(), true);
-    }
+) -> (String, Option<std::ops::Range<usize>>) {
     if !discussion.loaded {
-        return ("Loading…".to_string(), false);
+        return ("Loading…".to_string(), None);
     }
+    let (mut text, mut alert) = base_status(state, id, discussion);
+    let hold = crate::tui::panes::discussion::queue::quota_hold(state, id);
+    let appended = discussion.notice.iter().chain(hold.iter());
+    for part in appended {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        let start = alert.as_ref().map_or(text.len(), |alert| alert.start);
+        text.push_str(part);
+        alert = Some(start..text.len());
+    }
+    (text, alert)
+}
+
+fn base_status(
+    state: &crate::tui::state::AppState,
+    id: usize,
+    discussion: &crate::tui::state::DiscussionState,
+) -> (String, Option<std::ops::Range<usize>>) {
     let queued = crate::tui::panes::discussion::queue::queue_hint(state, id);
     let Some(node) = &discussion.node else {
         let help = "Enter:Send  Shift+Enter:New line";
-        return (queued.unwrap_or_else(|| help.to_string()), false);
+        return (queued.unwrap_or_else(|| help.to_string()), None);
     };
     if let Some(handle) = state.running_turns.get(node) {
         let mut text = progress_text(&handle.live.lock(), handle.started, state.spinner_tick);
         text.push_str(" · ");
         text.push_str(queued.as_deref().unwrap_or("Esc:Cancel"));
-        return (text, false);
+        return (text, None);
     }
     if let Some(queued) = queued {
-        return (queued, false);
+        return (queued, None);
     }
-    let (text, failed) =
-        crate::tui::panes::discussion::launch::shown_meta(&state.conversations.read(), discussion)
-            .map(status_text)
-            .unwrap_or_default();
-    (text, failed)
+    crate::tui::panes::discussion::launch::shown_meta(&state.conversations.read(), discussion)
+        .map(status_text)
+        .unwrap_or_default()
+}
+
+/// Where the red part of a wrapped status row begins, as a byte of `line`, which starts at
+/// byte `offset` of the text; `None` when the row has none of it.
+pub(crate) fn alert_split(
+    alert: Option<&std::ops::Range<usize>>,
+    offset: usize,
+    line: &str,
+) -> Option<usize> {
+    let split = alert?.start.saturating_sub(offset);
+    (split < line.len()).then_some(split)
 }
 
 /// The progress of a turn started at `started`: spinner, time, activity and context size.

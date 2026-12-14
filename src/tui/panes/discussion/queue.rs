@@ -78,24 +78,33 @@ pub(crate) fn ordinal(rank: usize) -> String {
     format!("{rank}{suffix}")
 }
 
-/// Status line part of a window whose prompt is queued: its place, or the time its
-/// quota hold lifts, and the keys that act on it.
+/// Status line part of a window whose prompt is queued: its place and the keys that act
+/// on it.
 pub(crate) fn queue_hint(state: &crate::tui::state::AppState, window: usize) -> Option<String> {
     let index = state
         .queued_turns
         .iter()
         .position(|entry| entry.window == window)?;
-    // Only the head waits on its hold: behind another prompt, the hold lifting starts nothing.
-    let held = state.queued_turns[index]
-        .hold_until
-        .filter(|until| index == 0 && *until > crate::util::time::now_secs());
-    let place = match held {
-        Some(until) => format!("queued until {}", crate::util::time::local_clock(until)),
-        None => format!("queued · {}", ordinal(index + 1)),
-    };
     Some(format!(
-        "{place} · Ctrl+Plus/Minus:Priority · Esc:Take back"
+        "queued · {} · Ctrl+Plus/Minus:Priority · Esc:Take back",
+        ordinal(index + 1)
     ))
+}
+
+/// Why the prompt queued by `window` waits, while its quota hold lasts. Derived on every
+/// frame so it cannot outlive the hold.
+pub(crate) fn quota_hold(state: &crate::tui::state::AppState, window: usize) -> Option<String> {
+    use crate::tui::panes::discussion::launch::Refusal;
+    // Only the head waits on its hold: behind another prompt, the hold lifting starts nothing.
+    let entry = state
+        .queued_turns
+        .first()
+        .filter(|entry| entry.window == window)?;
+    let until = entry
+        .hold_until
+        .filter(|until| *until > crate::util::time::now_secs())?;
+    let reason = Refusal::Quota { until }.into_reason();
+    Some(format!("queue held: {reason}"))
 }
 
 /// Moves the prompt queued by `window` one place earlier or later.
@@ -186,6 +195,9 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             ) {
                 None | Some(Ok(())) => {
                     state.queued_turns.remove(0);
+                    if let Some(discussion) = state.discussions.get_mut(&id) {
+                        discussion.notice = None;
+                    }
                     continue;
                 }
                 Some(Err(refusal)) => refusal,
@@ -210,14 +222,12 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                 state.queued_turns.remove(0);
             }
             if let Some(discussion) = state.discussions.get_mut(&id) {
-                discussion.notice = Some(if !held {
-                    reason
-                } else if hold_until.is_some() {
-                    // Enter cannot lift a quota hold before its reset.
-                    format!("queue held: {reason}")
-                } else {
-                    format!("queue held: {reason} · Enter:Retry")
-                });
+                discussion.notice = match (held, hold_until) {
+                    (false, _) => Some(reason),
+                    // The status line derives the quota hold from the queue entry.
+                    (true, Some(_)) => None,
+                    (true, None) => Some(format!("queue held: {reason} · Enter:Retry")),
+                };
             }
             if held {
                 return;

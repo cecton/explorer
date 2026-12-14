@@ -658,7 +658,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             }) => scroll + crate::tui::pane_manager::WHEEL_STEP,
             _ => {
                 if discussion.draft.handle_key(&input_event) {
-                    discussion.notice = None;
                     state.mark_session_dirty();
                     return Ok(EventPropagation::ConsumedRender);
                 }
@@ -910,24 +909,35 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                     band_width,
                 );
             }
-            let status_color = if alert { error_fg } else { status_fg };
             let cut_status = status_lines.len() > bands.status_rows;
             for row in 0..bands.status_rows {
-                let line = status_lines.get(row).map_or("", |(_, line)| line);
+                let (offset, line) = status_lines.get(row).copied().unwrap_or((0, ""));
                 let text = if cut_status && row + 1 == bands.status_rows {
                     crate::tui::panes::discussion::layout::ellipsized(line, text_width)
                 } else {
                     line.to_string()
                 };
+                let mut split = crate::tui::panes::discussion::status::alert_split(
+                    alert.as_ref(),
+                    offset,
+                    line,
+                )
+                .unwrap_or(text.len());
+                split = split.min(text.len());
+                while !text.is_char_boundary(split) {
+                    split -= 1;
+                }
+                let spans: Vec<_> = [(&text[..split], status_fg), (&text[split..], error_fg)]
+                    .into_iter()
+                    .filter(|(part, _)| !part.is_empty())
+                    .map(|(part, color)| crate::tui::widgets::markdown::Span::plain(part, color))
+                    .collect();
                 paint(
                     &mut render_ops,
                     band_origin,
                     bands.status_top + row,
-                    &[crate::tui::widgets::markdown::Span::plain(
-                        text,
-                        status_color,
-                    )],
-                    (status_color, pane_bg),
+                    &spans,
+                    (status_fg, pane_bg),
                     &crate::tui::widgets::markdown::Marks::none(pane_bg),
                     band_width,
                 );
@@ -1015,6 +1025,7 @@ mod tests {
     use crate::tui::panes::discussion::queue::move_queued;
     use crate::tui::panes::discussion::queue::ordinal;
     use crate::tui::panes::discussion::queue::queue_hint;
+    use crate::tui::panes::discussion::queue::quota_hold;
     use crate::tui::panes::discussion::queue::take_back;
     use crate::tui::panes::discussion::status::fmt_elapsed;
     use crate::tui::panes::discussion::status::fmt_tokens;
@@ -1117,9 +1128,9 @@ mod tests {
     #[test]
     fn status_text_names_the_compact_type() {
         let (_tmp, tree, id) = node_with_metadata("type: compact\nstatus: done\ntokens-in: 1200\n");
-        let (text, failed) = status_text(&tree.node(&id).unwrap().meta);
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
         assert_eq!(text, "done · compact · 1k");
-        assert!(!failed);
+        assert_eq!(alert, None);
     }
 
     #[test]
@@ -1127,9 +1138,9 @@ mod tests {
         let (_tmp, tree, id) = node_with_metadata(
             "type: commit\nstatus: done\ncommits: 0123456789abcdef 89abcdef01234567\ntokens-in: 1200\ncached-in: 1152\n",
         );
-        let (text, failed) = status_text(&tree.node(&id).unwrap().meta);
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
         assert_eq!(text, "done · 0123456 89abcde · 1k · 1k cached");
-        assert!(!failed);
+        assert_eq!(alert, None);
     }
 
     #[test]
@@ -1137,27 +1148,37 @@ mod tests {
         let (_tmp, tree, id) = node_with_metadata(
             "type: feedback\nstatus: done\ntokens-in: 28937\ncached-in: 28416\n",
         );
-        let (text, failed) = status_text(&tree.node(&id).unwrap().meta);
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
         assert_eq!(text, "done · 28k · 28k cached");
-        assert!(!failed);
+        assert_eq!(alert, None);
     }
 
     #[test]
     fn status_text_does_not_repeat_the_feedback_mode() {
         let (_tmp, tree, id) =
             node_with_metadata("type: feedback\nstatus: done\ntokens-in: 28937\n");
-        let (text, failed) = status_text(&tree.node(&id).unwrap().meta);
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
         assert_eq!(text, "done · 28k");
-        assert!(!failed);
+        assert_eq!(alert, None);
     }
 
     #[test]
     fn status_text_reports_the_error_of_a_failed_node() {
         let (_tmp, tree, id) =
             node_with_metadata("type: feedback\nstatus: failed\nerror: rate limited\n");
-        let (text, failed) = status_text(&tree.node(&id).unwrap().meta);
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
         assert_eq!(text, "failed: rate limited");
-        assert!(failed);
+        assert_eq!(alert, Some(0..text.len()));
+    }
+
+    #[test]
+    fn the_red_part_of_a_failed_node_is_its_error_alone() {
+        let (_tmp, tree, id) = node_with_metadata(
+            "type: feedback\nstatus: failed\nerror: rate limited\n{\"detail\": 1}\ntokens-in: 1200\n",
+        );
+        let (text, alert) = status_text(&tree.node(&id).unwrap().meta);
+        assert_eq!(text, "1k · failed: rate limited");
+        assert_eq!(&text[alert.unwrap()], "failed: rate limited");
     }
 
     #[test]
@@ -1844,7 +1865,7 @@ mod tests {
         let (status, alert) = status_line(&state, 0, &state.discussions[&0]);
         assert!(status.starts_with("queued · 2nd · "));
         assert!(status.ends_with("Esc:Take back"));
-        assert!(!alert);
+        assert_eq!(alert, None);
     }
 
     #[test]
@@ -1869,7 +1890,57 @@ mod tests {
 
         state.queued_turns.swap(0, 1);
         let hint = queue_hint(&state, 0).unwrap();
-        assert!(hint.starts_with("queued until "), "{hint}");
+        assert!(hint.starts_with("queued · 1st · "), "{hint}");
+        assert!(quota_hold(&state, 0).is_some());
+    }
+
+    #[test]
+    fn a_notice_is_the_red_end_of_the_status_line() {
+        let (_tmp, mut state) = state_with_failed_child();
+        queue(&mut state, &[0]);
+        state.discussions.get_mut(&0).unwrap().notice = Some("nope".to_string());
+        let (status, alert) = status_line(&state, 0, &state.discussions[&0]);
+        assert!(status.starts_with("queued · 1st · "), "{status}");
+        assert_eq!(&status[alert.unwrap()], "nope");
+    }
+
+    #[test]
+    fn a_key_leaves_the_notice_of_a_window_in_place() {
+        use r3bl_tui::Key;
+        let mut global_data = global_data_with_drafts(&[""]);
+        global_data.state.discussions.get_mut(&0).unwrap().notice = Some("nope".to_string());
+        let mut component = DiscussionComponent::new(crate::tui::pane_component::pane_id(0));
+        type_into(
+            &mut component,
+            &mut global_data,
+            0,
+            &[crate::tui::test_support::key(Key::Character('a'))],
+        );
+        assert_eq!(global_data.state.discussions[&0].draft.text(), "a");
+        assert_eq!(
+            global_data.state.discussions[&0].notice.as_deref(),
+            Some("nope")
+        );
+    }
+
+    #[test]
+    fn the_quota_hold_ends_with_its_time() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) = state_with_failed_child();
+        state.queued_turns = vec![PendingTurn {
+            window: 0,
+            parent: None,
+            hold_until: Some(crate::util::time::now_secs() + 3600),
+        }];
+        let (status, alert) = status_line(&state, 0, &state.discussions[&0]);
+        assert!(status.starts_with("queued · 1st · "), "{status}");
+        assert!(
+            status[alert.unwrap()].starts_with("queue held: the quota is used up"),
+            "{status}"
+        );
+
+        state.queued_turns[0].hold_until = Some(crate::util::time::now_secs() - 1);
+        assert_eq!(status_line(&state, 0, &state.discussions[&0]).1, None);
     }
 
     #[test]
@@ -2663,7 +2734,12 @@ mod tests {
         assert_eq!(queued_windows(&state), [0]);
         assert!(state.running_turns.is_empty());
         assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
-        assert!(queue_hint(&state, 0).unwrap().starts_with("queued until "));
+        assert!(
+            queue_hint(&state, 0)
+                .unwrap()
+                .starts_with("queued · 1st · ")
+        );
+        assert!(quota_hold(&state, 0).is_some());
 
         // Nothing tries the prompt again before the reset passes.
         DiscussionComponent::release_queue(&mut state, main_tx.clone());
@@ -2706,10 +2782,11 @@ mod tests {
         // The quota is still used up: the prompt waits for the new reset, not a failure.
         assert_eq!(queued_windows(&state), [0]);
         assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
-        let notice = state.discussions[&0].notice.as_deref().unwrap();
+        assert_eq!(state.discussions[&0].notice, None);
+        let hold = quota_hold(&state, 0).unwrap();
         assert!(
-            notice.starts_with("queue held: the quota is used up"),
-            "{notice}"
+            hold.starts_with("queue held: the quota is used up"),
+            "{hold}"
         );
     }
 
