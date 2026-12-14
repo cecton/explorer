@@ -166,6 +166,12 @@ changed, stage those files and fold them into that commit the way step 3 folds a
 fixes. This comes last because review rounds can still change markdown, and before any
 push because amending a pushed commit means a force-push.
 
+## Resuming an interrupted turn
+
+A review cut short by an interruption is not over: run again the round that did not
+report, counting only rounds that reported toward the limit. Then finish the turn: the
+remaining commits, their reviews and the markdown formatting.
+
 ## Leads already ruled out
 
 A round re-chases the suspicions the round before it chased, because the commit carries

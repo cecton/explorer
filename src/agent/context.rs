@@ -339,6 +339,11 @@ pub fn compact_request(instructions: &str) -> String {
     }
 }
 
+const SUBAGENTS_ON_RESUME: &str = " A sub-agent that was running when the turn stopped \
+    is gone: a call that returned an error or no report did not happen, and anything it \
+    changed was lost with the rest. Never redo its work by hand or guess its answer: \
+    start it again, with the same prompt, if you still need it.";
+
 /// What a `/continue` turn asks the model: the state of the interrupted turn of the
 /// node it replays, then how to go on. `interrupted` is how the turn ended, `None` for
 /// one that ran to completion; `discarded` whether the uncommitted work of that turn
@@ -360,10 +365,13 @@ pub fn continue_request(interrupted: Option<&str>, discarded: bool, instructions
             " The changes that turn left uncommitted were discarded when it ended: the \
              working tree holds nothing of that turn but the commits it made. Redo them \
              from what you know of that turn: the conversation above holds every edit \
-             and command you made.",
+             and command you made, except what a sub-agent changed.",
         );
     } else {
         note.push_str(" That turn left no uncommitted work behind, so nothing was lost.");
+    }
+    if interrupted.is_some() {
+        note.push_str(SUBAGENTS_ON_RESUME);
     }
     note.push(']');
     match instructions.trim() {
@@ -724,7 +732,11 @@ mod tests {
         assert!(bare.contains("discarded"));
         assert!(bare.contains("the conversation above holds every edit"));
         assert!(!bare.contains("stash"));
-        assert!(bare.ends_with("made.]"));
+        assert!(bare.contains("start it again"));
+        assert!(bare.ends_with("if you still need it.]"));
+
+        let feedback = continue_request(Some("boom"), true, "");
+        assert!(feedback.contains("sub-agent"));
 
         let kept = continue_request(Some("boom"), false, "");
         assert!(kept.contains("nothing was lost"));
@@ -737,6 +749,7 @@ mod tests {
         let done = continue_request(None, false, "");
         assert!(done.contains("ran to its end"));
         assert!(!done.contains("interrupted"));
+        assert!(!done.contains("sub-agent"));
     }
 
     #[test]

@@ -9,8 +9,12 @@ pub(crate) enum TurnKind {
     /// The built-in `/compact`: summarize the branch so far.
     Compact { instructions: String },
     /// The built-in `/continue`: resume the turn of an interrupted node in the mode it
-    /// ran, replaying its transcript and adding a note of how it ended.
-    Continue(crate::agent::Mode),
+    /// ran, replaying its transcript and adding a note of how it ended. `system_prompt`
+    /// is whether that turn ran under the mode's system prompt.
+    Continue {
+        mode: crate::agent::Mode,
+        system_prompt: bool,
+    },
     /// The built-in `/update`: a commit turn that verifies the knowledge base, never nudged.
     Update,
 }
@@ -268,7 +272,7 @@ pub(crate) fn compose_launch(
                     "/continue has nothing to resume in a new conversation".to_string(),
                 )));
             };
-            let (interrupted, mode, discarded, resumed_command) = {
+            let (interrupted, mode, system_prompt, discarded, resumed_command) = {
                 let tree = state.conversations.read();
                 let Some(resumed) = tree.node(node) else {
                     return Some(Err(Refusal::Rejected(
@@ -283,6 +287,7 @@ pub(crate) fn compose_launch(
                 (
                     interrupted_of(resumed),
                     node_mode(resumed),
+                    !resumed.meta.no_system_prompt,
                     resumed.meta.scratch_reset,
                     resumed.meta.command.clone(),
                 )
@@ -296,7 +301,10 @@ pub(crate) fn compose_launch(
                     &instructions,
                 ),
                 Some(typed),
-                TurnKind::Continue(mode),
+                TurnKind::Continue {
+                    mode,
+                    system_prompt,
+                },
                 command,
             )
         }
@@ -362,12 +370,18 @@ pub(crate) fn start_turn(
         spec,
         investigates,
     } = launch;
-    // A resumed commit turn gets no mode prompt, like `system-prompt: off`; an update too.
+    // A resume runs under the system prompt of the turn it resumes: a commit turn's rules
+    // live there and not in the transcript, which the agent would otherwise resume without.
     let no_system_prompt = matches!(
         kind,
-        TurnKind::NoSystemPrompt | TurnKind::Update | TurnKind::Continue(Mode::Commit)
+        TurnKind::NoSystemPrompt
+            | TurnKind::Update
+            | TurnKind::Continue {
+                system_prompt: false,
+                ..
+            }
     );
-    let continuing = matches!(kind, TurnKind::Continue(_));
+    let continuing = matches!(kind, TurnKind::Continue { .. });
     let update = command.as_deref() == Some(crate::agent::commands::UPDATE);
     // Nothing an agent says or does runs in a repository the user has not allowed it in,
     // and the scan is how they come to know whether they should.
@@ -376,13 +390,17 @@ pub(crate) fn start_turn(
     }
     // A compact turn changes nothing, so it runs as feedback.
     let (mode, node_type, compact) = match kind {
-        TurnKind::Prompt(Mode::Feedback) | TurnKind::Continue(Mode::Feedback) => {
-            (Mode::Feedback, NodeType::Feedback, None)
-        }
+        TurnKind::Prompt(Mode::Feedback)
+        | TurnKind::Continue {
+            mode: Mode::Feedback,
+            ..
+        } => (Mode::Feedback, NodeType::Feedback, None),
         TurnKind::Prompt(Mode::Commit)
         | TurnKind::Update
         | TurnKind::NoSystemPrompt
-        | TurnKind::Continue(Mode::Commit) => (Mode::Commit, NodeType::Commit, None),
+        | TurnKind::Continue {
+            mode: Mode::Commit, ..
+        } => (Mode::Commit, NodeType::Commit, None),
         TurnKind::Compact { instructions } => {
             (Mode::Feedback, NodeType::Compact, Some(instructions))
         }

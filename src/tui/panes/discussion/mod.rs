@@ -1690,7 +1690,7 @@ mod tests {
             .draft
             .set_text("go on");
         let launch = compose_launch(&state, 1).unwrap().unwrap();
-        assert!(matches!(launch.kind, TurnKind::Continue(_)));
+        assert!(matches!(launch.kind, TurnKind::Continue { .. }));
         assert!(
             start_turn(&mut state, main_tx, launch).is_ok(),
             "a resume of an interrupted node with children must be allowed"
@@ -2022,7 +2022,13 @@ mod tests {
             .set_text("/continue");
         let launch = compose_launch(&state, 1).unwrap().unwrap();
         assert_eq!(launch.parent, Some(NodeId::new("a2")));
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Feedback)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
         assert!(launch.command.is_none());
 
         state
@@ -2033,7 +2039,13 @@ mod tests {
             })
             .unwrap();
         let launch = compose_launch(&state, 1).unwrap().unwrap();
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Commit)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                system_prompt: true
+            }
+        ));
         assert!(launch.command.is_none());
         // Resuming an interrupted update keeps it an update, so it is never nudged to commit.
         state
@@ -2041,10 +2053,17 @@ mod tests {
             .write()
             .update_meta(&NodeId::new("a2"), |meta| {
                 meta.command = Some("update".to_string());
+                meta.no_system_prompt = true;
             })
             .unwrap();
         let launch = compose_launch(&state, 1).unwrap().unwrap();
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Commit)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                system_prompt: false
+            }
+        ));
         assert_eq!(launch.command.as_deref(), Some("update"));
         // The note carries the recorded error and the prompt as typed.
         assert!(launch.prompt.contains("was interrupted"));
@@ -2181,7 +2200,13 @@ mod tests {
             .set_text("keep going, use the other parser");
         let launch = compose_launch(&state, 1).unwrap().unwrap();
         assert_eq!(launch.parent, Some(NodeId::new("a2")));
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Feedback)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
         assert!(launch.prompt.contains("was interrupted"));
         assert_eq!(
             launch.input.as_deref(),
@@ -2284,7 +2309,13 @@ mod tests {
             .set_text("go on");
         let launch = compose_launch(&state, 1).unwrap().unwrap();
         assert_eq!(launch.parent, Some(NodeId::new("a2")));
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Feedback)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
         assert!(launch.prompt.contains(crate::conversation::CANCELLED_ERROR));
     }
 
@@ -2308,7 +2339,13 @@ mod tests {
             .draft
             .set_text("go on");
         let launch = compose_launch(&state, 1).unwrap().unwrap();
-        assert!(matches!(launch.kind, TurnKind::Continue(Mode::Commit)));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                ..
+            }
+        ));
     }
 
     #[test]
