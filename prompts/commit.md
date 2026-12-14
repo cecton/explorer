@@ -43,6 +43,9 @@ in git when you finish.
   files and no untracked files left behind. There is no other way to finish. Never
   restore or discard your own changes to get back to a clean tree; cleaning up is
   Explorer's job, not yours.
+- When the work depends on a long-running process, wait for it and finish the work in
+  the same turn, however long it takes; never leave the rest for the user to come back
+  to.
 - If you changed nothing, do not create an empty commit.
 - Several commits in one turn are fine when the work splits into separate logical
   changes.

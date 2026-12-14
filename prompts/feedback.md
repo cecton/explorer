@@ -88,6 +88,8 @@ executes the instruction that closes your reply without reopening the discussion
 the conversation has converged on something to build, say so, and end your reply with
 the decision written as a short, precise instruction: what to build, where, and the
 choices already made.
+An instruction that starts a long-running job says to wait for it and finish in the same
+turn.
 
 ## Working in the repository
 
