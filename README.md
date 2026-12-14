@@ -95,7 +95,9 @@ source.
 - **Editing**: `e` opens the file in `$VISUAL` or `$EDITOR` in a terminal window.
   `<leader>:` then `!cmd` runs a command in a new terminal, with `%` standing for the file, `%dir` for
   its directory, `%crate` and `%repo` for the nearest `Cargo.toml` and `.git`, and
-  `%project` for the name of the repository directory; `%%` is a literal `%`.
+  `%project` for the name of the repository directory; `%%` is a literal `%`. Typing `%`
+  lists the forms that expand there, filtered by the name typed after it (`_` is allowed
+  in a name); Tab moves the highlight through them and Enter takes the highlighted one.
 
 The syntax colors and the symbol references come from rust-analyzer, through an LSP
 client in `src/lsp.rs`. That client is what an IDE's code intelligence runs on, and here

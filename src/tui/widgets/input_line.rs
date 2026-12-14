@@ -153,6 +153,19 @@ impl InputLine {
         &self.text
     }
 
+    pub fn cursor_byte(&self) -> usize {
+        grapheme_byte_offset(&self.text, self.cursor)
+    }
+
+    pub fn replace_range(&mut self, range: std::ops::Range<usize>, text: &str) {
+        use unicode_segmentation::UnicodeSegmentation;
+        self.text.replace_range(range.clone(), text);
+        self.cursor = self.text[..range.start + text.len()]
+            .graphemes(true)
+            .count();
+        self.selection = None;
+    }
+
     /// Replaces the text and puts the cursor at its end.
     pub fn set_text(&mut self, text: impl Into<String>) {
         use unicode_segmentation::UnicodeSegmentation;

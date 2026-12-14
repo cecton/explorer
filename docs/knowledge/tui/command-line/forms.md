@@ -1,0 +1,11 @@
+---
+title: The `%` forms and their completion
+summary: The `%` forms of a shell command: what each expands to, where each is available, and how typing `%` lists and completes them.
+refs: src/tui/command_line.rs, FORMS, form_at, typed_form, expand_placeholders, preview_file
+---
+
+The `%` forms are one table, `FORMS`, read by both expansion and the palette: `%` the file in focus, `%dir` its directory, `%crate` and `%repo` the nearest ancestor directory holding a `Cargo.toml` or a `.git` (absolute paths), `%project` the repository directory's name, `%%` a literal `%`. `%d`, `%c` and `%r` are the `short` names of `%dir`, `%crate` and `%repo`, on the same row (`%dir  %d`). Every form except `%project` and `%%` needs the file preview the line was opened from (`preview_file`), so mouse focus does not move it. A name matches only at a word end, so `%crate` is never `%c` plus `rate`; `form_at` is the lookup, returning the form and name typed; `expand_placeholders` shell-quotes the result. A `%` naming no form is the file in focus.
+
+Typing a `%` inside a shell command (`!`, `after-agents`, an alias invocation, or `alias name <command>`) lists the forms that expand there, filtered by the name between the `%` and the cursor, matched against either name of a form. `typed_form` reads that name: lowercase letters and `_`, never a second `%`. The cursor must have no word character after it, nor a `%` when nothing is typed yet, as expansion would not read a form there either; so `%repo/src` ends the form instead of opening the palette. A form typed whole stays listed, first and highlighted.
+
+Enter runs the line when the highlighted row is what is typed. Until Tab or Shift+Tab picks a row (`CommandLine::touched`, cleared when the text or cursor changes), that is a form typed under either name, or a bare `%`: with no file the first row is `%project`, and a literal `100%` must not become it. Once a row is picked, Enter writes its long name over the form being typed and leaves the rest of the line alone, text after the cursor included: Tab then Enter on `%d` gives `%dir`. Forms needing a file are hidden where none is in focus, except in an alias definition, where all are offered and the ones needing a file say so, since an alias is expanded where it runs.

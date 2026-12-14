@@ -119,6 +119,201 @@ impl AliasRow {
 pub(crate) enum Entry {
     Command(&'static Command),
     Alias(AliasRow),
+    Form { form: &'static Form, deferred: bool },
+}
+
+/// Expansion and completion both read this table, so a form cannot run without being
+/// listed, nor be listed without running.
+pub(crate) struct Form {
+    typed: &'static str,
+    short: Option<&'static str>,
+    expansion: Expansion,
+    description: &'static str,
+}
+
+enum Expansion {
+    Literal,
+    Project,
+    File,
+    Dir,
+    Ancestor(&'static str),
+}
+
+impl Form {
+    fn name(&self) -> &'static str {
+        &self.typed[1..]
+    }
+
+    fn names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.name()).chain(self.short.map(|short| &short[1..]))
+    }
+
+    fn needs_file(&self) -> bool {
+        !matches!(self.expansion, Expansion::Literal | Expansion::Project)
+    }
+}
+
+static FORMS: [Form; 6] = [
+    Form {
+        typed: "%",
+        short: None,
+        expansion: Expansion::File,
+        description: "the file in focus",
+    },
+    Form {
+        typed: "%dir",
+        short: Some("%d"),
+        expansion: Expansion::Dir,
+        description: "the directory of the file in focus",
+    },
+    Form {
+        typed: "%crate",
+        short: Some("%c"),
+        expansion: Expansion::Ancestor("Cargo.toml"),
+        description: "the nearest directory holding Cargo.toml",
+    },
+    Form {
+        typed: "%repo",
+        short: Some("%r"),
+        expansion: Expansion::Ancestor(crate::loader::GIT_DIR),
+        description: "the nearest directory holding .git",
+    },
+    Form {
+        typed: "%project",
+        short: None,
+        expansion: Expansion::Project,
+        description: "the name of the repository directory",
+    },
+    Form {
+        typed: "%%",
+        short: None,
+        expansion: Expansion::Literal,
+        description: "a literal %",
+    },
+];
+
+/// The form `s` starts with, whole, and the name it is typed as there: `%crate` is never
+/// `%c` followed by `rate`. `%%` is the escape; a `%` no name follows is no form of its
+/// own, and stands for the file.
+fn form_at(s: &str) -> Option<(&'static Form, &'static str)> {
+    FORMS.iter().find_map(|form| {
+        form.names()
+            .find(|name| !name.is_empty() && s.starts_with(name) && is_word_end(&s[name.len()..]))
+            .map(|name| (form, name))
+    })
+}
+
+struct TypedForm {
+    start: usize,
+    prefix: String,
+}
+
+/// The form the cursor is in: the `%` before it, and the name characters between. A `%`
+/// that a preceding one escapes is not one, and neither is a bare `%` the `%` after the
+/// cursor pairs with. A name holding anything but lowercase letters and `_` ends the form
+/// instead of opening the palette on it, and so does a word character after the cursor:
+/// the expansion would not read the token as a form either, so taking one would rewrite it.
+fn typed_form(text: &str, cursor: usize) -> Option<TypedForm> {
+    let is_name = |c: char| c.is_ascii_lowercase() || c == '_';
+    let before = text.get(..cursor)?;
+    let start = before.rfind('%')?;
+    let name = before.get(start + 1..)?;
+    if !name.chars().all(is_name) {
+        return None;
+    }
+    let escaped = before[..start]
+        .chars()
+        .rev()
+        .take_while(|c| *c == '%')
+        .count()
+        % 2
+        == 1;
+    let after = text.get(cursor..)?;
+    if escaped || !is_word_end(after) || (name.is_empty() && after.starts_with('%')) {
+        return None;
+    }
+    Some(TypedForm {
+        start,
+        prefix: name.to_string(),
+    })
+}
+
+/// Whether the line hands its command on to run later: an alias is expanded where it runs,
+/// not where it is typed, so the preview in focus now says nothing about its forms.
+fn alias_definition(typed: &str) -> bool {
+    let Some(rest) = typed.trim_start().strip_prefix("alias") else {
+        return false;
+    };
+    rest.starts_with(char::is_whitespace)
+        && rest.trim_start().split_once(char::is_whitespace).is_some()
+}
+
+/// Whether the line runs a shell command, the only place a form expands.
+fn shell_context(typed: &str, state: &crate::tui::state::AppState) -> bool {
+    let typed = typed.trim_start();
+    if typed.starts_with('!') || alias_definition(typed) {
+        return true;
+    }
+    let Some((word, _rest)) = typed.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if word == crate::tui::after_agents::NAME {
+        return true;
+    }
+    // A command of the same name runs instead of the alias, so its argument is no shell command.
+    !COMMANDS.iter().any(|command| command.name == word) && is_alias(state, word)
+}
+
+/// The file the line stands for: the one in the preview it was opened from, which is the
+/// one expanding reads, however focus moves meanwhile.
+fn preview_file(
+    state: &crate::tui::state::AppState,
+    origin: Option<crate::tui::pane_manager::Window>,
+) -> Option<camino::Utf8PathBuf> {
+    use crate::tui::pane_manager::Window;
+    match origin? {
+        Window::FilePreview(key) => state.files.load().get(key.0).map(|file| file.path.clone()),
+        _ => None,
+    }
+}
+
+fn form_entries(
+    text: &str,
+    cursor: usize,
+    origin: Option<crate::tui::pane_manager::Window>,
+    state: &crate::tui::state::AppState,
+) -> Vec<Entry> {
+    let Some(form) = typed_form(text, cursor) else {
+        return Vec::new();
+    };
+    let deferred = alias_definition(text);
+    let has_file = preview_file(state, origin).is_some();
+    let mut forms: Vec<&'static Form> = FORMS
+        .iter()
+        .filter(|candidate| {
+            candidate
+                .names()
+                .any(|name| name.starts_with(form.prefix.as_str()))
+        })
+        .filter(|candidate| deferred || has_file || !candidate.needs_file())
+        .collect();
+    // A form typed whole stays listed, since `%d` begins `%dir` too, but comes first: the
+    // highlight starts on what is typed, so Enter runs it.
+    forms.sort_by_key(|candidate| !candidate.names().any(|name| name == form.prefix));
+    forms
+        .into_iter()
+        .map(|form| Entry::Form { form, deferred })
+        .collect()
+}
+
+fn completion_entries(line: &CommandLine, state: &crate::tui::state::AppState) -> Vec<Entry> {
+    let text = line.input.text();
+    let cursor = line.input.cursor_byte();
+    if shell_context(text, state) && typed_form(text, cursor).is_some() {
+        form_entries(text, cursor, line.origin, state)
+    } else {
+        palette_entries(text, state)
+    }
 }
 
 impl Entry {
@@ -126,6 +321,22 @@ impl Entry {
         match self {
             Self::Command(command) => command.name,
             Self::Alias(alias) => &alias.name,
+            Self::Form { form, .. } => form.typed,
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Form {
+                form:
+                    Form {
+                        typed,
+                        short: Some(short),
+                        ..
+                    },
+                ..
+            } => format!("{typed}  {short}"),
+            _ => self.name().to_string(),
         }
     }
 
@@ -137,15 +348,10 @@ impl Entry {
             }
             Self::Command(command) => format!("{}   {}", command.argument, command.description),
             Self::Alias(alias) => alias.detail(),
-        }
-    }
-
-    /// What goes into the input: the name, then a space for what takes an argument.
-    fn completion(&self) -> String {
-        match self {
-            Self::Command(command) if command.argument.is_empty() => command.name.to_string(),
-            Self::Command(command) => format!("{} ", command.name),
-            Self::Alias(alias) => format!("{} ", alias.name),
+            Self::Form { form, deferred } => match form.needs_file() && *deferred {
+                true => format!("{} (needs a file preview when it runs)", form.description),
+                false => form.description.to_string(),
+            },
         }
     }
 }
@@ -157,8 +363,12 @@ pub struct CommandLine {
     /// The window focused when the command line opened: focus follows the mouse meanwhile.
     pub origin: Option<crate::tui::pane_manager::Window>,
     pub error: Option<String>,
-    /// The palette's highlight, an index into its entries. Reset whenever the text changes.
+    /// The palette's highlight, an index into its entries. Reset whenever the text or the
+    /// cursor moves.
     pub selected: usize,
+    /// Whether Tab or Shift+Tab moved the highlight since the text or the cursor last moved.
+    /// Until then Enter runs a form typed whole, or a bare `%`, instead of writing a row over it.
+    pub touched: bool,
 }
 
 impl CommandLine {
@@ -177,6 +387,7 @@ impl CommandLine {
             origin,
             error: None,
             selected: 0,
+            touched: false,
         }
     }
 }
@@ -252,26 +463,65 @@ struct Palette {
 
 impl Palette {
     /// `None` when nothing matches, so the palette has nothing to show.
-    fn new(typed: &str, selected: usize, state: &crate::tui::state::AppState) -> Option<Self> {
-        let entries = palette_entries(typed, state);
+    fn new(line: &CommandLine, state: &crate::tui::state::AppState) -> Option<Self> {
+        let entries = completion_entries(line, state);
         let last = entries.len().checked_sub(1)?;
         Some(Self {
             entries,
-            selected: selected.min(last),
+            selected: line.selected.min(last),
         })
     }
 }
 
 impl CommandLine {
-    /// Take the entry at `selected` as the typed text, so a second Enter runs it. A name
-    /// that takes an argument is only written out, with a space after it: the input never
-    /// holds a command the user has not seen.
+    /// Takes the entry at `selected`: its name into the input, or the form it holds written
+    /// over the one being typed. A name the text already holds whole is not taken again, so
+    /// the next Enter runs the line.
     fn accept(&mut self, entries: &[Entry]) {
-        let Some(entry) = entries.get(self.selected) else {
+        let Some(entry) = self.highlighted(entries) else {
             return;
         };
-        self.input.set_text(entry.completion());
+        match entry {
+            Entry::Form { form, .. } => {
+                let cursor = self.input.cursor_byte();
+                let Some(typed) = typed_form(self.input.text(), cursor) else {
+                    return;
+                };
+                self.input.replace_range(typed.start..cursor, form.typed);
+            }
+            Entry::Command(command) if command.argument.is_empty() => {
+                self.input.set_text(command.name);
+            }
+            Entry::Command(command) => self.input.set_text(format!("{} ", command.name)),
+            Entry::Alias(alias) => self.input.set_text(format!("{} ", alias.name)),
+        }
         self.selected = 0;
+        self.touched = false;
+    }
+
+    /// Whether the entry at `selected` is the text already, so taking it would change
+    /// nothing and Enter has to run the line instead. Until Tab picks a row, a form typed
+    /// whole under either of its names holds, and so does a bare `%`: with no file the
+    /// first row is `%project`, and a literal percent must not become it. Once picked, a
+    /// row holds only its long name, so Tab then Enter on `%d` writes `%dir`.
+    fn holds(&self, entries: &[Entry]) -> bool {
+        let Some(entry) = self.highlighted(entries) else {
+            return false;
+        };
+        match entry {
+            Entry::Form { form, .. } => {
+                let cursor = self.input.cursor_byte();
+                typed_form(self.input.text(), cursor).is_some_and(|typed| {
+                    if self.touched {
+                        form.name() == typed.prefix
+                    } else {
+                        typed.prefix.is_empty() || form.names().any(|name| name == typed.prefix)
+                    }
+                })
+            }
+            // The palette hides a name the text already is, so only a form can hold.
+            _ => false,
+        }
     }
 
     /// Hands an event to the line while it is open: it takes every key ahead of the leader
@@ -289,20 +539,19 @@ impl CommandLine {
             command_line.input.cancel_select();
             global_data.state.mouse_drag_active = false;
         }
-        let entries =
-            |global_data: &GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>| {
-                global_data
-                    .state
-                    .command_line
-                    .as_ref()
-                    .map(|command_line| {
-                        crate::tui::command_line::palette_entries(
-                            command_line.input.text(),
-                            &global_data.state,
-                        )
-                    })
-                    .unwrap_or_default()
-            };
+        let entries = |global_data: &GlobalData<
+            crate::tui::state::AppState,
+            crate::signal::AppSignal,
+        >| {
+            global_data
+                .state
+                .command_line
+                .as_ref()
+                .map(|command_line| {
+                    crate::tui::command_line::completion_entries(command_line, &global_data.state)
+                })
+                .unwrap_or_default()
+        };
         // Only the keys that walk or take the palette look for its entries: a mouse move
         // over the line repaints it, and matching every command and alias for that is
         // work a frame does not need.
@@ -323,7 +572,12 @@ impl CommandLine {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => {
                 let entries = entries(global_data);
-                if entries.is_empty() {
+                let run = global_data
+                    .state
+                    .command_line
+                    .as_ref()
+                    .is_some_and(|command_line| entries.is_empty() || command_line.holds(&entries));
+                if run {
                     crate::tui::command_line::run_command_line(global_data);
                 } else if let Some(command_line) = global_data.state.command_line.as_mut() {
                     command_line.accept(&entries);
@@ -348,7 +602,7 @@ impl CommandLine {
                 if let Some(command_line) = global_data.state.command_line.as_mut() {
                     command_line.input.clear();
                     command_line.error = None;
-                    command_line.selected = 0;
+                    command_line.forget_highlight();
                 }
                 return true;
             }
@@ -372,10 +626,13 @@ impl CommandLine {
             InputEvent::Keyboard(_) | InputEvent::BracketedPaste(_) => {
                 if let Some(command_line) = global_data.state.command_line.as_mut() {
                     let before = command_line.input.text().to_string();
+                    let cursor = command_line.input.cursor_byte();
                     command_line.input.handle_key(input_event);
                     command_line.error = None;
-                    if command_line.input.text() != before {
-                        command_line.selected = 0;
+                    if command_line.input.text() != before
+                        || command_line.input.cursor_byte() != cursor
+                    {
+                        command_line.forget_highlight();
                     }
                 }
                 return true;
@@ -384,7 +641,11 @@ impl CommandLine {
                 let Some(command_line) = global_data.state.command_line.as_mut() else {
                     return true;
                 };
+                let cursor = command_line.input.cursor_byte();
                 if command_line.input.handle_mouse(mouse) {
+                    if command_line.input.cursor_byte() != cursor {
+                        command_line.forget_highlight();
+                    }
                     global_data.state.mouse_drag_active = command_line.input.selecting();
                     return true;
                 }
@@ -399,16 +660,33 @@ impl CommandLine {
         false
     }
 
+    /// The entry the palette shows highlighted: the list can shrink under an unchanged index
+    /// (the previewed file going away drops the forms that need it), and the palette clamps
+    /// it, so Enter must take the same row.
+    fn highlighted<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
+        entries.get(self.selected.min(entries.len().checked_sub(1)?))
+    }
+
+    /// The entries depend on the text and on the cursor, so an index kept across a change
+    /// of either may point past the end or at another row.
+    fn forget_highlight(&mut self) {
+        self.selected = 0;
+        self.touched = false;
+    }
+
     /// Moves the palette's highlight, wrapping, and returns whether it moved.
     fn move_selection(&mut self, down: bool, entries: usize) -> bool {
         if entries == 0 {
             return false;
         }
+        // The index may sit past the end of a list that shrank: step from the row shown.
+        let current = self.selected.min(entries - 1);
         self.selected = if down {
-            (self.selected + 1) % entries
+            (current + 1) % entries
         } else {
-            (self.selected + entries - 1) % entries
+            (current + entries - 1) % entries
         };
+        self.touched = true;
         true
     }
 }
@@ -417,7 +695,6 @@ impl CommandLine {
 fn run_command_line(
     global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
 ) {
-    use crate::tui::pane_manager::Window;
     let main_tx = global_data.main_thread_channel_sender.clone();
     let state = &mut global_data.state;
     let Some(command_line) = state.command_line.as_ref() else {
@@ -429,12 +706,7 @@ fn run_command_line(
         return;
     }
     let origin = command_line.origin;
-    let file = match origin {
-        Some(Window::FilePreview(key)) => {
-            state.files.load().get(key.0).map(|file| file.path.clone())
-        }
-        _ => None,
-    };
+    let file = preview_file(state, origin);
     let word = text.split_whitespace().next().unwrap_or_default();
     let argument = text
         .trim_start()
@@ -857,9 +1129,10 @@ pub fn render_command_line(
     state: &mut crate::tui::state::AppState,
 ) {
     use crate::tui::state::AppState;
-    let palette = state.command_line.as_ref().and_then(|command_line| {
-        Palette::new(command_line.input.text(), command_line.selected, state)
-    });
+    let palette = state
+        .command_line
+        .as_ref()
+        .and_then(|command_line| Palette::new(command_line, state));
     let hint = state
         .command_line
         .as_ref()
@@ -879,9 +1152,15 @@ pub fn render_command_line(
         // With the palette up, the keys that walk it are worth naming once, after whatever
         // the line itself has to say.
         None => {
-            let keys = palette
-                .is_some()
-                .then_some("Tab/Shift+Tab:Choose  Enter:Complete  Esc:Close");
+            // Enter runs the line when the highlighted row is already what is typed, so the
+            // hint asks `holds` rather than promising a completion that will not happen.
+            let keys = palette.as_ref().map(|palette| {
+                if command_line.holds(&palette.entries) {
+                    "Tab/Shift+Tab:Choose  Enter:Run  Esc:Close"
+                } else {
+                    "Tab/Shift+Tab:Choose  Enter:Complete  Esc:Close"
+                }
+            });
             let hint = match (hint, keys) {
                 (Some(hint), Some(keys)) => Some(format!("{hint} · {keys}")),
                 (Some(hint), None) => Some(hint),
@@ -952,7 +1231,7 @@ pub fn render_command_line(
             let marker = if picked { " > " } else { "   " };
             (
                 picked,
-                format!("{marker}{}   {}", entry.name(), entry.detail()),
+                format!("{marker}{}   {}", entry.label(), entry.detail()),
             )
         })
         .collect();
@@ -1012,36 +1291,6 @@ fn find_ancestor_with(file_path: &camino::Utf8Path, marker: &str) -> Option<cami
     }
 }
 
-/// What a file placeholder expands to.
-#[derive(Clone, Copy)]
-enum Placeholder {
-    /// The nearest ancestor directory holding this marker.
-    Ancestor(&'static str),
-    /// The directory of the file, relative to the root.
-    Dir,
-}
-
-/// The placeholder names; a name matches only at a word end, so `%crate` is never read as `%c`.
-const PLACEHOLDERS: [(&str, Placeholder); 6] = [
-    ("crate", Placeholder::Ancestor("Cargo.toml")),
-    ("repo", Placeholder::Ancestor(crate::loader::GIT_DIR)),
-    ("dir", Placeholder::Dir),
-    ("c", Placeholder::Ancestor("Cargo.toml")),
-    ("r", Placeholder::Ancestor(crate::loader::GIT_DIR)),
-    ("d", Placeholder::Dir),
-];
-
-/// Expands `%%`, `%`, `%c`/`%crate`, `%r`/`%repo` and `%project` placeholders in `cmd`.
-///
-/// - `%%`           → a literal `%`
-/// - `%project`     → shell-quoted name of the directory of `root`; needs no file
-/// - `%`            → shell-quoted relative path of `file` from `root`
-/// - `%d` / `%dir`   → shell-quoted directory of `file` (relative to `root`)
-/// - `%c` / `%crate` → shell-quoted path to the nearest `Cargo.toml` ancestor directory
-/// - `%r` / `%repo`  → shell-quoted path to the nearest `.git` ancestor directory
-///
-/// Returns an error string if a placeholder is used without a file or its root cannot
-/// be found.
 fn expand_placeholders(
     cmd: &str,
     file: Option<&camino::Utf8Path>,
@@ -1049,48 +1298,52 @@ fn expand_placeholders(
 ) -> Result<String, String> {
     let mut result = String::with_capacity(cmd.len());
     let mut s = cmd;
-    while !s.is_empty() {
-        let Some(pct) = s.find('%') else {
-            result.push_str(s);
-            break;
-        };
+    while let Some(pct) = s.find('%') {
         result.push_str(&s[..pct]);
         s = &s[pct + 1..];
-
         if let Some(rest) = s.strip_prefix('%') {
             result.push('%');
             s = rest;
             continue;
         }
-        if s.starts_with("project") && is_word_end(&s[7..]) {
-            result.push_str(&sh_quote(root.file_name().unwrap_or_default()));
-            s = &s[7..];
-            continue;
-        }
-        let file_path = file.ok_or_else(|| "% needs a file preview in focus".to_string())?;
-        let matched = PLACEHOLDERS
-            .iter()
-            .find(|(name, _)| s.starts_with(name) && is_word_end(&s[name.len()..]));
-        let Some(&(name, kind)) = matched else {
-            let rel = file_path.strip_prefix(root).unwrap_or(file_path);
-            result.push_str(&sh_quote(rel.as_str()));
+        let Some((form, name)) = form_at(s) else {
+            let file = file.ok_or_else(|| "% needs a file preview in focus".to_string())?;
+            result.push_str(&sh_quote(file.strip_prefix(root).unwrap_or(file).as_str()));
             continue;
         };
-        match kind {
-            Placeholder::Ancestor(marker) => {
-                let found = find_ancestor_with(file_path, marker)
-                    .ok_or_else(|| format!("no {marker} found (needed by %{name})"))?;
-                result.push_str(&sh_quote(found.as_str()));
-            }
-            Placeholder::Dir => {
-                let parent = file_path.parent().unwrap_or(file_path);
-                let rel = parent.strip_prefix(root).unwrap_or(parent);
-                result.push_str(&sh_quote(rel.as_str()));
-            }
-        }
         s = &s[name.len()..];
+        result.push_str(&expand_form(form, file, root)?);
     }
+    result.push_str(s);
     Ok(result)
+}
+
+fn expand_form(
+    form: &Form,
+    file: Option<&camino::Utf8Path>,
+    root: &camino::Utf8Path,
+) -> Result<String, String> {
+    let quoted = |path: &camino::Utf8Path| sh_quote(path.as_str());
+    let in_focus = || file.ok_or_else(|| "% needs a file preview in focus".to_string());
+    Ok(match form.expansion {
+        Expansion::Literal => "%".to_string(),
+        Expansion::Project => sh_quote(root.file_name().unwrap_or_default()),
+        Expansion::File => {
+            let file = in_focus()?;
+            quoted(file.strip_prefix(root).unwrap_or(file))
+        }
+        Expansion::Dir => {
+            let file = in_focus()?;
+            let parent = file.parent().unwrap_or(file);
+            quoted(parent.strip_prefix(root).unwrap_or(parent))
+        }
+        Expansion::Ancestor(marker) => {
+            let file = in_focus()?;
+            let found = find_ancestor_with(file, marker)
+                .ok_or_else(|| format!("no {marker} found (needed by {})", form.typed))?;
+            quoted(&found)
+        }
+    })
 }
 
 /// The 1-indexed line ranges of `ranges` as the `highlight` command writes them:
@@ -1385,6 +1638,7 @@ mod tests {
                 origin: None,
                 error: None,
                 selected,
+                touched: false,
             };
             line.accept(&palette_entries(text, &state));
             line.input.text().to_string()
@@ -1429,6 +1683,72 @@ mod tests {
         assert!(line.move_selection(false, entries));
         assert_eq!(line.selected, 12);
         assert!(!line.move_selection(true, palette_entries("nothing", &state).len()));
+    }
+
+    #[test]
+    fn moving_the_cursor_forgets_the_highlight() {
+        let mut state = state_with_a_file();
+        state.command_line = Some(previewed_line("!echo % && %d", &state));
+        let mut global_data = crate::tui::test_support::global_data(state);
+        let press = |key: SpecialKey| {
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::SpecialKey(key),
+            })
+        };
+        for _ in 0..6 {
+            CommandLine::handle_event(&press(SpecialKey::Left), &mut global_data);
+        }
+        for _ in 0..3 {
+            CommandLine::handle_event(&press(SpecialKey::Tab), &mut global_data);
+        }
+        assert_eq!(
+            global_data
+                .state
+                .command_line
+                .as_ref()
+                .map(|line| line.selected),
+            Some(3)
+        );
+        // At the end of the line `%d` is the only form left, so index 3 would point nowhere.
+        CommandLine::handle_event(&press(SpecialKey::End), &mut global_data);
+        let line = global_data
+            .state
+            .command_line
+            .as_ref()
+            .expect("the line is open");
+        assert_eq!((line.selected, line.touched), (0, false));
+    }
+
+    fn state_with_a_file() -> crate::tui::state::AppState {
+        let files = vec![crate::loader::LoadedFile::stub(camino::Utf8PathBuf::from(
+            "/repo/src/main.rs",
+        ))];
+        let mut state = crate::tui::state::AppState::for_test_with_files(files, "/repo".into());
+        state.project_aliases = state_with_aliases().project_aliases;
+        state.config_aliases = state_with_aliases().config_aliases;
+        state
+    }
+
+    fn previewed_line(text: &str, state: &crate::tui::state::AppState) -> CommandLine {
+        use crate::tui::pane_manager::Window;
+        let origin = (!state.files.load().is_empty())
+            .then_some(Window::FilePreview(crate::loader::FileKey(0)));
+        CommandLine::prefilled(origin, text)
+    }
+
+    fn entries_of(text: &str, state: &crate::tui::state::AppState) -> Vec<String> {
+        let (before, after) = text.split_once('|').unwrap_or((text, ""));
+        let mut line = previewed_line(&format!("{before}{after}"), state);
+        for _ in 0..after.chars().count() {
+            line.input
+                .handle_key(&InputEvent::Keyboard(KeyPress::Plain {
+                    key: Key::SpecialKey(SpecialKey::Left),
+                }));
+        }
+        completion_entries(&line, state)
+            .iter()
+            .map(|entry| entry.name().to_string())
+            .collect()
     }
 
     #[test]
@@ -1480,6 +1800,245 @@ mod tests {
             Some(vec![crate::tui::file_highlights::LineRange::from((5, 5))])
         );
         assert_eq!(parse_line_ranges("3-7, 1", 0), None);
+    }
+
+    /// The forms are what expands and what the palette lists, so a form cannot be listed
+    /// without running, nor run without being listed and described.
+    #[test]
+    fn the_form_table_is_what_expands_and_what_the_palette_lists() {
+        let state = state_with_a_file();
+        let listed = entries_of("!echo %", &state);
+        for form in &FORMS {
+            assert!(
+                listed.iter().any(|name| name == form.typed),
+                "{} is not listed",
+                form.typed
+            );
+            assert!(
+                !form.description.is_empty(),
+                "{} has no description",
+                form.typed
+            );
+            // The bare `%` is the fallback: no name follows it, so the lookup cannot find
+            // it, and `expand_placeholders` gives the file instead.
+            for name in form.names().filter(|name| !name.is_empty()) {
+                assert_eq!(
+                    form_at(name).map(|(found, typed)| (found.typed, typed)),
+                    Some((form.typed, name)),
+                    "%{name} is not what expands"
+                );
+            }
+        }
+        for name in ["", "dir", "d", "crate", "c", "repo", "r", "project"] {
+            assert!(
+                FORMS
+                    .iter()
+                    .any(|form| form.names().any(|known| known == name)),
+                "%{name} expands without being listed"
+            );
+        }
+        let mut names: Vec<&str> = FORMS.iter().flat_map(|form| form.names()).collect();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total, "two forms share a name");
+    }
+
+    #[test]
+    fn a_percent_lists_the_forms_that_expand_where_it_is_typed() {
+        let file = state_with_a_file();
+        assert_eq!(
+            entries_of("!echo %", &file),
+            ["%", "%dir", "%crate", "%repo", "%project", "%%"]
+        );
+        assert_eq!(entries_of("!echo %di", &file), ["%dir"]);
+        assert_eq!(entries_of("!echo %d", &file), ["%dir"]);
+        assert_eq!(entries_of("!echo %c", &file), ["%crate"]);
+        assert_eq!(entries_of("!echo %r", &file), ["%repo"]);
+        assert_eq!(entries_of("!echo %_", &file), Vec::<String>::new());
+        assert_eq!(entries_of("!echo %pro_", &file), Vec::<String>::new());
+        assert_eq!(entries_of("after-agents notify %cr", &file), ["%crate"]);
+        assert_eq!(entries_of("notify %p", &file), ["%project"]);
+
+        let no_file = state_with_aliases();
+        assert_eq!(entries_of("!echo %", &no_file), ["%project", "%%"]);
+        assert_eq!(entries_of("!echo %p", &no_file), ["%project"]);
+        assert_eq!(entries_of("!echo %d", &no_file), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_a_shell_command_offers_forms() {
+        let state = state_with_a_file();
+        assert_eq!(entries_of("!%", &state).len(), 6);
+        assert!(entries_of("%", &state).is_empty());
+        assert!(entries_of("scan %", &state).is_empty());
+        assert!(entries_of("highlight %", &state).is_empty());
+        assert!(entries_of("mcp add %", &state).is_empty());
+        assert_eq!(entries_of("sc", &state), ["scan"]);
+        assert!(entries_of("sc%", &state).is_empty());
+        // A command of the alias's name runs instead, so its argument expands nothing.
+        let mut shadowed = state_with_a_file();
+        shadowed.project_aliases.push(alias("scan", "echo %"));
+        assert!(entries_of("scan %", &shadowed).is_empty());
+    }
+
+    #[test]
+    fn a_form_ends_where_its_name_ends() {
+        let state = state_with_a_file();
+        // A path, an uppercase name and an escaped `%` all end the form, so the palette does
+        // not offer to rewrite what the line runs.
+        assert!(entries_of("!echo %repo/src", &state).is_empty());
+        assert!(entries_of("!echo %Repo", &state).is_empty());
+        assert!(entries_of("!echo %%", &state).is_empty());
+        assert!(entries_of("!echo %d|x", &state).is_empty());
+        assert!(entries_of("!echo %d|ir", &state).is_empty());
+        assert!(entries_of("!echo %d|1", &state).is_empty());
+        assert!(entries_of("!echo %|%d", &state).is_empty());
+        assert_eq!(entries_of("!echo %d|%", &state), ["%dir"]);
+    }
+
+    /// An alias is expanded where it runs, so the forms are all offered where it is
+    /// defined, and the ones needing a file say so.
+    #[test]
+    fn an_alias_definition_offers_every_form() {
+        let state = state_with_aliases();
+        assert_eq!(entries_of("alias notify %", &state).len(), 6);
+        let line = previewed_line("alias notify notify-send %", &state);
+        let entries = completion_entries(&line, &state);
+        let detail = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.name() == name)
+                .map(|entry| entry.detail())
+        };
+        assert_eq!(
+            detail("%dir").as_deref(),
+            Some("the directory of the file in focus (needs a file preview when it runs)")
+        );
+        assert_eq!(
+            detail("%project").as_deref(),
+            Some("the name of the repository directory")
+        );
+        assert!(entries_of("alias", &state).is_empty());
+        assert!(entries_of("alias notify", &state).is_empty());
+    }
+
+    #[test]
+    fn taking_a_form_rewrites_the_form_at_the_cursor() {
+        let state = state_with_a_file();
+        let take = |text: &str, selected: usize| {
+            let (before, after) = text.split_once('|').unwrap_or((text, ""));
+            let mut line = previewed_line(&format!("{before}{after}"), &state);
+            for _ in 0..after.chars().count() {
+                line.input
+                    .handle_key(&InputEvent::Keyboard(KeyPress::Plain {
+                        key: Key::SpecialKey(SpecialKey::Left),
+                    }));
+            }
+            line.selected = selected;
+            let entries = completion_entries(&line, &state);
+            line.accept(&entries);
+            (line.input.text().to_string(), line.input.cursor_byte())
+        };
+        assert_eq!(
+            take("!echo %p| && pwd", 0),
+            ("!echo %project && pwd".into(), 14)
+        );
+        assert_eq!(take("!echo %| && pwd", 1), ("!echo %dir && pwd".into(), 10));
+        assert_eq!(take("!echo %|", 5), ("!echo %%".into(), 8));
+        assert_eq!(take("!echo %d| x", 0), ("!echo %dir x".into(), 10));
+        assert_eq!(
+            take("!echo %project/|src", 0),
+            ("!echo %project/src".into(), 15)
+        );
+    }
+
+    /// Enter runs the line whenever taking the highlighted entry would change nothing, so
+    /// a bare `%` and an escape typed on purpose still run.
+    #[test]
+    fn enter_runs_what_the_line_already_holds() {
+        let state = state_with_a_file();
+        let holds = |text: &str| {
+            let line = previewed_line(text, &state);
+            let entries = completion_entries(&line, &state);
+            let runs = entries.is_empty() || line.holds(&entries);
+            (entries.len(), runs)
+        };
+        assert_eq!(holds("!echo %"), (6, true));
+        assert_eq!(holds("scan"), (0, true));
+        assert_eq!(holds("!echo %dir"), (1, true));
+        assert_eq!(holds("!echo %d"), (1, true));
+        assert_eq!(holds("!echo %pro"), (1, false));
+        let mut line = previewed_line("!echo %", &state);
+        let entries = completion_entries(&line, &state);
+        assert!(line.move_selection(true, entries.len()));
+        assert!(!line.holds(&entries));
+        let mut line = previewed_line("!echo %d", &state);
+        let entries = completion_entries(&line, &state);
+        assert!(line.move_selection(true, entries.len()));
+        assert!(!line.holds(&entries));
+        line.accept(&entries);
+        assert_eq!(line.input.text(), "!echo %dir");
+        assert!(line.holds(&completion_entries(&line, &state)));
+    }
+
+    #[test]
+    fn tab_steps_from_the_row_shown_when_the_list_shrank() {
+        let state = state_with_a_file();
+        let mut line = previewed_line("!echo %", &state);
+        line.selected = 4;
+        line.touched = true;
+        let entries = completion_entries(&line, &state_with_aliases());
+        assert_eq!(entries.len(), 2);
+        assert!(line.move_selection(true, entries.len()));
+        assert_eq!(line.selected, 0);
+    }
+
+    #[test]
+    fn an_alias_named_with_a_percent_is_still_listed() {
+        let mut state = state_with_aliases();
+        state.project_aliases.push(alias("a%b", "cargo test"));
+        assert_eq!(entries_of("a%", &state), ["a%b"]);
+    }
+
+    #[test]
+    fn enter_takes_the_row_the_palette_shows_when_the_list_shrank() {
+        let state = state_with_a_file();
+        let mut line = previewed_line("!echo %", &state);
+        line.selected = 5;
+        line.touched = true;
+        let no_file = state_with_aliases();
+        let entries = completion_entries(&line, &no_file);
+        assert_eq!(entries.len(), 2);
+        assert!(!line.holds(&entries));
+        line.accept(&entries);
+        assert_eq!(line.input.text(), "!echo %%");
+    }
+
+    /// With no file the first form a bare `%` lists is `%project`: Enter must run the
+    /// literal percent typed, not write that over it, unless Tab picked the row.
+    #[test]
+    fn enter_never_turns_a_bare_percent_into_another_form() {
+        let state = state_with_aliases();
+        let mut line = previewed_line("!printf 100%", &state);
+        let entries = completion_entries(&line, &state);
+        assert_eq!(entries.len(), 2);
+        assert!(line.holds(&entries));
+        assert!(line.move_selection(true, entries.len()));
+        assert!(line.move_selection(true, entries.len()));
+        assert!(!line.holds(&entries));
+        line.accept(&entries);
+        assert_eq!(line.input.text(), "!printf 100%project");
+    }
+
+    #[test]
+    fn the_directory_of_the_file_is_relative_to_the_root() {
+        let root = camino::Utf8Path::new("/repo");
+        let file = camino::Utf8Path::new("/repo/src/main.rs");
+        assert_eq!(
+            expand_placeholders("echo %dir %d", Some(file), root),
+            Ok("echo 'src' 'src'".to_string())
+        );
     }
 
     #[test]
