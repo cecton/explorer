@@ -25,7 +25,6 @@ pub(crate) struct DocCache {
     reply_len: usize,
     work_log_len: usize,
     log_start: usize,
-    show_work_log: Option<bool>,
     work_log_shown: bool,
     /// Work-log entries laid out, and the source offset the next one starts at.
     work_log_entries: usize,
@@ -47,7 +46,6 @@ impl DocCache {
             && self.thinking_len == discussion.thinking.len()
             && self.work_log_len == discussion.work_log.len()
             && self.log_start == discussion.log_start
-            && self.show_work_log == discussion.show_work_log
     }
 }
 
@@ -164,7 +162,6 @@ fn lay_out(
     if width_changed
         || replaced
         || cache.log_start != discussion.log_start
-        || cache.show_work_log != discussion.show_work_log
         || cache.work_log_shown != work_log_shown
         || cache.work_log_entries > discussion.shown_work_log().len()
     {
@@ -172,7 +169,6 @@ fn lay_out(
         cache.work_log_entries = 0;
         cache.work_log_base = 0;
         cache.log_start = discussion.log_start;
-        cache.show_work_log = discussion.show_work_log;
         cache.work_log_shown = work_log_shown;
         #[cfg(test)]
         {
@@ -240,7 +236,6 @@ mod tests {
             node: Some(crate::conversation::NodeId::new("2026-11-11T10-00-00Z")),
             prompt: prompt.to_string(),
             reply: reply.to_string(),
-            show_work_log: Some(true),
             ..Default::default()
         }
     }

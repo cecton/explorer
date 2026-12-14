@@ -21,7 +21,7 @@ struct Drag {
     content_revision: u64,
     shown_log_start: usize,
     /// Whether that text was on screen. The work log can leave it without a byte of it
-    /// changing, when `Ctrl+O` hides it or a round of it is dropped.
+    /// changing, once the node is done with its reply or a round of it is dropped.
     laid_out: bool,
 }
 
@@ -429,7 +429,6 @@ impl DiscussionComponent {
         discussion.work_log.clear();
         discussion.log_start = 0;
         discussion.thinking.clear();
-        discussion.show_work_log = None;
         discussion.draft.clear();
         discussion.loaded = true;
         discussion.notice = None;
@@ -599,22 +598,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                     },
             }) if queued => {
                 crate::tui::panes::discussion::queue::move_queued(state, id, false);
-                return Ok(EventPropagation::ConsumedRender);
-            }
-            InputEvent::Keyboard(KeyPress::WithModifiers {
-                key: Key::Character('o'),
-                mask:
-                    ModifierKeysMask {
-                        ctrl_key_state: KeyState::Pressed,
-                        shift_key_state: KeyState::NotPressed,
-                        alt_key_state: KeyState::NotPressed,
-                    },
-            }) => {
-                let shown = crate::tui::panes::discussion::status::work_log_shown(
-                    &state.conversations.read(),
-                    discussion,
-                );
-                discussion.show_work_log = Some(!shown);
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::Plain {
@@ -1523,12 +1506,11 @@ mod tests {
         assert_eq!(state.discussions[&0].draft.text(), "again");
     }
 
-    /// A window showing `work_log` from entry `log_start` on, the log itself shown as
-    /// `show_work_log` says, and a drag over the text of the entries on screen.
+    /// A window showing `work_log` from entry `log_start` on, and a drag over the text of
+    /// the entries on screen.
     fn state_with_a_work_log_drag(
         work_log: &[&str],
         log_start: usize,
-        show_work_log: bool,
     ) -> (crate::tui::state::AppState, DiscussionComponent) {
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::discussion::selection::DragKind;
@@ -1544,7 +1526,6 @@ mod tests {
             DiscussionState {
                 work_log: entries,
                 log_start,
-                show_work_log: Some(show_work_log),
                 ..Default::default()
             },
         );
@@ -1558,7 +1539,7 @@ mod tests {
             anchor: 0,
             content_revision,
             shown_log_start: state.discussions[&0].shown_log_start(),
-            laid_out: show_work_log,
+            laid_out: true,
         });
         let point = |offset| SelPoint::Discussion {
             part: DocPart::WorkLog,
@@ -1576,27 +1557,8 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_ends_when_the_text_under_it_changes() {
-        use crate::tui::panes::discussion::selection::DragKind;
-        let (mut state, mut component) = state_with_a_work_log_drag(&["old", "shown"], 1, false);
-        assert!(matches!(
-            component.drag.as_ref().map(|drag| &drag.kind),
-            Some(DragKind::Select)
-        ));
-
-        // Ctrl+O is the case no length of the state changes for: the entries on screen
-        // are other ones, and the drag's offsets name text the user never saw.
-        state.discussions.get_mut(&0).unwrap().show_work_log = Some(true);
-        component.update_drag(&mut state, vp_col(0) + vp_row(1));
-
-        assert!(component.drag.is_none(), "the drag ended");
-        assert!(state.text_selection.is_none(), "and took its selection");
-        assert!(!state.mouse_drag_active);
-    }
-
-    #[test]
     fn a_drag_survives_the_text_it_began_in_not_changing() {
-        let (mut state, mut component) = state_with_a_work_log_drag(&["old", "shown"], 1, false);
+        let (mut state, mut component) = state_with_a_work_log_drag(&["old", "shown"], 1);
         component.update_drag(&mut state, vp_col(0) + vp_row(1));
         assert!(component.drag.is_some());
         assert!(state.text_selection.is_some());
@@ -1605,7 +1567,7 @@ mod tests {
     #[test]
     fn a_drag_survives_the_text_growing_while_a_turn_runs() {
         use crate::tui::selection::DocPart;
-        let (mut state, mut component) = state_with_a_work_log_drag(&["old", "shown"], 1, false);
+        let (mut state, mut component) = state_with_a_work_log_drag(&["old", "shown"], 1);
         // A running turn appends to the work log without moving the content revision.
         let discussion = state.discussions.get_mut(&0).unwrap();
         discussion.work_log.push("next".to_string());
@@ -1648,29 +1610,14 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_ends_when_ctrl_o_takes_the_text_off_the_screen() {
-        // The first round of a turn keeps `log_start` at 0, so Ctrl+O hides the work
-        // log without a byte of it changing: the text a drag holds is simply not on
-        // screen any more.
-        let (mut state, mut component) = state_with_a_work_log_drag(&["shown"], 0, true);
-        component.update_drag(&mut state, vp_col(0) + vp_row(1));
-        assert!(component.drag.is_some(), "the work log is still on screen");
-
-        state.discussions.get_mut(&0).unwrap().show_work_log = Some(false);
-        component.update_drag(&mut state, vp_col(0) + vp_row(1));
-        assert!(component.drag.is_none(), "the drag ended with the text");
-        assert!(state.text_selection.is_none());
-    }
-
-    #[test]
     fn a_release_copies_the_text_the_drag_covered() {
-        let (state, component) = state_with_a_work_log_drag(&["old", "shown"], 1, false);
+        let (state, component) = state_with_a_work_log_drag(&["old", "shown"], 1);
         assert_eq!(component.selected_text(&state).as_deref(), Some("shown"));
     }
 
     #[test]
     fn a_release_after_the_text_changed_copies_nothing() {
-        let (mut state, component) = state_with_a_work_log_drag(&["old", "shown"], 1, false);
+        let (mut state, component) = state_with_a_work_log_drag(&["old", "shown"], 1);
         // Texts of the same length, as a reload of another node's log can leave them:
         // only the change itself tells the offsets apart from the text they name.
         state.discussions.get_mut(&0).unwrap().work_log =
@@ -1809,14 +1756,12 @@ mod tests {
     fn the_work_log_text_follows_the_entries_shown() {
         use crate::tui::selection::DocPart;
         use crate::tui::state::DiscussionState;
-        let mut discussion = DiscussionState {
+        let discussion = DiscussionState {
             work_log: vec!["old".into(), "new".into()],
             log_start: 1,
             ..crate::tui::state::DiscussionState::default()
         };
         assert_eq!(part_text(&discussion, DocPart::WorkLog), "new");
-        discussion.show_work_log = Some(true);
-        assert_eq!(part_text(&discussion, DocPart::WorkLog), "old\nnew");
     }
 
     #[test]

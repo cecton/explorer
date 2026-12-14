@@ -66,18 +66,16 @@ pub(crate) fn fmt_elapsed(secs: u64) -> String {
     }
 }
 
-/// Whether the work log of the node shown is displayed: as toggled, otherwise only
-/// until the node is done and has a reply.
+/// Whether the work log of the node shown is displayed: only until the node is done and
+/// has a reply.
 pub(crate) fn work_log_shown(
     tree: &crate::conversation::ConversationTree,
     discussion: &crate::tui::state::DiscussionState,
 ) -> bool {
     use crate::conversation::NodeStatus;
-    discussion.show_work_log.unwrap_or_else(|| {
-        let done = crate::tui::panes::discussion::launch::shown_meta(tree, discussion)
-            .is_some_and(|meta| meta.status == Some(NodeStatus::Done));
-        !done || discussion.reply.trim().is_empty()
-    })
+    let done = crate::tui::panes::discussion::launch::shown_meta(tree, discussion)
+        .is_some_and(|meta| meta.status == Some(NodeStatus::Done));
+    !done || discussion.reply.trim().is_empty()
 }
 
 /// Hint of the input of a window whose node's turn stopped: sending a message there
@@ -116,25 +114,15 @@ pub(crate) fn status_line(
         let mut text = progress_text(&handle.live.lock(), handle.started, state.spinner_tick);
         text.push_str(" · ");
         text.push_str(queued.as_deref().unwrap_or("Esc:Cancel"));
-        let hiding_dropped = discussion.shown_work_log().len() < discussion.work_log.len();
-        if hiding_dropped {
-            text.push_str(" · Ctrl+O:Full log");
-        }
         return (text, false);
     }
     if let Some(queued) = queued {
         return (queued, false);
     }
-    let (mut text, failed) =
+    let (text, failed) =
         crate::tui::panes::discussion::launch::shown_meta(&state.conversations.read(), discussion)
             .map(status_text)
             .unwrap_or_default();
-    if !discussion.work_log.is_empty() {
-        if !text.is_empty() {
-            text.push_str(" · ");
-        }
-        text.push_str("Ctrl+O:Work log");
-    }
     (text, failed)
 }
 

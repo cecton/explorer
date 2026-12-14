@@ -14,8 +14,8 @@ pub(crate) enum DragKind {
 }
 
 /// Whether `part` has lines in the document the window shows. The work log leaves it
-/// without a byte of its text changing, when `Ctrl+O` hides it or a round of it is
-/// dropped, and the offsets of a drag then name cells that are not painted.
+/// without a byte of its text changing, once the node is done with its reply or a round
+/// of it is dropped, and the offsets of a drag then name cells that are not painted.
 pub(crate) fn part_is_on_screen(
     state: &crate::tui::state::AppState,
     discussion: &crate::tui::state::DiscussionState,

@@ -202,9 +202,6 @@ pub struct DiscussionState {
     /// Bumped whenever the texts are replaced as a whole (content read from disk, a
     /// prompt sent, a turn finished), which no length tells apart.
     pub content_revision: u64,
-    /// Whether the work log is shown, once toggled with Ctrl+O; `None` shows it only
-    /// while the node has no finished reply.
-    pub show_work_log: Option<bool>,
     /// False until the node's prompt and reply have been read from disk.
     pub loaded: bool,
     /// The next prompt, as typed so far.
@@ -456,14 +453,9 @@ impl DiscussionState {
         &self.work_log[self.shown_log_start()..]
     }
 
-    /// The first work log entry on screen: all of them when `Ctrl+O` shows the dropped
-    /// rounds, else those of the rounds kept.
+    /// The first work log entry on screen: those of the rounds kept.
     pub fn shown_log_start(&self) -> usize {
-        if self.show_work_log == Some(true) {
-            0
-        } else {
-            self.log_start.min(self.work_log.len())
-        }
+        self.log_start.min(self.work_log.len())
     }
 
     /// Takes what the running turn has produced since the last frame. The texts only
