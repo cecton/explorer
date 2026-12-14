@@ -618,12 +618,14 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
             if let Some(draft) = state.todo_drafts.get_mut(&id) {
                 let theme = &state.theme;
                 let mut ops = RenderOpIRVec::new();
+                // The input lays the hint out right after the typed text, so it must go once there is any.
+                let hint = draft.input.text().is_empty().then_some((
+                    "Write the todo: Enter creates it, Shift+Enter adds a line, Esc discards",
+                    theme.ui.dim,
+                ));
                 draft.input.render(
                     &mut ops,
-                    Some((
-                        "Write the todo: Enter creates it, Shift+Enter adds a line, Esc discards",
-                        theme.ui.dim,
-                    )),
+                    hint,
                     "",
                     origin + vp_width(left as u16),
                     text_width as u16,
