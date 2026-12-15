@@ -48,6 +48,10 @@ pub struct Session {
     /// every index, and the columns a surface packs change with its size.
     #[serde(default, deserialize_with = "lenient_view_start")]
     pub view_start: Option<PaneEntry>,
+    /// Where the project lives, for the session picker to list it. Written from the running
+    /// app's root and never loaded into the app state: a file made before it was added has none.
+    #[serde(default)]
+    pub root: Option<camino::Utf8PathBuf>,
 }
 
 /// A session's pane records, read one at a time: a record whose kind this build no longer
@@ -252,6 +256,7 @@ impl Session {
             trusted: state.trusted,
             detached_from: state.detached_from.clone(),
             view_start,
+            root: Some(state.root.clone()),
         }
     }
 
@@ -656,7 +661,16 @@ pub fn load_session(repo_root: &camino::Utf8Path) -> Option<Session> {
     Some(session)
 }
 
+/// A separate instance shares its session file with the session's own app, so it must never
+/// write it.
 pub fn save_session(state: &crate::tui::state::AppState) -> std::io::Result<()> {
+    save_session_unless(crate::cli::is_separate_instance(), state)
+}
+
+fn save_session_unless(separate: bool, state: &crate::tui::state::AppState) -> std::io::Result<()> {
+    if separate {
+        return Ok(());
+    }
     let path = session_file_path(&state.root)
         .ok_or_else(|| std::io::Error::other("could not determine session path"))?;
     if let Some(parent) = path.parent() {
@@ -675,6 +689,46 @@ pub fn session_file_path(repo_root: &camino::Utf8Path) -> Option<camino::Utf8Pat
     let dir = session_dir()?;
     let prefix = crate::util::fs::repo_hash(repo_root)?;
     Some(dir.join(format!("{prefix}.json")))
+}
+
+#[derive(serde::Deserialize)]
+struct SavedRoot {
+    #[serde(default)]
+    root: Option<camino::Utf8PathBuf>,
+}
+
+/// Roots recorded in the saved sessions. A record is trusted only when the file is named
+/// after its root's hash and the directory is still there: a moved repository leaves a stale
+/// file behind.
+pub fn saved_roots() -> std::collections::BTreeSet<camino::Utf8PathBuf> {
+    let mut roots = std::collections::BTreeSet::new();
+    let Some(dir) = session_dir() else {
+        return roots;
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return roots;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let Some(stem) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|_| path.extension().is_some_and(|ext| ext == "json"))
+        else {
+            continue;
+        };
+        let Some(root) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<SavedRoot>(&content).ok())
+            .and_then(|saved| saved.root)
+        else {
+            continue;
+        };
+        if root.is_dir() && crate::util::fs::repo_hash(&root).as_deref() == Some(stem) {
+            roots.insert(root);
+        }
+    }
+    roots
 }
 
 #[cfg(test)]
@@ -760,6 +814,7 @@ mod tests {
             trusted: false,
             detached_from: Some("main".to_string()),
             view_start: None,
+            root: Some(Utf8PathBuf::from("/tmp/repo")),
         };
 
         let value = serde_json::to_value(&session).unwrap();
@@ -783,6 +838,17 @@ mod tests {
             Session::from_state(&state).theme.as_deref(),
             Some(confirmed.as_str())
         );
+    }
+
+    #[test]
+    fn a_session_saved_before_the_root_was_recorded_still_loads() {
+        use crate::tui::state::AppState;
+        let old: Session = serde_json::from_value(serde_json::json!({ "trusted": true })).unwrap();
+        assert!(old.root.is_none());
+        assert!(old.trusted);
+        let (_dir, root) = temp_root();
+        let state = AppState::for_test(root.clone());
+        assert_eq!(Session::from_state(&state).root, Some(root));
     }
 
     #[test]
@@ -1632,6 +1698,16 @@ mod tests {
         let name = path1.file_name().unwrap();
         assert!(name.ends_with(".json"));
         assert_eq!(name, path2.file_name().unwrap());
+    }
+
+    #[test]
+    fn separate_instance_saves_no_session() {
+        let (_dir, root) = temp_root();
+        let state = crate::tui::state::AppState::for_test_with_files(vec![], root.clone());
+
+        save_session_unless(true, &state).unwrap();
+
+        assert!(!session_file_path(&root).unwrap().exists());
     }
 
     #[test]

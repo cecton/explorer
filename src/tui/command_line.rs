@@ -761,10 +761,30 @@ fn run_after_agents(run: &mut CommandRun<'_>) -> Result<(), String> {
         run.state.after_agents = None;
         return Ok(());
     }
-    let command = resolve_alias(run.state, run.argument);
+    let (scope, argument) = after_agents_scope(run.argument)?;
+    let command = resolve_alias(run.state, argument);
     let expanded = expand_placeholders(&command, run.file, &run.state.root)?;
-    run.state.after_agents = Some(AfterAgents::Pending(expanded));
+    run.state.after_agents = Some(AfterAgents::Pending {
+        command: expanded,
+        scope,
+        seen_busy: false,
+    });
     Ok(())
+}
+
+/// A leading `--here` limits the command to this session's turns.
+fn after_agents_scope(argument: &str) -> Result<(crate::tui::after_agents::Scope, &str), String> {
+    use crate::tui::after_agents::Scope;
+    let Some(rest) = argument.strip_prefix("--here") else {
+        return Ok((Scope::All, argument));
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return Ok((Scope::All, argument));
+    }
+    match rest.trim() {
+        "" => Err("after-agents --here needs a command".to_string()),
+        command => Ok((Scope::Here, command)),
+    }
 }
 
 fn run_alias(run: &mut CommandRun<'_>) -> Result<(), String> {
@@ -1370,6 +1390,21 @@ pub(crate) fn format_line_ranges(ranges: &[crate::tui::file_highlights::LineRang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn here_limits_after_agents_to_this_session() {
+        use crate::tui::after_agents::Scope;
+        assert_eq!(after_agents_scope("git push"), Ok((Scope::All, "git push")));
+        assert_eq!(
+            after_agents_scope("--here  git push"),
+            Ok((Scope::Here, "git push"))
+        );
+        assert_eq!(
+            after_agents_scope("--herefoo"),
+            Ok((Scope::All, "--herefoo"))
+        );
+        assert!(after_agents_scope("--here").is_err());
+    }
 
     #[test]
     fn line_ranges_are_formatted_as_the_command_writes_them() {

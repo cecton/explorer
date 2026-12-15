@@ -5,7 +5,7 @@ mod document;
 pub(crate) mod file_highlights;
 mod focus;
 pub(crate) mod keymap;
-mod modal;
+pub(crate) mod modal;
 mod pane_component;
 mod pane_manager;
 mod panes;
@@ -16,5 +16,6 @@ mod symbols;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod theme;
+mod turn_marker;
 pub(crate) mod ui_tool;
 mod widgets;

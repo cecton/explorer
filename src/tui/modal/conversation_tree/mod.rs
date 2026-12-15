@@ -541,7 +541,8 @@ pub(crate) fn render(
     surface: VPSize,
 ) -> RenderOpIRVec {
     use crate::tui::state::TreeMode;
-    let panel = Panel::place(state.pane_manager.visible(), state.modal_origin, surface);
+    let mut panel = Panel::place(state.pane_manager.visible(), state.modal_origin, surface);
+    panel.area.origin = panel.area.origin + vp_row(state.pane_manager.surface_top());
     state.modal_area = Some(panel.area);
     let surface_color = state.theme.ui.overlay;
     let area = panel.area;

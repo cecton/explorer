@@ -17,6 +17,7 @@ const TO_CLIENT_DETACHED: u8 = 4;
 const TO_CLIENT_EXITED: u8 = 5;
 
 const DETACHED_VOLUNTARY: u8 = 1;
+const DETACHED_SWITCH: u8 = 2;
 
 const REFUSED_OTHER_BUILD: u8 = 0;
 const REFUSED_ENDING: u8 = 1;
@@ -49,6 +50,8 @@ pub(crate) enum Refusal {
 pub(crate) enum DetachReason {
     Taken,
     Voluntary,
+    /// The app asked the client to leave for the session of this root.
+    Switch(camino::Utf8PathBuf),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +181,11 @@ impl ToClient {
             Self::Detached(DetachReason::Voluntary) => {
                 write_frame(out, TO_CLIENT_DETACHED, &[DETACHED_VOLUNTARY])
             }
+            Self::Detached(DetachReason::Switch(root)) => {
+                let mut payload = vec![DETACHED_SWITCH];
+                payload.extend_from_slice(root.as_str().as_bytes());
+                write_frame(out, TO_CLIENT_DETACHED, &payload)
+            }
             Self::Exited { code, tail } => {
                 let mut payload = code.to_be_bytes().to_vec();
                 payload.extend_from_slice(tail);
@@ -213,6 +221,9 @@ impl ToClient {
             TO_CLIENT_OUTPUT => Ok(Self::Output(payload)),
             TO_CLIENT_DETACHED => Ok(Self::Detached(match payload.as_slice() {
                 [DETACHED_VOLUNTARY, ..] => DetachReason::Voluntary,
+                [DETACHED_SWITCH, root @ ..] => {
+                    DetachReason::Switch(String::from_utf8_lossy(root).into_owned().into())
+                }
                 _ => DetachReason::Taken,
             })),
             TO_CLIENT_EXITED => {
@@ -277,6 +288,7 @@ mod tests {
             ToClient::Output(vec![0, 255]),
             ToClient::Detached(DetachReason::Taken),
             ToClient::Detached(DetachReason::Voluntary),
+            ToClient::Detached(DetachReason::Switch("/repos/other".into())),
             ToClient::Exited {
                 code: -3,
                 tail: b"boom".to_vec(),
@@ -318,6 +330,10 @@ mod tests {
         assert_eq!(
             ToClient::read(&mut reader).unwrap(),
             ToClient::Detached(DetachReason::Voluntary)
+        );
+        assert_eq!(
+            ToClient::read(&mut reader).unwrap(),
+            ToClient::Detached(DetachReason::Switch("/repos/other".into()))
         );
         assert_eq!(
             ToClient::read(&mut reader).unwrap(),

@@ -6,10 +6,89 @@ pub(crate) mod client;
 mod daemon;
 mod protocol;
 
-/// What the app prints to ask the daemon to detach its client: an OSC with a private number,
-/// which a terminal that sees it anyway ignores. The daemon removes it from the stream.
+/// What the app prints to talk to the daemon: an OSC with a private number, which a terminal
+/// that sees it anyway ignores. The daemon removes it from the stream.
+pub(crate) const COMMAND_PREFIX: &[u8] = b"\x1b]5379;";
+
+/// Ends a command, and bounds how much the daemon holds back while waiting for it.
+pub(crate) const COMMAND_END: u8 = 0x07;
+
 pub(crate) const DETACH_SEQUENCE: &[u8] = b"\x1b]5379;detach\x07";
 
+const SWITCH_COMMAND: &str = "switch;";
+
+/// Asks the daemon to move its client to the session of `root`. Hex, so no path can end the
+/// sequence early.
+pub(crate) fn switch_sequence(root: &camino::Utf8Path) -> Vec<u8> {
+    let mut bytes = COMMAND_PREFIX.to_vec();
+    bytes.extend_from_slice(SWITCH_COMMAND.as_bytes());
+    for byte in root.as_str().bytes() {
+        bytes.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    bytes.push(COMMAND_END);
+    bytes
+}
+
+/// Writes `sequence` to the terminal for the daemon to read. False outside a session: only a
+/// client can act on what the app asks, so there is nobody to ask.
+pub(crate) fn ask(sequence: &[u8]) -> bool {
+    use std::io::Write;
+    if !crate::cli::in_session() {
+        return false;
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(sequence).and_then(|()| out.flush());
+    true
+}
+
+/// What the daemon of a root is doing, as far as another session can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionState {
+    Running,
+    /// Running, but started by a build this client cannot attach to.
+    OtherBuild,
+    Stopped,
+}
+
+/// A session is running when its socket answers; its build file says whose it is.
+pub(crate) fn state_of(root: &camino::Utf8Path) -> SessionState {
+    let Ok(paths) = names(root) else {
+        return SessionState::Stopped;
+    };
+    if !paths.socket.exists() || std::os::unix::net::UnixStream::connect(&paths.socket).is_err() {
+        return SessionState::Stopped;
+    }
+    let theirs = std::fs::read_to_string(&paths.build).ok();
+    if theirs.as_deref() == Some(build_id().as_str()) {
+        SessionState::Running
+    } else {
+        SessionState::OtherBuild
+    }
+}
+
+/// Ends the running session of `root` and waits for it to be gone.
+pub(crate) fn end(root: &camino::Utf8Path) -> Result<(), String> {
+    crate::session_daemon::client::end_running(&paths(root)?)
+}
+
+/// The root of a `switch;<hex>` command body, `None` for anything else.
+pub(crate) fn parse_switch(body: &[u8]) -> Option<camino::Utf8PathBuf> {
+    let hex = body.strip_prefix(SWITCH_COMMAND.as_bytes())?;
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = hex
+        .chunks(2)
+        // `from_str_radix` would accept a leading sign; `to_digit` takes digits only.
+        .map(|pair| {
+            let nibble = |b: u8| char::from(b).to_digit(16);
+            Some((nibble(pair[0])? * 16 + nibble(pair[1])?) as u8)
+        })
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok().map(camino::Utf8PathBuf::from)
+}
+
+#[derive(Clone)]
 pub(crate) struct Paths {
     pub(crate) socket: std::path::PathBuf,
     pub(crate) lock: std::path::PathBuf,
@@ -17,15 +96,29 @@ pub(crate) struct Paths {
     pub(crate) pid: std::path::PathBuf,
     /// The arguments the running session was started with, for the client's notice.
     pub(crate) args: std::path::PathBuf,
+    /// The build id of the running session, for a picker that must not offer what this
+    /// client cannot attach to.
+    pub(crate) build: std::path::PathBuf,
     /// The daemon's stderr: its own failures, which no terminal shows.
     pub(crate) log: std::path::PathBuf,
 }
 
 const SOCKET_SUFFIX: usize = 40;
 
-/// A hash names the session: a path can outgrow a socket address.
+/// Like `names`, after making the per-user runtime directory.
 pub(crate) fn paths(root: &camino::Utf8Path) -> Result<Paths, String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = runtime_dir();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    names(root)
+}
+
+fn runtime_dir() -> std::path::PathBuf {
     // SAFETY: plain syscall.
     let uid = unsafe { libc::getuid() };
     // A terminal without the variable (a bare ssh command, some launchers) must still reach
@@ -36,13 +129,13 @@ pub(crate) fn paths(root: &camino::Utf8Path) -> Result<Paths, String> {
         .or_else(|| Some(std::path::PathBuf::from(format!("/run/user/{uid}"))));
     let base = crate::util::socket::base(runtime, std::env::temp_dir(), SOCKET_SUFFIX);
     // A shared temp dir is the fallback, so the directory is one per user.
-    let dir = base.join(format!("explorer-{uid}"));
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)))
-        .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    base.join(format!("explorer-{uid}"))
+}
+
+/// The files of a session, named by a hash: a path can outgrow a socket address. Creates
+/// nothing, so a lister can ask for hundreds of roots.
+pub(crate) fn names(root: &camino::Utf8Path) -> Result<Paths, String> {
+    let dir = runtime_dir();
     let name = crate::util::fs::repo_hash(root)
         .ok_or_else(|| format!("could not read the repository root {root}"))?;
     let socket = dir.join(format!("{name}.sock"));
@@ -57,6 +150,7 @@ pub(crate) fn paths(root: &camino::Utf8Path) -> Result<Paths, String> {
         lock: dir.join(format!("{name}.lock")),
         pid: dir.join(format!("{name}.pid")),
         args: dir.join(format!("{name}.args")),
+        build: dir.join(format!("{name}.build")),
         log: dir.join(format!("{name}.log")),
     })
 }
@@ -159,6 +253,7 @@ pub(crate) fn run_daemon(args: &[std::ffi::OsString]) -> ! {
         socket: paths.socket,
         pid_file: paths.pid,
         args_file: paths.args,
+        build_file: paths.build,
         args,
         command,
         cwd: root.into_std_path_buf(),
@@ -171,6 +266,20 @@ pub(crate) fn run_daemon(args: &[std::ffi::OsString]) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_sequence_carries_the_root_in_hex() {
+        let root = camino::Utf8Path::new("/repos/\u{e9}t\u{e9};x");
+        let sequence = switch_sequence(root);
+        assert!(sequence.starts_with(COMMAND_PREFIX));
+        assert_eq!(sequence.iter().filter(|b| **b == COMMAND_END).count(), 1);
+        let body = &sequence[COMMAND_PREFIX.len()..sequence.len() - 1];
+        assert_eq!(parse_switch(body).as_deref(), Some(root));
+        assert_eq!(parse_switch(b"switch;4"), None);
+        assert_eq!(parse_switch(b"switch;zz"), None);
+        assert_eq!(parse_switch(b"switch;+1"), None);
+        assert_eq!(parse_switch(b"detach"), None);
+    }
 
     #[test]
     fn daemon_args_round_trip() {

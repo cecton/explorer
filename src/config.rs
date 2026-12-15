@@ -26,6 +26,8 @@ pub struct Config {
     /// The space between a reading window's edges and its text: rows above or between its
     /// parts, twice as many columns at its sides, cells being about twice as tall as wide.
     pub padding: usize,
+    /// The `projects "<dir>"` node: where the user keeps their repositories, as written.
+    pub projects: Option<String>,
 }
 
 pub const DEFAULT_PADDING: usize = 1;
@@ -39,6 +41,7 @@ impl Default for Config {
             after_agents: AfterAgentsConfig::default(),
             aliases: Vec::new(),
             padding: DEFAULT_PADDING,
+            projects: None,
         }
     }
 }
@@ -275,6 +278,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
     let mut after_agents = AfterAgentsConfig::default();
     let mut aliases: Vec<Alias> = Vec::new();
     let mut padding = DEFAULT_PADDING;
+    let mut projects = None;
 
     for node in doc.nodes() {
         match node.name().value() {
@@ -319,6 +323,14 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
                     .and_then(|rows| usize::try_from(rows).ok())
                     .ok_or("padding must have a non-negative integer argument")?;
             }
+            "projects" => {
+                projects = Some(
+                    string_arg(node)
+                        .filter(|dir| !dir.is_empty())
+                        .ok_or("projects must have a directory string argument")?
+                        .to_string(),
+                );
+            }
             "agent" => {
                 if std::mem::replace(&mut agent_seen, true) {
                     return Err("agent is defined twice".to_string());
@@ -359,6 +371,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
         after_agents,
         aliases,
         padding,
+        projects,
     })
 }
 
@@ -531,6 +544,17 @@ mod config_tests {
     fn an_agent_block_declared_twice_is_an_error() {
         let config = "agent {\n endpoint \"a\" {\n url \"u\"\n }\n}\nagent {\n}";
         assert_eq!(parse(config).unwrap_err(), "agent is defined twice");
+    }
+
+    #[test]
+    fn projects_is_an_optional_directory_string() {
+        assert_eq!(parse("").unwrap().projects, None);
+        assert_eq!(
+            parse("projects \"~/repos\"").unwrap().projects.as_deref(),
+            Some("~/repos")
+        );
+        assert!(parse("projects").is_err());
+        assert!(parse("projects 3").is_err());
     }
 
     #[test]

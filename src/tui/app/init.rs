@@ -38,6 +38,7 @@ pub(super) fn background_services(
     use crate::watcher::WatcherConfig;
     use std::sync::Arc;
     use std::time::Duration;
+    crate::tui::app::top_bar::set_title(&global_data.state);
     let notify_tx = global_data.main_thread_channel_sender.clone();
 
     // Publish the channel sender so the SIGTERM handler can request a clean exit.

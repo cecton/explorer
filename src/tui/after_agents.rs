@@ -7,13 +7,39 @@ use std::time::Instant;
 
 pub const NAME: &str = "after-agents";
 
+/// Whose turns `after-agents` waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every Explorer app of the user.
+    All,
+    /// This app only: `after-agents --here`.
+    Here,
+}
+
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "all sessions",
+            Self::Here => "this session",
+        }
+    }
+}
+
 /// The shell command typed with `after-agents`, run once every agent turn has ended.
 #[derive(Clone)]
 pub enum AfterAgents {
-    /// Waiting for a turn to run and the queue to empty.
-    Pending(String),
+    /// Waiting for a turn to run, in its scope, and then for every turn to end.
+    Pending {
+        command: String,
+        scope: Scope,
+        seen_busy: bool,
+    },
     /// The agents are done: any input but focus and resize cancels, the command runs at `deadline`.
-    Countdown { command: String, deadline: Instant },
+    Countdown {
+        command: String,
+        scope: Scope,
+        deadline: Instant,
+    },
     Running {
         command: String,
         run: u64,
@@ -24,9 +50,16 @@ pub enum AfterAgents {
 impl AfterAgents {
     fn command(&self) -> &str {
         match self {
-            Self::Pending(command)
+            Self::Pending { command, .. }
             | Self::Countdown { command, .. }
             | Self::Running { command, .. } => command,
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        match self {
+            Self::Pending { scope, .. } | Self::Countdown { scope, .. } => *scope,
+            Self::Running { .. } => Scope::Here,
         }
     }
 }
@@ -50,6 +83,9 @@ impl Drop for Group {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Tick {
     Nothing,
+    /// A turn runs in the scope: the command now waits for the end of it.
+    MarkBusy,
+    Arm,
     Revert,
     Fire,
 }
@@ -57,6 +93,12 @@ pub enum Tick {
 /// What the 1s tick does to `after`: `idle` means no turn runs and none is queued.
 fn tick_action(after: &AfterAgents, idle: bool, now: Instant) -> Tick {
     match after {
+        AfterAgents::Pending {
+            seen_busy: false, ..
+        } if !idle => Tick::MarkBusy,
+        AfterAgents::Pending {
+            seen_busy: true, ..
+        } if idle => Tick::Arm,
         AfterAgents::Countdown { .. } if !idle => Tick::Revert,
         AfterAgents::Countdown { deadline, .. } if now >= *deadline => Tick::Fire,
         _ => Tick::Nothing,
@@ -68,34 +110,86 @@ fn seconds_left(deadline: Instant, now: Instant) -> u64 {
     deadline.saturating_duration_since(now).as_secs_f64().ceil() as u64
 }
 
-fn is_idle(state: &crate::tui::state::AppState) -> bool {
+fn own_idle(state: &crate::tui::state::AppState) -> bool {
     state.running_turns.is_empty() && state.queued_turns.is_empty()
 }
 
-/// A turn ended: when nothing else runs or waits, the pending command starts its countdown.
-pub fn arm(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
-    if !is_idle(state) {
-        return;
+fn is_idle(state: &crate::tui::state::AppState, scope: Scope) -> bool {
+    own_idle(state) && (scope == Scope::Here || state.other_busy_apps == 0)
+}
+
+/// How many apps have turns running or queued, this one included.
+pub fn busy_apps(state: &crate::tui::state::AppState) -> usize {
+    usize::from(!own_idle(state)) + state.other_busy_apps
+}
+
+/// Records this app's turn count for the others, and reads theirs when the command waits for them.
+fn refresh(state: &mut crate::tui::state::AppState) {
+    if state.turn_marker.is_none() {
+        state.turn_marker = crate::tui::turn_marker::TurnMarker::new(&state.root)
+            .map(|marker| Arc::new(parking_lot::Mutex::new(marker)));
     }
-    let grace = state.after_agents_grace;
-    if let Some(AfterAgents::Pending(command)) = &state.after_agents
-        && let Some(deadline) = Instant::now().checked_add(grace)
-    {
-        let command = command.clone();
-        state.after_agents = Some(AfterAgents::Countdown { command, deadline });
+    let own = state.running_turns.len() + state.queued_turns.len();
+    let watches_all = state
+        .after_agents
+        .as_ref()
+        .is_some_and(|after| after.scope() == Scope::All);
+    let Some(marker) = state.turn_marker.as_ref() else {
+        return;
+    };
+    let mut marker = marker.lock();
+    marker.record(own);
+    state.other_busy_apps = match marker.dir() {
+        Some(dir) if watches_all => crate::tui::turn_marker::busy_others(dir, std::process::id()),
+        _ => 0,
+    };
+}
+
+/// A turn ended here, so the command has seen a busy scope: it starts its countdown once all is idle.
+pub fn arm(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
+    if let Some(AfterAgents::Pending { seen_busy, .. }) = &mut state.after_agents {
+        *seen_busy = true;
     }
     tick(state, main_tx);
 }
 
 pub fn tick(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
+    refresh(state);
     let Some(after) = state.after_agents.as_ref() else {
         return;
     };
-    match tick_action(after, is_idle(state), Instant::now()) {
+    let idle = is_idle(state, after.scope());
+    match tick_action(after, idle, Instant::now()) {
         Tick::Nothing => {}
+        Tick::MarkBusy => {
+            if let Some(AfterAgents::Pending { seen_busy, .. }) = &mut state.after_agents {
+                *seen_busy = true;
+            }
+        }
+        Tick::Arm => {
+            let grace = state.after_agents_grace;
+            if let Some(AfterAgents::Pending { command, scope, .. }) = &state.after_agents
+                && let Some(deadline) = Instant::now().checked_add(grace)
+            {
+                state.after_agents = Some(AfterAgents::Countdown {
+                    command: command.clone(),
+                    scope: *scope,
+                    deadline,
+                });
+            }
+            // A zero grace fires on the same tick.
+            if matches!(state.after_agents, Some(AfterAgents::Countdown { .. })) {
+                tick(state, main_tx);
+            }
+        }
         Tick::Revert => {
-            let command = after.command().to_string();
-            state.after_agents = Some(AfterAgents::Pending(command));
+            if let Some(AfterAgents::Countdown { command, scope, .. }) = &state.after_agents {
+                state.after_agents = Some(AfterAgents::Pending {
+                    command: command.clone(),
+                    scope: *scope,
+                    seen_busy: true,
+                });
+            }
         }
         Tick::Fire => {
             let command = after.command().to_string();
@@ -179,9 +273,12 @@ pub fn cancel_on_input(state: &mut crate::tui::state::AppState, input_event: &In
 }
 
 /// The status-bar entry: its text and whether it warrants the warning color.
-pub fn status_text(after: &AfterAgents, now: Instant) -> (String, bool) {
+pub fn status_text(after: &AfterAgents, now: Instant, busy: usize) -> (String, bool) {
     match after {
-        AfterAgents::Pending(_) => (format!("│ {NAME} "), false),
+        AfterAgents::Pending {
+            scope: Scope::All, ..
+        } if busy > 0 => (format!("│ {NAME} ({busy}) "), false),
+        AfterAgents::Pending { .. } => (format!("│ {NAME} "), false),
         AfterAgents::Countdown { deadline, .. } => {
             (format!("│ {NAME} {}s ", seconds_left(*deadline, now)), true)
         }
@@ -206,8 +303,9 @@ pub fn hint(after: Option<&AfterAgents>) -> String {
             format!("running: {} · Enter kills", first_line(command))
         }
         Some(other) => format!(
-            "<shell command: {}> · Enter clears",
-            first_line(other.command())
+            "<shell command: {}> · {} · Enter clears",
+            first_line(other.command()),
+            other.scope().label()
         ),
     }
 }
@@ -220,7 +318,16 @@ mod tests {
     fn countdown(deadline: Instant) -> AfterAgents {
         AfterAgents::Countdown {
             command: "git push".into(),
+            scope: Scope::All,
             deadline,
+        }
+    }
+
+    fn pending(scope: Scope, seen_busy: bool) -> AfterAgents {
+        AfterAgents::Pending {
+            command: "x".into(),
+            scope,
+            seen_busy,
         }
     }
 
@@ -246,7 +353,7 @@ mod tests {
     #[test]
     fn pending_and_running_do_nothing_on_a_tick() {
         let now = Instant::now();
-        let pending = AfterAgents::Pending("x".into());
+        let pending = pending(Scope::All, false);
         assert_eq!(tick_action(&pending, true, now), Tick::Nothing);
         let running = AfterAgents::Running {
             command: "x".into(),
@@ -365,21 +472,119 @@ mod tests {
         use crate::tui::state::AppState;
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
         let mut state = AppState {
-            after_agents: Some(AfterAgents::Pending("x".into())),
+            after_agents: Some(pending(Scope::All, false)),
             after_agents_grace: Duration::from_secs(u64::MAX),
             ..crate::tui::state::AppState::default()
         };
         arm(&mut state, main_tx);
-        assert!(matches!(state.after_agents, Some(AfterAgents::Pending(_))));
+        assert!(matches!(
+            state.after_agents,
+            Some(AfterAgents::Pending { .. })
+        ));
     }
 
     #[test]
     fn hint_names_the_command() {
         assert_eq!(hint(None), "<shell command>");
-        let pending = AfterAgents::Pending("git push\nmore".into());
+        let pending = AfterAgents::Pending {
+            command: "git push\nmore".into(),
+            scope: Scope::All,
+            seen_busy: false,
+        };
         assert_eq!(
             hint(Some(&pending)),
-            "<shell command: git push…> · Enter clears"
+            "<shell command: git push…> · all sessions · Enter clears"
+        );
+        let here = AfterAgents::Pending {
+            command: "x".into(),
+            scope: Scope::Here,
+            seen_busy: false,
+        };
+        assert_eq!(
+            hint(Some(&here)),
+            "<shell command: x> · this session · Enter clears"
+        );
+    }
+
+    #[test]
+    fn pending_waits_for_a_busy_scope_then_arms() {
+        let now = Instant::now();
+        assert_eq!(
+            tick_action(&pending(Scope::All, false), true, now),
+            Tick::Nothing
+        );
+        assert_eq!(
+            tick_action(&pending(Scope::All, false), false, now),
+            Tick::MarkBusy
+        );
+        assert_eq!(
+            tick_action(&pending(Scope::All, true), false, now),
+            Tick::Nothing
+        );
+        assert_eq!(
+            tick_action(&pending(Scope::All, true), true, now),
+            Tick::Arm
+        );
+    }
+
+    #[test]
+    fn another_app_going_idle_arms_the_countdown() {
+        use crate::tui::state::AppState;
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
+        let mut state = AppState {
+            after_agents: Some(pending(Scope::All, false)),
+            other_busy_apps: 1,
+            after_agents_grace: Duration::from_secs(5),
+            ..AppState::default()
+        };
+        assert!(!is_idle(&state, Scope::All));
+        assert!(is_idle(&state, Scope::Here));
+        state.other_busy_apps = 0;
+        // No marker in this state, so the tick reads nothing and keeps the count set here.
+        tick(&mut state, main_tx.clone());
+        assert!(matches!(
+            state.after_agents,
+            Some(AfterAgents::Pending {
+                seen_busy: false,
+                ..
+            })
+        ));
+        // Busy once, then idle.
+        if let Some(AfterAgents::Pending { seen_busy, .. }) = &mut state.after_agents {
+            *seen_busy = true;
+        }
+        tick(&mut state, main_tx);
+        assert!(matches!(
+            state.after_agents,
+            Some(AfterAgents::Countdown {
+                scope: Scope::All,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn here_ignores_other_apps() {
+        use crate::tui::state::AppState;
+        let state = AppState {
+            other_busy_apps: 2,
+            ..AppState::default()
+        };
+        assert!(is_idle(&state, Scope::Here));
+        assert!(!is_idle(&state, Scope::All));
+        assert_eq!(busy_apps(&state), 2);
+    }
+
+    #[test]
+    fn the_status_shows_a_count_only_when_waiting_on_all_sessions() {
+        let now = Instant::now();
+        let text = |after: &AfterAgents, busy| status_text(after, now, busy).0;
+        assert_eq!(text(&pending(Scope::All, true), 2), "│ after-agents (2) ");
+        assert_eq!(text(&pending(Scope::All, false), 0), "│ after-agents ");
+        assert_eq!(text(&pending(Scope::Here, true), 2), "│ after-agents ");
+        assert_eq!(
+            text(&countdown(now + Duration::from_secs(3)), 2),
+            "│ after-agents 3s "
         );
     }
 }

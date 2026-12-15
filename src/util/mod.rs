@@ -2,6 +2,7 @@ pub(crate) mod clipboard;
 pub(crate) mod fs;
 pub(crate) mod fuzzy;
 pub(crate) mod http;
+pub(crate) mod path_style;
 pub(crate) mod process;
 pub(crate) mod socket;
 #[cfg(test)]

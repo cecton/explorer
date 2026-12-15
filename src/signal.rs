@@ -96,6 +96,8 @@ pub enum AppSignal {
         walk: u64,
         result: Result<Arc<crate::git::LogHistory>, String>,
     },
+    /// The sessions the session picker lists, listed off the main thread.
+    SessionsLoaded(Arc<Vec<crate::tui::modal::session_picker::SessionEntry>>),
     /// Result of an async `git::load_refs` run (branch picker list).
     GitRefsLoaded(Result<Arc<Vec<crate::git::GitRef>>, String>),
     /// Result of an async `git::load_commit_diff` run for `id`.
@@ -188,8 +190,8 @@ pub enum AppSignal {
     #[default]
     Redraw,
     /// Every second: ticks the `after-agents` countdown, and repaints only when the clock
-    /// minute changed, a countdown is active or a terminal pane has output no signal
-    /// announced.
+    /// minute changed, a countdown is active, the other apps' busy count changed or a
+    /// terminal pane has output no signal announced.
     Tick,
     /// Every 5 seconds: session save, working-tree dirty check, LSP health log. Never
     /// repaints; the results come back as their own signals.

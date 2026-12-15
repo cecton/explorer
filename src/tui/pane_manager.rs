@@ -129,6 +129,8 @@ pub struct PaneManager {
     /// moved to a column before the next layout runs.
     surface_rows: u16,
     surface_cols: u16,
+    /// The row the surface starts at: what sits above the panes.
+    surface_top: u16,
     /// The pane a window was opened or brought from, as `(opened, opened_from)`, until focus
     /// moves or that pane leaves the stack. Closing `opened` while it still has the focus goes
     /// back there; a move elsewhere through `set_focus` forgets it, so a later close follows the
@@ -405,6 +407,14 @@ impl PaneManager {
         self.visible.get(slot).map(|slot| &slot.box_)
     }
 
+    pub fn set_surface_top(&mut self, top: u16) {
+        self.surface_top = top;
+    }
+
+    pub fn surface_top(&self) -> u16 {
+        self.surface_top
+    }
+
     /// Lays the panes out for `surface_size` and keeps the answer for the frame and the
     /// events that follow: `slot_box` reads it.
     ///
@@ -640,7 +650,7 @@ impl PaneManager {
             let mut used_rows: u16 = 0;
             for (window, rows) in &column {
                 let (column_start, column_width) = grid[col];
-                let origin = vp_col(column_start as u16) + vp_row(used_rows);
+                let origin = vp_col(column_start as u16) + vp_row(self.surface_top + used_rows);
                 let size = vp_width(column_width as u16) + vp_height(*rows);
                 slots.push(PaneSlot {
                     slot: slots.len(),
@@ -873,6 +883,28 @@ mod tests {
 
     fn size(cols: u16, rows: u16) -> VPSize {
         vp_width(cols) + vp_height(rows)
+    }
+
+    #[test]
+    fn panes_start_at_the_row_the_surface_starts_at() {
+        let mut manager = make_manager(&[Window::GitLog(1), Window::GitLog(2)]);
+        manager.set_surface_top(1);
+        manager.relayout(size(100, 20));
+        let rows: Vec<(u16, u16)> = manager
+            .visible()
+            .iter()
+            .map(|slot| {
+                let bounds = slot.box_.style_adjusted_bounds;
+                (
+                    bounds.origin_pos.row_index.as_u16(),
+                    bounds.bounds_size.row_height.as_u16(),
+                )
+            })
+            .collect();
+        assert!(rows.iter().all(|(top, _)| *top >= 1), "{rows:?}");
+        assert_eq!(rows.iter().map(|(top, _)| *top).min(), Some(1));
+        let bottom = rows.iter().map(|(top, height)| top + height).max();
+        assert_eq!(bottom, Some(21), "the surface keeps its 20 rows");
     }
 
     #[test]

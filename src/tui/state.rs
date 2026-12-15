@@ -824,8 +824,20 @@ pub struct AppState {
     /// The `after-agents` command, in memory only; replacing or clearing it kills a running one.
     pub after_agents: Option<crate::tui::after_agents::AfterAgents>,
     pub after_agents_grace: Duration,
+    /// Other apps with turns running or queued, as of the last tick of a command that waits for them.
+    pub other_busy_apps: usize,
+    /// This app's turn count, published for the other apps' `after-agents`.
+    pub turn_marker: Option<Arc<parking_lot::Mutex<crate::tui::turn_marker::TurnMarker>>>,
     /// Aliases from `config.kdl`.
     pub config_aliases: Vec<crate::config::Alias>,
+    /// Session Picker rows: indexes into `sessions`.
+    pub session_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<usize>,
+    /// What the session picker lists, `None` until the listing thread answers.
+    pub sessions: Option<Arc<Vec<crate::tui::modal::session_picker::SessionEntry>>>,
+    /// The session a first Ctrl+X in the picker marked, which a second one ends.
+    pub session_armed: Option<camino::Utf8PathBuf>,
+    /// How this project's path, and every other, is written for the user.
+    pub path_style: crate::util::path_style::PathStyle,
     /// `padding` from `config.kdl`.
     pub padding: usize,
     /// Aliases of this repository, saved in its session; they win over the config's.

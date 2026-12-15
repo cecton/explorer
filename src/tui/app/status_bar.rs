@@ -48,10 +48,13 @@ pub(super) fn render_status_bar(
         flags.push(("│ ", "dirty "));
     }
     let usage = focused_usage(state);
-    let after_agents = state
-        .after_agents
-        .as_ref()
-        .map(|after| crate::tui::after_agents::status_text(after, Instant::now()));
+    let after_agents = state.after_agents.as_ref().map(|after| {
+        crate::tui::after_agents::status_text(
+            after,
+            Instant::now(),
+            crate::tui::after_agents::busy_apps(state),
+        )
+    });
     let clock = {
         let now = crate::util::time::now_secs();
         clock_text(now, crate::util::time::local_offset_secs(now))
@@ -156,8 +159,9 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
         (
             " Leader ".to_string(),
             Cow::Owned(format!(
-                "{}:Picker  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Detach  {}:Quit  {}:Next/Prev  {}:Cancel",
+                "{}:Picker  {}:Session  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Detach  {}:Quit  {}:Next/Prev  {}:Cancel",
                 leader_label(state, Action::OpenWindowPicker),
+                leader_label(state, Action::OpenSessionPicker),
                 leader_label(state, Action::OpenTerminal),
                 leader_label(state, Action::OpenCommandLine),
                 leader_label(state, Action::OpenThemePicker),

@@ -5,6 +5,7 @@ pub(crate) mod branch_picker;
 pub(crate) mod conversation_tree;
 pub(crate) mod list;
 pub(crate) mod model_picker;
+pub(crate) mod session_picker;
 pub(crate) mod theme_picker;
 pub(crate) mod window_picker;
 
@@ -23,6 +24,8 @@ pub enum Modal {
     ModelPicker(crate::tui::state::ModelPickerPurpose),
     /// The branch picker of the git log window with this id: HEAD, then every branch and tag.
     BranchPicker(usize),
+    /// The session picker: switches the client to another project's session.
+    SessionPicker,
     /// The conversation tree: a frameless panel over one column rather than a centred box.
     ConversationTree,
 }
@@ -35,6 +38,7 @@ impl Modal {
             Modal::ThemePicker => "Themes",
             Modal::ModelPicker(_) => "Model",
             Modal::BranchPicker(_) => "Branches",
+            Modal::SessionPicker => "Sessions",
             Modal::ConversationTree => "Conversations",
         }
     }
@@ -51,6 +55,7 @@ impl Modal {
             Modal::ThemePicker => "Esc:Cancel  Tab:Dark/Light  Enter:Save",
             Modal::ModelPicker(_) => "Esc:Cancel  Tab:Effort  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
+            Modal::SessionPicker => "Esc:Cancel  Enter:Switch  Ctrl+X twice:End session",
             Modal::ConversationTree => {
                 "Esc:Close  Tab:Todo  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
             }
@@ -67,9 +72,10 @@ impl Modal {
                 query_rows: crate::tui::widgets::input_box::HEIGHT,
                 ..ModalLayout::LINE
             },
-            Modal::WindowPicker | Modal::BranchPicker(_) | Modal::ConversationTree => {
-                ModalLayout::LINE
-            }
+            Modal::WindowPicker
+            | Modal::BranchPicker(_)
+            | Modal::SessionPicker
+            | Modal::ConversationTree => ModalLayout::LINE,
         }
     }
 
@@ -110,6 +116,8 @@ impl Modal {
         state.theme_picker.reset();
         state.model_picker.reset();
         state.branch_picker.reset();
+        state.session_picker.reset();
+        state.sessions = None;
         let Some(origin) = state.modal_origin.take() else {
             return;
         };
@@ -146,6 +154,9 @@ pub fn dispatch(
         }
         Some(Modal::BranchPicker(window_id)) => {
             branch_picker::handle(state, &input_event, window_id, main_tx)
+        }
+        Some(Modal::SessionPicker) => {
+            crate::tui::modal::session_picker::handle(state, &input_event, main_tx)
         }
         Some(Modal::ConversationTree) => {
             crate::tui::modal::conversation_tree::handle(state, tree, input_event, main_tx)
@@ -190,9 +201,9 @@ pub(crate) const PAD_X: u16 = 4;
 pub(crate) const PAD_Y: u16 = 2;
 
 impl ModalBox {
-    fn whole_surface(surface: VPSize) -> Self {
+    fn whole_surface(surface: VPSize, top: u16) -> Self {
         Self {
-            origin: vp_col(0) + vp_row(0),
+            origin: vp_col(0) + vp_row(top),
             width: surface.col_width.as_usize(),
             rows: surface.row_height.as_usize(),
         }
@@ -200,7 +211,7 @@ impl ModalBox {
 
     #[cfg(test)]
     pub fn for_modal(surface: VPSize, results: usize, layout: ModalLayout) -> Self {
-        Self::for_modal_in(Self::whole_surface(surface), results, layout)
+        Self::for_modal_in(Self::whole_surface(surface, 0), results, layout)
     }
 
     pub fn for_modal_in(anchor: ModalBox, results: usize, layout: ModalLayout) -> Self {
@@ -283,6 +294,7 @@ pub fn render(
         Modal::ThemePicker => state.theme_picker.results.len(),
         Modal::ModelPicker(_) => state.model_picker.results.len(),
         Modal::BranchPicker(_) => state.branch_picker.results.len(),
+        Modal::SessionPicker => state.session_picker.results.len(),
         Modal::ConversationTree => {
             return Some(crate::tui::modal::conversation_tree::render(
                 state,
@@ -313,7 +325,10 @@ pub fn render(
             &mut state.model_picker.query,
             crate::tui::modal::model_picker::tag(state.model_picker_effort),
         )),
-        Modal::WindowPicker | Modal::BranchPicker(_) | Modal::ConversationTree => None,
+        Modal::WindowPicker
+        | Modal::BranchPicker(_)
+        | Modal::SessionPicker
+        | Modal::ConversationTree => None,
     };
     if let Some((label, input, tag)) = boxed {
         use crate::tui::widgets::input_box::BoxColors;
@@ -334,6 +349,7 @@ pub fn render(
     let (input, prompt) = match &modal {
         Modal::WindowPicker => (&mut state.window_picker.query, ""),
         Modal::BranchPicker(_) => (&mut state.branch_picker.query, "Branch: "),
+        Modal::SessionPicker => (&mut state.session_picker.query, "Session: "),
         Modal::ThemePicker | Modal::ModelPicker(_) | Modal::ConversationTree => return None,
     };
     // A box no wider than the prompt would paint the query past its edge.
@@ -354,7 +370,7 @@ pub fn render(
 }
 
 fn anchor_of(state: &crate::tui::state::AppState, modal: &Modal, surface: VPSize) -> ModalBox {
-    let whole = ModalBox::whole_surface(surface);
+    let whole = ModalBox::whole_surface(surface, state.pane_manager.surface_top());
     use crate::tui::pane_manager::Window;
     use crate::tui::state::ModelPickerPurpose;
     let Modal::ModelPicker(ModelPickerPurpose::Window(id)) = modal else {
@@ -396,6 +412,9 @@ fn paint_list(
         }
         Modal::BranchPicker(_) => {
             crate::tui::modal::branch_picker::render(state, components.of(Kind::Plain), list)
+        }
+        Modal::SessionPicker => {
+            crate::tui::modal::session_picker::render(state, components.of(Kind::Paths), list)
         }
         Modal::ConversationTree => return ops,
     };

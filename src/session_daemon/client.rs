@@ -45,6 +45,8 @@ impl Terminal {
             }
         }
         let terminal = Self { saved };
+        // The app sets the title itself; the shell's comes back on exit.
+        write_stdout(TITLE_PUSH);
         // The process on the pty switches these on once, at its own startup, and a
         // terminal that attaches later never saw them. Same calls and order as
         // `OutputDevice::setup_full_screen_tui`.
@@ -84,12 +86,16 @@ impl Drop for Terminal {
             .concat()
             .as_bytes(),
         );
+        write_stdout(TITLE_POP);
         // SAFETY: restores what `enter` read from the same descriptor.
         unsafe {
             libc::tcsetattr(0, libc::TCSANOW, &self.saved);
         }
     }
 }
+
+const TITLE_PUSH: &[u8] = b"\x1b[22;0t";
+const TITLE_POP: &[u8] = b"\x1b[23;0t";
 
 fn write_stdout(bytes: &[u8]) {
     use std::io::Write;
@@ -212,33 +218,43 @@ enum Outcome {
     /// SIGTERM or SIGHUP, as the signal number.
     Signalled(i32),
     Lost,
+    /// A switch that reached neither the new session nor the one it left.
+    Failed(String),
+}
+
+/// Where the keyboard goes: the session being relayed, none between two sessions.
+type Writer = std::sync::Arc<parking_lot::Mutex<Option<std::os::unix::net::UnixStream>>>;
+
+struct Signals {
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+fn send(writer: &Writer, frame: &crate::session_daemon::protocol::ToDaemon) -> bool {
+    match writer.lock().as_mut() {
+        Some(stream) => frame.write(stream).is_ok(),
+        None => true,
+    }
 }
 
 /// `size` is the one the daemon was given in the `Hello`, so a resize after it is not missed.
-fn relay(stream: std::os::unix::net::UnixStream, size: (u16, u16)) -> std::io::Result<Outcome> {
+fn relay(
+    stream: std::os::unix::net::UnixStream,
+    size: (u16, u16),
+    writer: &Writer,
+    signals: &std::sync::Arc<tokio::sync::Mutex<Signals>>,
+) -> std::io::Result<Outcome> {
     use crate::session_daemon::protocol::{ToClient, ToDaemon};
-    // Before the terminal goes raw: a signal in between must not take the default action.
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-    let _terminal = Terminal::enter()?;
-    let writer = std::sync::Arc::new(parking_lot::Mutex::new(stream.try_clone()?));
-
-    let input = std::sync::Arc::clone(&writer);
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut buffer = [0u8; 4096];
-        let mut stdin = std::io::stdin();
-        while let Ok(n) = stdin.read(&mut buffer) {
-            if n == 0
-                || ToDaemon::Input(buffer[..n].to_vec())
-                    .write(&mut *input.lock())
-                    .is_err()
-            {
-                break;
-            }
+    *writer.lock() = Some(stream.try_clone()?);
+    struct Release<'a>(&'a Writer);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            *self.0.lock() = None;
         }
-    });
-    let resizes = std::sync::Arc::clone(&writer);
+    }
+    let _release = Release(writer);
+
+    let resizes = std::sync::Arc::clone(writer);
     let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
     let resizer = tokio::runtime::Handle::current().spawn(async move {
         let mut last = size;
@@ -251,7 +267,7 @@ fn relay(stream: std::os::unix::net::UnixStream, size: (u16, u16)) -> std::io::R
                     cols: now.0,
                     rows: now.1,
                 };
-                if frame.write(&mut *resizes.lock()).is_err() {
+                if !send(&resizes, &frame) {
                     break;
                 }
             }
@@ -262,11 +278,14 @@ fn relay(stream: std::os::unix::net::UnixStream, size: (u16, u16)) -> std::io::R
     });
     let _stop = AbortOnDrop(resizer);
 
-    // Leaving through the read loop is what runs `Terminal::drop`.
+    // Leaving through the read loop is what ends the relay.
     let signalled = std::sync::Arc::new(parking_lot::Mutex::new(None));
     let interrupted = std::sync::Arc::clone(&signalled);
     let closer = stream.try_clone()?;
+    let signals = std::sync::Arc::clone(signals);
     let watcher = tokio::runtime::Handle::current().spawn(async move {
+        let mut guard = signals.lock().await;
+        let Signals { terminate, hangup } = &mut *guard;
         let signal = tokio::select! {
             _ = terminate.recv() => libc::SIGTERM,
             _ = hangup.recv() => libc::SIGHUP,
@@ -308,7 +327,7 @@ fn session_pid(paths: &crate::session_daemon::Paths) -> Option<u32> {
 }
 
 /// The pid file is only trusted while the socket answers: a daemon that died leaves it behind.
-fn end_running(paths: &crate::session_daemon::Paths) -> Result<(), String> {
+pub(crate) fn end_running(paths: &crate::session_daemon::Paths) -> Result<(), String> {
     if std::os::unix::net::UnixStream::connect(&paths.socket).is_err() {
         return Ok(());
     }
@@ -403,6 +422,72 @@ fn session_has_args(
         .is_ok_and(|recorded| recorded == crate::session_daemon::encode_args(forwarded))
 }
 
+/// Relays sessions until one ends the way a launch ends: a switch moves to the next root
+/// without leaving the terminal, and falls back to the one it left when that cannot be reached.
+fn relay_sessions(
+    first: Attached,
+    paths: &crate::session_daemon::Paths,
+    root: &camino::Utf8Path,
+    failures: &mut Vec<String>,
+) -> std::io::Result<(Outcome, bool)> {
+    use crate::session_daemon::protocol::{DetachReason, ToDaemon};
+    // Before the terminal goes raw: a signal in between must not take the default action.
+    let signals = std::sync::Arc::new(tokio::sync::Mutex::new(Signals {
+        terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+        hangup: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
+    }));
+    let _terminal = Terminal::enter()?;
+    let writer: Writer = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    // One reader for every session: a second one would swallow keys meant for the next.
+    let input = std::sync::Arc::clone(&writer);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buffer = [0u8; 4096];
+        let mut stdin = std::io::stdin();
+        while let Ok(n) = stdin.read(&mut buffer) {
+            if n == 0 {
+                break;
+            }
+            send(&input, &ToDaemon::Input(buffer[..n].to_vec()));
+        }
+    });
+
+    let mut current = (first, paths.clone(), root.to_owned());
+    let mut switched = false;
+    loop {
+        let (attached, current_paths, current_root) = current;
+        let outcome = relay(attached.stream, attached.size, &writer, &signals)?;
+        let Outcome::Detached(DetachReason::Switch(target)) = outcome else {
+            return Ok((outcome, switched));
+        };
+        switched = true;
+        let reached = crate::session_daemon::paths(&target)
+            .and_then(|target_paths| {
+                handshake(&target_paths, &target, &[], false)
+                    .map(|attached| (attached, target_paths, target.clone()))
+            })
+            .or_else(|to_target| {
+                handshake(&current_paths, &current_root, &[], false)
+                    .map(|attached| {
+                        failures.push(switch_failure(&target, &to_target));
+                        write_stdout(b"\x07");
+                        (attached, current_paths.clone(), current_root.clone())
+                    })
+                    .map_err(|back| {
+                        format!("{to_target}; returning to {current_root} failed too: {back}")
+                    })
+            });
+        match reached {
+            Ok(next) => current = next,
+            Err(message) => return Ok((Outcome::Failed(message), switched)),
+        }
+    }
+}
+
+fn switch_failure(target: &camino::Utf8Path, error: &str) -> String {
+    format!("could not switch to {target}: {error}")
+}
+
 pub(crate) fn attach(
     root: &camino::Utf8Path,
     forwarded: &[std::ffi::OsString],
@@ -418,20 +503,30 @@ pub(crate) fn attach(
             return Some(1);
         }
     };
-    let Attached {
-        stream,
-        size,
-        started,
-    } = match handshake(&paths, root, forwarded, replace) {
+    let first = match handshake(&paths, root, forwarded, replace) {
         Ok(attached) => attached,
         Err(message) => {
             eprintln!("{message}");
             return Some(1);
         }
     };
+    use crate::session_daemon::protocol::DetachReason;
+    let started = first.started;
     let mut ended = false;
-    let code = match relay(stream, size) {
-        Ok(Outcome::Exited { code, tail }) => {
+    let mut failures = Vec::new();
+    let relayed = relay_sessions(first, &paths, root, &mut failures);
+    for failure in &failures {
+        eprintln!("{failure}");
+    }
+    let (outcome, switched) = match relayed {
+        Ok(relayed) => relayed,
+        Err(error) => {
+            eprintln!("could not set up the terminal: {error}");
+            return Some(1);
+        }
+    };
+    let code = match outcome {
+        Outcome::Exited { code, tail } => {
             ended = true;
             if !tail.is_empty() {
                 use std::io::Write;
@@ -439,27 +534,31 @@ pub(crate) fn attach(
             }
             code
         }
-        Ok(Outcome::Detached(reason)) => {
-            use crate::session_daemon::protocol::DetachReason;
-            match reason {
-                DetachReason::Taken => {
-                    eprintln!("detached: another Explorer took this session");
-                }
-                DetachReason::Voluntary => eprintln!("detached"),
-            }
+        Outcome::Detached(DetachReason::Taken) => {
+            eprintln!("detached: another Explorer took this session");
             0
         }
-        Ok(Outcome::Signalled(signal)) => 128 + signal,
-        Ok(Outcome::Lost) => {
+        // `relay_sessions` consumes every switch, so `Switch` is never seen here.
+        Outcome::Detached(DetachReason::Voluntary | DetachReason::Switch(_)) => {
+            eprintln!("detached");
+            0
+        }
+        Outcome::Signalled(signal) => 128 + signal,
+        Outcome::Lost => {
             eprintln!("lost the connection to the session; run explorer to attach again");
             1
         }
-        Err(error) => {
-            eprintln!("could not set up the terminal: {error}");
+        Outcome::Failed(message) => {
+            eprintln!("{message}");
             1
         }
     };
-    if !started && !ended && !forwarded.is_empty() && !session_has_args(&paths, forwarded) {
+    if !switched
+        && !started
+        && !ended
+        && !forwarded.is_empty()
+        && !session_has_args(&paths, forwarded)
+    {
         eprintln!("running session kept its arguments; use --replace to restart it with yours");
     }
     Some(code)
@@ -475,6 +574,7 @@ mod tests {
             socket: dir.join("s.sock"),
             pid: dir.join("s.pid"),
             args: dir.join("s.args"),
+            build: dir.join("s.build"),
             lock: dir.join("s.lock"),
             log: dir.join("s.log"),
         }
@@ -495,6 +595,14 @@ mod tests {
                 reply.write(&mut stream).unwrap();
             }
         })
+    }
+
+    #[test]
+    fn a_failed_switch_names_its_target_and_cause() {
+        assert_eq!(
+            switch_failure(camino::Utf8Path::new("/work/b"), "no socket"),
+            "could not switch to /work/b: no socket"
+        );
     }
 
     #[test]
@@ -569,6 +677,7 @@ mod tests {
             socket: paths.socket.clone(),
             pid_file: paths.pid.clone(),
             args_file: paths.args.clone(),
+            build_file: paths.build.clone(),
             args: Vec::new(),
             command: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
             cwd: std::env::temp_dir(),

@@ -13,6 +13,7 @@ pub(crate) struct Config {
     pub(crate) socket: std::path::PathBuf,
     pub(crate) pid_file: std::path::PathBuf,
     pub(crate) args_file: std::path::PathBuf,
+    pub(crate) build_file: std::path::PathBuf,
     pub(crate) args: Vec<u8>,
     pub(crate) command: Vec<std::ffi::OsString>,
     pub(crate) cwd: std::path::PathBuf,
@@ -24,36 +25,75 @@ pub(crate) struct Config {
 enum Piece {
     Bytes(Vec<u8>),
     Detach,
+    Switch(camino::Utf8PathBuf),
 }
 
-/// Cuts [`DETACH_SEQUENCE`] out of the app's output. A read may end inside it, so the end
-/// of a chunk that could still become the sequence waits for the next chunk.
+/// The longest command body held back: a prefix with no end within it is plain output.
+const MAX_COMMAND: usize = 8 * 1024;
+
+/// Cuts the app's commands (see [`COMMAND_PREFIX`]) out of its output. A read may end inside
+/// one, so the end of a chunk that could still become a command waits for the next chunk.
 #[derive(Default)]
-struct DetachScanner {
+struct CommandScanner {
     held: Vec<u8>,
 }
 
-impl DetachScanner {
+impl CommandScanner {
     fn feed(&mut self, chunk: &[u8]) -> Vec<Piece> {
-        let sequence = crate::session_daemon::DETACH_SEQUENCE;
+        use crate::session_daemon::{COMMAND_END, COMMAND_PREFIX};
         let mut data = std::mem::take(&mut self.held);
         data.extend_from_slice(chunk);
         let mut pieces = Vec::new();
         let mut start = 0;
         while let Some(at) = data[start..]
-            .windows(sequence.len())
-            .position(|window| window == sequence)
+            .windows(COMMAND_PREFIX.len())
+            .position(|window| window == COMMAND_PREFIX)
         {
-            if at > 0 {
-                pieces.push(Piece::Bytes(data[start..start + at].to_vec()));
+            let at = start + at;
+            let body_start = at + COMMAND_PREFIX.len();
+            let end = data[body_start..]
+                .iter()
+                .take(MAX_COMMAND + 1)
+                .position(|byte| *byte == COMMAND_END);
+            let flush = |pieces: &mut Vec<Piece>, to: usize| {
+                if to > start {
+                    pieces.push(Piece::Bytes(data[start..to].to_vec()));
+                }
+            };
+            match end {
+                Some(end) => {
+                    let body = &data[body_start..body_start + end];
+                    let piece = if body == b"detach" {
+                        Some(Piece::Detach)
+                    } else {
+                        crate::session_daemon::parse_switch(body).map(Piece::Switch)
+                    };
+                    let after = body_start + end + 1;
+                    match piece {
+                        Some(piece) => {
+                            flush(&mut pieces, at);
+                            pieces.push(piece);
+                        }
+                        // Not ours: the terminal gets it as it was.
+                        None => flush(&mut pieces, after),
+                    }
+                    start = after;
+                }
+                None if data.len() - body_start <= MAX_COMMAND => {
+                    flush(&mut pieces, at);
+                    self.held = data[at..].to_vec();
+                    return pieces;
+                }
+                _ => {
+                    flush(&mut pieces, body_start);
+                    start = body_start;
+                }
             }
-            pieces.push(Piece::Detach);
-            start += at + sequence.len();
         }
         let rest = &data[start..];
-        let keep = (1..sequence.len().min(rest.len() + 1))
+        let keep = (1..COMMAND_PREFIX.len().min(rest.len() + 1))
             .rev()
-            .find(|&n| rest.ends_with(&sequence[..n]))
+            .find(|&n| rest.ends_with(&COMMAND_PREFIX[..n]))
             .unwrap_or(0);
         if rest.len() > keep {
             pieces.push(Piece::Bytes(rest[..rest.len() - keep].to_vec()));
@@ -111,10 +151,9 @@ impl Shared {
         }
     }
 
-    fn detach(&self) {
-        use crate::session_daemon::protocol::DetachReason;
+    fn detach(&self, reason: crate::session_daemon::protocol::DetachReason) {
         if let Some(old) = self.client.lock().take() {
-            evict(old, DetachReason::Voluntary);
+            evict(old, reason);
         }
     }
 
@@ -168,21 +207,28 @@ impl Shared {
 
 /// The pid file goes first: once the socket is gone a new session may write its own.
 fn remove_files(config: &Config) {
-    remove_session_files(&config.pid_file, &config.args_file, &config.socket);
+    remove_session_files(
+        &config.pid_file,
+        &config.args_file,
+        &config.build_file,
+        &config.socket,
+    );
 }
 
 fn remove_session_files(
     pid_file: &std::path::Path,
     args_file: &std::path::Path,
+    build_file: &std::path::Path,
     socket: &std::path::Path,
 ) {
     let _ = std::fs::remove_file(pid_file);
     let _ = std::fs::remove_file(args_file);
+    let _ = std::fs::remove_file(build_file);
     let _ = std::fs::remove_file(socket);
 }
 
 pub(crate) fn serve(config: Config) -> i32 {
-    use crate::session_daemon::protocol::ToClient;
+    use crate::session_daemon::protocol::{DetachReason, ToClient};
     use std::os::unix::fs::PermissionsExt;
     let listener = match std::os::unix::net::UnixListener::bind(&config.socket) {
         Ok(listener) => listener,
@@ -194,6 +240,7 @@ pub(crate) fn serve(config: Config) -> i32 {
     let _ = std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600));
     // Before any client can be welcomed, so the one that reads it never finds it missing.
     let _ = std::fs::write(&config.args_file, &config.args);
+    let _ = std::fs::write(&config.build_file, &config.build_id);
 
     let remove_socket = || remove_files(&config);
     let pair = match portable_pty::native_pty_system().openpty(portable_pty::PtySize {
@@ -258,7 +305,7 @@ pub(crate) fn serve(config: Config) -> i32 {
     std::thread::spawn(move || {
         use std::io::Read;
         let mut buffer = vec![0u8; 16 * 1024];
-        let mut scanner = DetachScanner::default();
+        let mut scanner = CommandScanner::default();
         let emit = |pieces: Vec<Piece>| {
             for piece in pieces {
                 match piece {
@@ -266,7 +313,8 @@ pub(crate) fn serve(config: Config) -> i32 {
                         pump.remember(&bytes);
                         pump.send(&ToClient::Output(bytes));
                     }
-                    Piece::Detach => pump.detach(),
+                    Piece::Detach => pump.detach(DetachReason::Voluntary),
+                    Piece::Switch(root) => pump.detach(DetachReason::Switch(root)),
                 }
             }
         };
@@ -282,10 +330,11 @@ pub(crate) fn serve(config: Config) -> i32 {
 
     let (exit_tx, exit_rx) = std::sync::mpsc::channel::<i32>();
     let waiter = std::sync::Arc::clone(&shared);
-    let (socket, pid_file, args_file) = (
+    let (socket, pid_file, args_file, build_file) = (
         config.socket.clone(),
         config.pid_file.clone(),
         config.args_file.clone(),
+        config.build_file.clone(),
     );
     std::thread::spawn(move || {
         let code = child
@@ -294,7 +343,7 @@ pub(crate) fn serve(config: Config) -> i32 {
             .unwrap_or(1);
         // Removed now rather than when this process ends: a launch right after the quit must
         // start a new session, and the one that ends here must not remove its socket later.
-        remove_session_files(&pid_file, &args_file, &socket);
+        remove_session_files(&pid_file, &args_file, &build_file, &socket);
         waiter
             .exited
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -415,6 +464,7 @@ mod tests {
             socket: socket.to_path_buf(),
             pid_file: socket.with_extension("pid"),
             args_file: socket.with_extension("args"),
+            build_file: socket.with_extension("build"),
             args: Vec::new(),
             command: vec!["/bin/sh".into(), "-c".into(), script.into()],
             cwd: std::env::temp_dir(),
@@ -521,6 +571,7 @@ mod tests {
             socket: socket.clone(),
             pid_file: socket.with_extension("pid"),
             args_file: socket.with_extension("args"),
+            build_file: socket.with_extension("build"),
             args: Vec::new(),
             command: vec!["/bin/sh".into(), "-c".into(), "read line; exit 0".into()],
             cwd: std::env::temp_dir(),
@@ -606,7 +657,7 @@ mod tests {
         whole.extend_from_slice(crate::session_daemon::DETACH_SEQUENCE);
         whole.extend_from_slice(b"cd\x1b[0m");
         for split in 0..=whole.len() {
-            let mut scanner = DetachScanner::default();
+            let mut scanner = CommandScanner::default();
             let mut bytes = Vec::new();
             let mut detaches = 0;
             for chunk in [&whole[..split], &whole[split..]] {
@@ -614,6 +665,7 @@ mod tests {
                     match piece {
                         Piece::Bytes(b) => bytes.extend(b),
                         Piece::Detach => detaches += 1,
+                        Piece::Switch(_) => panic!("not a switch"),
                     }
                 }
             }
@@ -622,16 +674,58 @@ mod tests {
         }
     }
 
+    fn scan(chunks: &[&[u8]]) -> (Vec<u8>, Vec<String>) {
+        let mut scanner = CommandScanner::default();
+        let mut bytes = Vec::new();
+        let mut commands = Vec::new();
+        let mut pieces: Vec<Piece> = chunks.iter().flat_map(|c| scanner.feed(c)).collect();
+        pieces.extend(scanner.finish());
+        for piece in pieces {
+            match piece {
+                Piece::Bytes(b) => bytes.extend(b),
+                Piece::Detach => commands.push("detach".to_owned()),
+                Piece::Switch(root) => commands.push(format!("switch {root}")),
+            }
+        }
+        (bytes, commands)
+    }
+
+    #[test]
+    fn the_scanner_finds_a_switch_wherever_a_read_splits_it() {
+        let mut whole = b"ab".to_vec();
+        whole.extend_from_slice(&crate::session_daemon::switch_sequence("/repos/x".into()));
+        whole.extend_from_slice(crate::session_daemon::DETACH_SEQUENCE);
+        whole.extend_from_slice(b"cd");
+        for split in 0..=whole.len() {
+            let (bytes, commands) = scan(&[&whole[..split], &whole[split..]]);
+            assert_eq!(bytes, b"abcd", "split at {split}");
+            assert_eq!(commands, ["switch /repos/x", "detach"], "split at {split}");
+        }
+    }
+
+    #[test]
+    fn the_scanner_passes_an_unknown_or_endless_command_through() {
+        let unknown = b"a\x1b]5379;other\x07b".to_vec();
+        assert_eq!(scan(&[&unknown]), (unknown.clone(), Vec::new()));
+
+        let mut endless = crate::session_daemon::COMMAND_PREFIX.to_vec();
+        endless.extend(std::iter::repeat_n(b'x', MAX_COMMAND + 10));
+        endless.extend_from_slice(b"\x07");
+        let (bytes, commands) = scan(&[&endless[..100], &endless[100..]]);
+        assert_eq!(bytes, endless);
+        assert!(commands.is_empty());
+    }
+
     #[test]
     fn the_scanner_releases_a_partial_sequence_when_the_output_ends() {
         let sequence = crate::session_daemon::DETACH_SEQUENCE;
-        let mut scanner = DetachScanner::default();
+        let mut scanner = CommandScanner::default();
         assert!(scanner.feed(&sequence[..3]).is_empty());
         let mut out = Vec::new();
         for piece in scanner.finish() {
             match piece {
                 Piece::Bytes(b) => out.extend(b),
-                Piece::Detach => panic!("not a detach"),
+                Piece::Detach | Piece::Switch(_) => panic!("not a command"),
             }
         }
         assert_eq!(out, &sequence[..3]);
@@ -639,12 +733,12 @@ mod tests {
 
     #[test]
     fn the_scanner_passes_other_escapes_through() {
-        let mut scanner = DetachScanner::default();
+        let mut scanner = CommandScanner::default();
         let mut out = Vec::new();
         for piece in scanner.feed(b"\x1b]52;c;aGk=\x07x") {
             match piece {
                 Piece::Bytes(b) => out.extend(b),
-                Piece::Detach => panic!("not a detach"),
+                Piece::Detach | Piece::Switch(_) => panic!("not a command"),
             }
         }
         assert_eq!(out, b"\x1b]52;c;aGk=\x07x");
@@ -668,6 +762,38 @@ mod tests {
                 }
                 other => {
                     assert_eq!(other, ToClient::Detached(DetachReason::Voluntary));
+                    break;
+                }
+            }
+        }
+        let (mut second, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut second).unwrap();
+        read_until(&mut second, "again");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_app_asking_to_switch_hands_the_client_the_root_and_the_session_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let handle = start(
+            "read line; printf 'before\\033]5379;switch;2f7265706f732f78\\007after'; read line; echo again; exit 0",
+            &socket,
+        );
+        let (mut first, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut first).unwrap();
+        loop {
+            match ToClient::read(&mut first).unwrap() {
+                ToClient::Output(bytes) => {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("5379"));
+                }
+                other => {
+                    assert_eq!(
+                        other,
+                        ToClient::Detached(DetachReason::Switch("/repos/x".into()))
+                    );
                     break;
                 }
             }

@@ -23,6 +23,9 @@ pub(super) fn handle(
     global_data.state.pane_manager.relayout(surface_size);
     // After the layout, which can move the view: the focused window's slot is read from it.
     crate::tui::app::sync_has_focus(&global_data.state, has_focus);
+    if let InputEvent::Resize(_) = input_event {
+        crate::tui::app::top_bar::set_title(&global_data.state);
+    }
     disarm_unfocused_todo_deletes(&mut global_data.state, &input_event);
 
     // A modal is in front of every pane and of every shortcut: it takes the event, and no
@@ -97,6 +100,11 @@ pub(super) fn handle(
             }
             Some(Action::OpenWindowPicker) => {
                 crate::tui::modal::window_picker::open(&mut global_data.state);
+                return Ok(EventPropagation::ConsumedRender);
+            }
+            Some(Action::OpenSessionPicker) => {
+                let main_tx = global_data.main_thread_channel_sender.clone();
+                crate::tui::modal::session_picker::open(&mut global_data.state, main_tx);
                 return Ok(EventPropagation::ConsumedRender);
             }
             Some(Action::OpenTerminal) => {
@@ -300,13 +308,7 @@ fn apply_action(
         // Only the leader table binds this, so the global path can never reach it.
         Action::Quit => return Some(EventPropagation::ExitMainEventLoop),
         Action::Detach => {
-            if crate::cli::in_session() {
-                use std::io::Write;
-                let mut out = std::io::stdout().lock();
-                let _ = out
-                    .write_all(crate::session_daemon::DETACH_SEQUENCE)
-                    .and_then(|()| out.flush());
-            } else {
+            if !crate::session_daemon::ask(crate::session_daemon::DETACH_SEQUENCE) {
                 state.tree_view.notice = Some("not in a session".to_string());
             }
         }
@@ -321,7 +323,8 @@ fn apply_action(
         | Action::OpenConversations
         | Action::OpenTodo
         | Action::ToggleFavorite
-        | Action::OpenModelPicker => return None,
+        | Action::OpenModelPicker
+        | Action::OpenSessionPicker => return None,
     }
     Some(EventPropagation::ConsumedRender)
 }

@@ -123,6 +123,9 @@ pub(super) fn handle(
                     global_data.main_thread_channel_sender.clone(),
                 );
             }
+            AppSignal::SessionsLoaded(entries) => {
+                crate::tui::modal::session_picker::loaded(state, entries);
+            }
             AppSignal::GitRefsLoaded(result) => {
                 crate::tui::panes::git_log::list::refs_loaded(state, result);
             }
@@ -267,13 +270,15 @@ pub(super) fn handle(
                         global_data.main_thread_channel_sender.clone(),
                     );
                 }
-                // Countdown seconds, a firing or reverting one, and a released queue or
-                // lifted hold repaint.
+                // Countdown seconds, a firing or reverting one, a change in the other
+                // apps' busy count, and a released queue or lifted hold repaint.
                 let countdown = matches!(state.after_agents, Some(AfterAgents::Countdown { .. }));
+                let others_before = state.other_busy_apps;
                 crate::tui::after_agents::tick(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                 );
+                let others_changed = others_before != state.other_busy_apps;
                 let minute = crate::tui::app::tick::clock_minute();
                 let minute_changed =
                     std::mem::replace(&mut app.last_clock_minute, minute) != minute;
@@ -283,7 +288,13 @@ pub(super) fn handle(
                     let pending = pane.lock().flush_pending.swap(false, Ordering::Relaxed);
                     any | pending
                 });
-                if !(countdown || minute_changed || flushed || released || hold_lifted) {
+                if !(countdown
+                    || others_changed
+                    || minute_changed
+                    || flushed
+                    || released
+                    || hold_lifted)
+                {
                     propagation = EventPropagation::Consumed;
                 }
             }

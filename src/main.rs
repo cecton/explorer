@@ -246,6 +246,7 @@ async fn run() {
         std::time::Duration::from_secs(config.after_agents.grace_seconds);
     initial_state.config_aliases = config.aliases;
     initial_state.padding = config.padding;
+    initial_state.path_style = util::path_style::PathStyle::from_env(config.projects.as_deref());
     initial_state.agent = Arc::new(agent::AgentConfig::resolve(
         config.agent,
         &config::load_auth(),
@@ -260,7 +261,13 @@ async fn run() {
         *initial_state.todos.write() = todos;
     }
 
-    if let Some(session) = tui::session::load_session(&root) {
+    let saved = tui::session::load_session(&root);
+    // The picker lists sessions by the root their file records, so a file without one is
+    // written again at the next housekeeping pass.
+    if saved.as_ref().is_none_or(|session| session.root.is_none()) {
+        initial_state.session_dirty = true;
+    }
+    if let Some(session) = saved {
         session.apply(&mut initial_state);
         // Locations aren't persisted (they'd be stale) — re-resolve each restored
         // group against a running LSP worker using its saved origin identity, same
@@ -282,6 +289,9 @@ async fn run() {
         initial_state.saved_theme = theme;
     }
 
+    initial_state
+        .pane_manager
+        .set_surface_top(tui::app::TOP_BAR_ROWS);
     crate::tui::app::run(initial_state, files, root)
         .await
         .expect("TUI error");

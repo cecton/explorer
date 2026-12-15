@@ -17,11 +17,18 @@ pub fn mark_nested() {
 }
 
 static INNER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static SEPARATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Whether this process is the app a session runs on its pty, the only one whose detach
 /// request the daemon reads.
 pub fn in_session() -> bool {
     INNER.get().copied().unwrap_or(false)
+}
+
+/// Whether this app is a separate instance (`--no-session` or below another Explorer) rather
+/// than the one a session runs: only the latter owns the repository's session file.
+pub fn is_separate_instance() -> bool {
+    SEPARATE.get().copied().unwrap_or(false)
 }
 
 fn is_standalone(no_session: bool, inner: bool, nested: bool) -> bool {
@@ -135,11 +142,11 @@ pub fn parse_args() -> Args {
     // `--inner` is how the session runs the app on its pty.
     let inner = args.contains("--inner");
     let _ = INNER.set(inner);
-    let standalone = is_standalone(
-        args.contains("--no-session"),
-        inner,
-        NESTED.get().copied().unwrap_or(false),
-    );
+    // `contains` removes the flag from `args`, so it is read once.
+    let no_session = args.contains("--no-session");
+    let nested = NESTED.get().copied().unwrap_or(false);
+    let standalone = is_standalone(no_session, inner, nested);
+    let _ = SEPARATE.set(!inner && (no_session || nested));
     let replace = args.contains("--replace");
     // Both subcommands take their own options after their name, so they are read from
     // what is left once the global ones are gone. Only `mcp-serve` knows this one.

@@ -123,7 +123,12 @@ Explorer keeps one background session per repository. The first `explorer` start
 repository starts it and attaches to it; closing the terminal only detaches, so terminals
 and running agent turns carry on. Running `explorer` again, from any terminal, takes the
 session over: the terminal that had it is detached and told so. `<leader>d` detaches the
-terminal you are in and leaves the session running. Quitting Explorer ends the session.
+terminal you are in and leaves the session running. `<leader>s` opens the session picker:
+fuzzy-filter every project you can switch to, running ones first, and Enter moves your
+terminal to its session (starting it when needed) without leaving Explorer; Ctrl+X,
+pressed twice, ends the highlighted running session. Paths are written relative to the
+`projects` directory, with `~` for your home directory, and the same short path is shown
+in the top bar and, in a session, the terminal title. Quitting Explorer ends the session.
 
 - `--no-session` runs a separate instance, as Explorer did before sessions.
 - `--replace` ends the running session and starts a new one with the arguments you gave.
@@ -196,16 +201,18 @@ is missing, and its entries are committed as `docs(knowledge): update` when the 
 **Run something when the agents are done.** `<leader>:` opens a command line over the
 status bar. `!<command>` runs a command in a new terminal, and
 `after-agents <command>` keeps one for later: once a turn has run and the whole queue
-has finished, it runs in the background, with no terminal and no focus change, so it
+of every Explorer session has finished (`after-agents --here <command>` waits for this
+session only), it runs in the background, with no terminal and no focus change, so it
 cannot ask for input. A countdown (5 seconds by default) shows in the status bar first,
 and any key press, paste or mouse event cancels it. `after-agents notify-send "agents
-done"` is the typical use. The command is one-shot and kept in memory only: a new
-`after-agents` replaces the pending one, a bare `after-agents` clears it, and a command
-already running is killed when it is replaced or cleared, or when Explorer exits. `%`
-placeholders work as in `!` (plus `%project`, the name of the repository directory, which
-needs no file) and are filled in when you press Enter. Aliases from the config
-(`alias poweroff "systemctl poweroff"`) stand for a command: what you type after the
-alias is appended to it as is.
+done"` is the typical use. While it waits on other sessions the status bar shows how
+many have agents working, as `after-agents (2)`. The command is one-shot and kept in
+memory only: a new `after-agents` replaces the pending one, a bare `after-agents` clears
+it, and a command already running is killed when it is replaced or cleared, or when
+Explorer exits. `%` placeholders work as in `!` (plus `%project`, the name of the
+repository directory, which needs no file) and are filled in when you press Enter. Aliases
+from the config (`alias poweroff "systemctl poweroff"`) stand for a command: what you type
+after the alias is appended to it as is.
 
 **Plain files.** The tree is a directory tree of Markdown files, kept outside the
 repository in `~/.local/share/explorer/conversations/`. It can be read, searched and
@@ -330,6 +337,8 @@ agent {
   and saves it for the repository.
 - `keybindings`: rebinds a shortcut by the name of its action (`open-git-log`,
   `send-to-back`, …). The names are the slugs in `Action::from_slug` (`src/tui/keymap.rs`).
+- `projects`: the directory your repositories live in (`projects "~/repos"`). The session
+  picker lists the repositories below it and writes their paths relative to it.
 - `after-agents`: `grace-seconds` is the time during which a key press, paste or mouse
   event cancels the command once the agents are done. The default is 5, and 0 runs it at once.
 - `padding`: the space a window leaves around text you read, in rows; the sides take twice

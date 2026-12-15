@@ -9,6 +9,7 @@ mod render;
 mod signals;
 mod status_bar;
 mod tick;
+mod top_bar;
 
 pub struct AppMain {
     files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
@@ -259,9 +260,17 @@ fn sync_has_focus(state: &crate::tui::state::AppState, has_focus: &mut HasFocus)
     has_focus.set_id(crate::tui::pane_component::pane_id(slot));
 }
 
+pub(crate) const TOP_BAR_ROWS: u16 = top_bar::HEIGHT;
+
+/// What the panes get: the window without the top bar and the status bar.
 fn surface_size(window_size: VPSize) -> VPSize {
     let col_count = window_size.col_width;
-    let row_count = window_size.row_height - vp_height(1);
+    let row_count = vp_height(
+        window_size
+            .row_height
+            .as_u16()
+            .saturating_sub(1 + top_bar::HEIGHT),
+    );
     col_count + row_count
 }
 
@@ -368,6 +377,12 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_size_survives_a_one_row_window() {
+        let surface = surface_size(vp_width(80) + vp_height(1));
+        assert_eq!(surface.row_height.as_u16(), 0);
+    }
 
     #[test]
     fn stopping_a_turn_at_exit_keeps_what_it_produced() {

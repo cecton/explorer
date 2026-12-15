@@ -55,8 +55,9 @@ pub(super) fn render(
         let mut bg_ops = RenderOpIRVec::new();
         let surface_rows = surface_size.row_height.as_usize();
         let surface_col_count = window_size.col_width.as_usize();
+        let top = global_data.state.pane_manager.surface_top();
         for row_idx in 0..surface_rows {
-            let abs_row: u16 = row_idx as u16;
+            let abs_row: u16 = top + row_idx as u16;
             bg_ops += RenderOpCommon::MoveCursorPositionAbs(vp_col(0) + vp_row(abs_row));
             bg_ops += RenderOpCommon::ApplyColors(Some(bg_style));
             bg_ops += RenderOpIR::PaintTextWithAttributes(
@@ -68,6 +69,8 @@ pub(super) fn render(
         fill_pipeline.push(ZOrder::Normal, bg_ops);
         fill_pipeline.join_into(pipeline);
         pipeline = fill_pipeline;
+
+        crate::tui::app::top_bar::render_top_bar(&mut pipeline, window_size, &global_data.state);
 
         if global_data.state.command_line.is_some() {
             crate::tui::command_line::render_command_line(
@@ -108,7 +111,8 @@ fn render_panes(
     has_focus: &mut HasFocus,
     surface_size: VPSize,
 ) -> CommonResult<()> {
-    let surface_bounds = VPBoundingBox::new(vp_col(0) + vp_row(0), surface_size);
+    let top = global_data.state.pane_manager.surface_top();
+    let surface_bounds = VPBoundingBox::new(vp_col(0) + vp_row(top), surface_size);
     let boxes: Vec<(usize, FlexBox)> = global_data
         .state
         .pane_manager
