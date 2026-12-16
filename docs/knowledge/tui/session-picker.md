@@ -1,10 +1,10 @@
 ---
 title: Session picker, top bar and compact paths
 summary: Leader `s` modal switching the client to another project's session; the top bar and terminal title that show the compact root.
-refs: src/tui/modal/session_picker.rs, src/tui/session.rs, src/util/path_style.rs, src/tui/app/top_bar.rs, src/session_daemon/mod.rs, PathStyle, ProjectPath
+refs: src/tui/modal/session_picker.rs, src/tui/session.rs, src/util/path_style.rs, src/tui/app/top_bar.rs, src/tui/app/init.rs, src/session_daemon/mod.rs, PathStyle, ProjectPath
 ---
 
-`<leader>s` (`Action::OpenSessionPicker`, slug `open-session-picker`) opens `Modal::SessionPicker`, like the branch picker. The list is built off the main thread (`session_picker::list`, `AppSignal::SessionsLoaded`) from: roots recorded in saved sessions (`session::saved_roots`, only when `repo_hash(root)` is the file's name and the directory exists), git repositories under the `projects` directory (a repository is a directory holding `.git`, not entered further, at most 3 levels, hidden directories skipped), and the current root.
+`<leader>s` (`Action::OpenSessionPicker`, slug `open-session-picker`) opens `Modal::SessionPicker`, like the branch picker. `background_services` (`src/tui/app/init.rs`) opens it too once at startup when the root is exactly the home directory (`ProjectPath::Home` with an empty path), so a bare `explorer` in `~` asks which project to open instead of working in the home session. The list is built off the main thread (`session_picker::list`, `AppSignal::SessionsLoaded`) from: roots recorded in saved sessions (`session::saved_roots`, only when `repo_hash(root)` is the file's name and the directory exists), git repositories under the `projects` directory (a repository is a directory holding `.git`, not entered further, at most 3 levels, hidden directories skipped), and the current root.
 
 The saved `root` (`AppState::root`) is never loaded into `AppState`; a file without one loads as before and `main` marks the session dirty. A separate instance never saves (see `tui/session`).
 

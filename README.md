@@ -128,7 +128,9 @@ fuzzy-filter every project you can switch to, running ones first, and Enter move
 terminal to its session (starting it when needed) without leaving Explorer; Ctrl+X,
 pressed twice, ends the highlighted running session. Paths are written relative to the
 `projects` directory, with `~` for your home directory, and the same short path is shown
-in the top bar and, in a session, the terminal title. Quitting Explorer ends the session.
+in the top bar and, in a session, the terminal title. Explorer started in your home
+directory opens this picker at once, since the home session is rarely the one to work
+in. Quitting Explorer ends the session.
 
 - `--no-session` runs a separate instance, as Explorer did before sessions.
 - `--replace` ends the running session and starts a new one with the arguments you gave.
