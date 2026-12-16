@@ -26,8 +26,9 @@ const SEARCH_MAX_HITS: usize = 20;
 /// Characters a title, a summary and a body hold.
 const TITLE_MAX: usize = 60;
 const SUMMARY_MAX: usize = 200;
-/// Length a body aims for; going over it is allowed, with a note suggesting a split.
+/// Length a body aims for, not a limit.
 const BODY_TARGET: usize = 2000;
+const BODY_HINT: usize = 3000;
 /// Hard ceiling, so that one runaway entry cannot swamp a `read` of ten.
 const BODY_MAX: usize = 5000;
 /// Characters one segment of an id holds.
@@ -431,12 +432,6 @@ impl Store {
             ));
         }
         for (id, entry) in self.entries() {
-            let length = entry.body.chars().count();
-            if length > BODY_TARGET {
-                problems.push(format!(
-                    "- {id}: body is {length} characters, above the {BODY_TARGET} target; split it into child entries"
-                ));
-            }
             if entry.refs.is_empty() {
                 problems.push(format!(
                     "- {id}: no refs, so nothing names the code it describes"
@@ -622,8 +617,8 @@ pub(crate) fn spec(access: Access) -> Spec {
                            summary and body; `check` lists what is wrong with the base: \
                            entries that cannot be read, entries not laid out as Explorer \
                            writes them, entries without `refs` or whose `refs` name no code, \
-                           directories that hold children but no entry of their own, bodies over the length \
-                           target, and files or directories the store holds no id for."
+                           directories that hold children but no entry of their own, \
+                           and files or directories the store holds no id for."
         .to_string();
     if access == Access::Write {
         actions.extend(["write", "delete", "move", "rename"]);
@@ -685,7 +680,7 @@ pub(crate) fn spec(access: Access) -> Spec {
                 "body",
                 serde_json::json!({
                     "type": "string",
-                    "description": "Markdown, aim for about 2000 characters (at most 5000); split a longer topic into child entries; it is stored as Explorer's formatter lays it out"
+                    "description": "Markdown, aim for about 2000 characters (hard maximum 5000); split a longer topic into child entries; it is stored as Explorer's formatter lays it out"
                 }),
             ),
         ] {
@@ -1107,12 +1102,11 @@ fn body_arg(args: &serde_json::Value) -> Result<String, String> {
     Ok(body.to_string())
 }
 
-/// The note appended to a reply when a stored body is over `BODY_TARGET`.
 fn oversize_note(body: &str) -> String {
     let length = body.chars().count();
-    match length > BODY_TARGET {
+    match length > BODY_HINT {
         true => format!(
-            "\nThe body is {length} characters, above the {BODY_TARGET} target: if it covers more than one topic, move one into a child entry (`write` with `parent`)."
+            "\nThe body is {length} characters; entries read best around {BODY_TARGET}. If it covers two topics a child entry (`write` with `parent`) may help; fine to leave as it is."
         ),
         false => String::new(),
     }
@@ -1523,24 +1517,15 @@ mod tests {
     }
 
     #[test]
-    fn check_flags_a_body_above_the_target_and_not_one_at_it() {
+    fn check_does_not_flag_a_long_body() {
         let (_tmp, root) = checked_repo();
-        for (name, length) in [("exact", BODY_TARGET), ("over", BODY_TARGET + 1)] {
-            let mut item = entry(name, "A body.");
-            item.refs = vec!["src/main.rs".to_string()];
-            item.body = "x".repeat(length);
-            let path = root.join(DIR).join(format!("{name}.md"));
-            std::fs::write(path, item.render().unwrap()).unwrap();
-        }
+        let mut item = entry("long", "A body.");
+        item.refs = vec!["src/main.rs".to_string()];
+        item.body = "x".repeat(BODY_MAX);
+        let path = root.join(DIR).join("long.md");
+        std::fs::write(path, item.render().unwrap()).unwrap();
         let reported = check(&root);
-        assert!(
-            reported.contains(&format!(
-                "- over: body is {} characters, above the {BODY_TARGET} target; split it into child entries",
-                BODY_TARGET + 1
-            )),
-            "{reported}"
-        );
-        assert!(!reported.contains("- exact:"), "{reported}");
+        assert!(!reported.contains("- long:"), "{reported}");
     }
 
     #[test]
@@ -2118,35 +2103,35 @@ mod tests {
     }
 
     #[test]
-    fn a_body_over_the_target_is_stored_with_a_note_and_one_over_the_ceiling_is_refused() {
+    fn a_body_over_the_hint_is_stored_with_a_note_and_one_over_the_ceiling_is_refused() {
         let (_tmp, root) = staged_repo(&rendered(&[("a", entry("A", "An entry."))]));
         let mut args = record("", "b", "B", "A new entry.");
-        args["body"] = serde_json::json!("x".repeat(BODY_TARGET));
+        args["body"] = serde_json::json!("x".repeat(BODY_HINT));
         let recorded = run(&root, &args).unwrap();
-        assert!(!recorded.contains("target"), "{recorded}");
+        assert!(!recorded.contains("read best"), "{recorded}");
 
         args["name"] = serde_json::json!("c");
-        args["body"] = serde_json::json!("x".repeat(BODY_TARGET + 1));
+        args["body"] = serde_json::json!("x".repeat(BODY_HINT + 1));
         let recorded = run(&root, &args).unwrap();
         assert!(
-            recorded.contains("2001 characters, above the 2000 target"),
+            recorded.contains("3001 characters; entries read best around 2000"),
             "{recorded}"
         );
 
         let changed = run(
             &root,
-            &serde_json::json!({"action": "write", "id": "c", "body": "y".repeat(BODY_TARGET + 5)}),
+            &serde_json::json!({"action": "write", "id": "c", "body": "y".repeat(BODY_HINT + 5)}),
         )
         .unwrap();
         assert!(changed.starts_with("Changed c."), "{changed}");
-        assert!(changed.contains("2005 characters"), "{changed}");
+        assert!(changed.contains("3005 characters"), "{changed}");
 
         let retitled = run(
             &root,
             &serde_json::json!({"action": "write", "id": "c", "title": "C2"}),
         )
         .unwrap();
-        assert!(!retitled.contains("target"), "{retitled}");
+        assert!(!retitled.contains("read best"), "{retitled}");
 
         args["name"] = serde_json::json!("d");
         args["body"] = serde_json::json!("x".repeat(BODY_MAX + 1));

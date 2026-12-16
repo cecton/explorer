@@ -15,17 +15,18 @@ The base is served in bounded pages, like the conversation tree.
   holds every word of it.
 - `check`: what is wrong with the base: entries that cannot be read, entries not laid out
   as Explorer writes them, directories with children but no entry, entries without `refs`,
-  `refs` naming a path that is gone or a symbol no file holds, bodies over 2000 characters,
-  and files or directories the store holds no id for.
+  `refs` naming a path that is gone or a symbol no file holds, and files or directories the
+  store holds no id for.
 
 Navigate by summaries, and read in full only the entries that look relevant. Search before
 concluding that something is undocumented. The `refs` of an entry name the code it
 describes; when an entry and the code disagree, the code is right.
 
-An entry covers one topic in about 2000 characters. A longer topic is split into child
-entries under it (`write` with `parent`), each with its own title, summary and `refs`, rather
-than compressed until it fits. A body over 2000 characters is accepted with a note, and one
-over 5000 is refused.
+An entry covers one topic; aim for about 2000 characters while writing it. That is a size to
+aim for, not a limit: a somewhat longer entry that reads well is fine, and its length is
+never worth a todo item. A topic that really holds two is split into child entries under it
+(`write` with `parent`), each with its own title, summary and `refs`. A long body is
+accepted, with at most a hint; one over 5000 is refused.
 
 A ref is either a path from the repository root (`src/agent/tools.rs`) or a bare symbol
 name (`ToolContext`), never the two joined: the file and the symbol are two refs.
