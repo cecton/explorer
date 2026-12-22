@@ -297,11 +297,15 @@ fn stop_running_turns(state: &crate::tui::state::AppState) {
     }
 }
 
+/// Exit code of a run that asks for its session's app to start again: the daemon starts a
+/// new one on a fresh pty, the environment loaded again.
+pub(crate) const RESTART_CODE: i32 = crate::session_daemon::RESTART_CODE;
+
 pub async fn run(
     initial_state: crate::tui::state::AppState,
     files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
     root: camino::Utf8PathBuf,
-) -> CommonResult<()> {
+) -> CommonResult<i32> {
     let exit_tx: Arc<OnceLock<crate::signal::MainTx>> = Arc::new(OnceLock::new());
     let exit_message: Arc<OnceLock<&'static str>> = Arc::new(OnceLock::new());
 
@@ -371,7 +375,11 @@ pub async fn run(
     if let Some(msg) = exit_message.get() {
         eprintln!("{msg}");
     }
-    ok!()
+    ok!(if global_data.state.restart_requested {
+        RESTART_CODE
+    } else {
+        0
+    })
 }
 
 #[cfg(test)]

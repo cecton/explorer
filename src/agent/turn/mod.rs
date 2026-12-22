@@ -210,12 +210,12 @@ fn knowledge_of(mode: crate::agent::Mode) -> crate::knowledge::Access {
 
 /// The text to send for `request`: what the turn asks, preceded by the notes Explorer
 /// adds. Reads files and runs git.
-fn message_to_send(request: &TurnRequest, sandboxed: bool) -> String {
+fn message_to_send(request: &TurnRequest, in_copy: bool) -> String {
     use crate::agent::context::{Feedback, Notes};
     // A compact turn has no tools, so the feedback note would promise a reset that never applies.
     let feedback = match request.compact {
         Some(_) => None,
-        None => Feedback::of(request.mode, sandboxed),
+        None => Feedback::of(request.mode, in_copy),
     };
     // A compact turn summarizes and does nothing under an item.
     let todos = match request.compact {
@@ -333,10 +333,10 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         drop(preparing);
         let (workspace, sandbox) = match workspace {
             Some(workspace) => {
-                let root = request.root.clone();
+                let (root, node) = (request.root.clone(), request.node.as_str().to_string());
                 // A panic re-raised here is the body's, which `report_panic` reports.
                 match tokio::task::spawn_blocking(move || {
-                    let sandbox = workspace.sandbox(&root);
+                    let sandbox = workspace.sandbox(&root, &node);
                     (Some(workspace), sandbox)
                 })
                 .await
@@ -348,7 +348,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
             // A commit turn's commits must land in the repository itself, so it gets no copy.
             None if request.mode == Mode::Commit && request.compact.is_none() => {
                 let (root, node) = (request.root.clone(), request.node.as_str().to_string());
-                match tokio::task::spawn_blocking(move || Sandbox::commit(&root, &node)).await {
+                match tokio::task::spawn_blocking(move || Sandbox::in_place(&root, &node)).await {
                     Ok(sandbox) => (None, sandbox),
                     Err(error) => std::panic::resume_unwind(error.into_panic()),
                 }
@@ -632,7 +632,9 @@ async fn run_claude_code(
         knowledge: knowledge_of(request.mode),
     })?;
     let socket_path = socket.path();
-    let sandboxed = sandbox.is_some();
+    // Not `sandbox.is_some()`: a turn in place is sandboxed too, but its changes land in the
+    // repository and are reset there, which is what its feedback note must say.
+    let in_copy = sandbox.is_some_and(|sandbox| sandbox.workspace.is_some());
     let extra = request
         .system_prompt
         .then(|| crate::agent::fragments::block(request.mode))
@@ -645,7 +647,7 @@ async fn run_claude_code(
                 request.agent.review_rounds,
                 extra.as_deref(),
             );
-            (system, message_to_send(&request, sandboxed))
+            (system, message_to_send(&request, in_copy))
         })
         .await
         .map_err(|e| e.to_string())?
@@ -712,7 +714,9 @@ async fn run_own_loop(
     use crate::agent::privileged::PrivilegedSocket;
     use crate::agent::tools::ToolContext;
     use crate::agent::wire::Start;
-    let sandboxed = sandbox.is_some();
+    // Not `sandbox.is_some()`: a turn in place is sandboxed too, but its changes land in the
+    // repository and are reset there, which is what its feedback note must say.
+    let in_copy = sandbox.is_some_and(|sandbox| sandbox.workspace.is_some());
     // Read once: the system prompt and the sub-agents' prompts share it, and a config
     // edited between two reads would give the parent and its sub-agents different rules.
     let extra = request
@@ -731,7 +735,7 @@ async fn run_own_loop(
             );
             let mut messages = crate::agent::context::replay(&request.ancestor_dirs, request.mode);
             messages.push(Message::User {
-                content: message_to_send(&request, sandboxed),
+                content: message_to_send(&request, in_copy),
                 injected: false,
             });
             (system, messages)
@@ -776,7 +780,7 @@ async fn run_own_loop(
                 spec,
                 target,
                 &request.date,
-                Feedback::of(request.mode, sandboxed),
+                Feedback::of(request.mode, in_copy),
                 extra.clone(),
             )
         }),

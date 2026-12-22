@@ -26,7 +26,7 @@
 use std::fs::File;
 use std::io;
 
-const DIR: &str = "target/explorer";
+const DIR: &str = crate::build_dir::LOCAL;
 
 /// A copy that is still being made; no turn ever sees one.
 const BUILDING: &str = ".building-";
@@ -145,14 +145,13 @@ impl Sandbox {
         command
     }
 
-    /// The sandbox of a commit turn, which works in the repository itself: no copy, and no
-    /// read-only path yet. `None` where the host has no namespaces, and the turn then runs
-    /// unprotected. Blocking: the first call runs the namespace check.
-    pub fn commit(root: &camino::Utf8Path, node: &str) -> Option<Self> {
+    /// The sandbox of a turn that works in the repository itself, a commit or a feedback turn
+    /// planned in place: no copy, and no read-only path yet. Only the copy depends on the
+    /// plan; the private `/tmp` does not. `None` where the host has no namespaces, and the
+    /// turn then runs unprotected. Blocking: the first call runs the namespace check.
+    pub fn in_place(root: &camino::Utf8Path, node: &str) -> Option<Self> {
         if let Err(reason) = sandbox_works(root) {
-            tracing::warn!(
-                "a commit turn runs unprotected, the sandbox does not work here: {reason}"
-            );
+            tracing::warn!("a turn runs unprotected, the sandbox does not work here: {reason}");
             return None;
         }
         Some(Self {
@@ -206,18 +205,9 @@ fn private_tmp_allowed(root: &camino::Utf8Path) -> Result<(), String> {
     if root.starts_with("/tmp") {
         return Err("the repository is under /tmp, which the mount would hide".to_string());
     }
-    if !std::fs::symlink_metadata(root.join("target")).is_ok_and(|meta| meta.is_dir()) {
-        return Err("target/ is not a real directory".to_string());
-    }
-    // A link here would put the directory, and its deletion, outside the repository.
-    if std::fs::symlink_metadata(root.join(DIR)).is_ok_and(|meta| !meta.is_dir()) {
-        return Err(format!("{DIR} is not a directory"));
-    }
-    // Unignored, it would show in a commit turn's `git status`, and a `git add -A` would take it.
-    match crate::git::is_ignored(root, &format!("{DIR}/")) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(format!("git does not ignore {DIR}/")),
-        Err(error) => Err(format!("{DIR}/ may not be ignored: {error}")),
+    match crate::build_dir::local_unusable(root) {
+        None => Ok(()),
+        Some(reason) => Err(reason),
     }
 }
 
@@ -229,7 +219,8 @@ fn explorer() -> std::path::PathBuf {
     return crate::sandbox::built_explorer();
 }
 
-/// Runs on the UI thread: stats and small config files only, the sandbox check is cached.
+/// Runs on the UI thread: stats and small config files only, the sandbox check and cargo's
+/// target directory are cached by [`warm`].
 pub fn plan(root: &camino::Utf8Path) -> Plan {
     plan_with(root, &FAILED)
 }
@@ -242,8 +233,7 @@ pub(crate) fn plan_with(
     let reason = failure
         .as_ref()
         .map(|(_, reason)| format!("the last copy failed: {reason}"))
-        .or_else(|| cargo_target_dir_set().then(|| CARGO_TARGET.to_string()))
-        .or_else(|| cargo_config_target_dir_set(root).then(|| CARGO_CONFIG_TARGET.to_string()))
+        .or_else(|| redirected_builds(root))
         .or_else(|| eligible(root).err());
     match reason {
         None => Plan::Copy,
@@ -258,37 +248,63 @@ const CARGO_TARGET: &str = "a cargo target directory is set, so builds do not us
 const CARGO_CONFIG_TARGET: &str =
     "a cargo config redirects the build directory, so builds do not use target/";
 
+static CARGO_TARGETS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<camino::Utf8PathBuf, camino::Utf8PathBuf>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+fn remember_cargo_target(root: &camino::Utf8Path) {
+    if let Some(dir) = crate::build_dir::cargo_target_dir(root) {
+        CARGO_TARGETS.lock().insert(root.to_path_buf(), dir);
+    }
+}
+
+/// Cargo's answer from [`warm`] when it gave one; until then, or without cargo, a guess, since
+/// cargo is never run on the UI thread.
+fn redirected_builds(root: &camino::Utf8Path) -> Option<String> {
+    if let Some(dir) = CARGO_TARGETS.lock().get(root) {
+        return (!is_root_target(dir, root))
+            .then(|| format!("cargo builds into {dir}, not target/"));
+    }
+    if cargo_target_dir_set() {
+        return Some(CARGO_TARGET.to_string());
+    }
+    cargo_config_target_dir_set(root).then(|| CARGO_CONFIG_TARGET.to_string())
+}
+
+/// Whether cargo's `dir` is `root`'s `target/`. Cargo names it from its physical working
+/// directory, which a root reached through a link is not; `target/` may not exist yet to be
+/// canonicalized, so the root is.
+fn is_root_target(dir: &camino::Utf8Path, root: &camino::Utf8Path) -> bool {
+    if dir == root.join("target") {
+        return true;
+    }
+    std::fs::canonicalize(root)
+        .ok()
+        .and_then(|root| camino::Utf8PathBuf::from_path_buf(root.join("target")).ok())
+        .is_some_and(|target| dir == target)
+}
+
 fn cargo_target_dir_set() -> bool {
-    ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+    crate::build_dir::TARGET_DIR_VARS
         .iter()
         .any(|var| std::env::var_os(var).is_some())
 }
 
-/// Whether a cargo config of the repository redirects builds; cargo reads the one at the root.
 fn cargo_config_target_dir_set(root: &camino::Utf8Path) -> bool {
-    let config = root.join(".cargo").join("config.toml");
-    let legacy = root.join(".cargo").join("config");
-    [config, legacy].iter().any(|path| {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| text.parse::<toml::Value>().ok())
-            .is_some_and(|value| {
-                value
-                    .get("build")
-                    .and_then(|build| build.get("target-dir"))
-                    .is_some()
-            })
-    })
+    crate::build_dir::config_target_dir(root).is_some()
 }
 
-/// Runs the sandbox check now, so the first turn does not wait for it.
+/// Runs the sandbox check and asks cargo for its target directory now, so the first turn
+/// does not wait for them. The app runs inside the repository's environment, so this cargo is
+/// the one builds use; a config edited later is seen at the next `:restart`.
 pub fn warm(root: &camino::Utf8Path) {
     if let Err(reason) = sandbox_works(root) {
         tracing::warn!(
             "the sandbox does not work here ({reason}): feedback turns run one at a time in the \
-             repository, and a commit turn runs unprotected"
+             repository, unprotected like commit turns"
         );
     }
+    remember_cargo_target(root);
 }
 
 impl Workspace {
@@ -299,7 +315,7 @@ impl Workspace {
     }
 
     /// Blocking: making the private `/tmp` runs git.
-    pub fn sandbox(&self, root: &camino::Utf8Path) -> Option<Sandbox> {
+    pub fn sandbox(&self, root: &camino::Utf8Path, node: &str) -> Option<Sandbox> {
         match self {
             Self::Cloned(workspace) => Some(Sandbox {
                 root: root.to_path_buf(),
@@ -309,7 +325,7 @@ impl Workspace {
                     .and_then(|name| private_tmp(root, name)),
                 read_only: Vec::new(),
             }),
-            Self::InPlace { .. } => None,
+            Self::InPlace { .. } => Sandbox::in_place(root, node),
         }
     }
 
@@ -1351,16 +1367,23 @@ mod tests {
     }
 
     #[test]
-    fn the_commit_sandbox_has_no_copy_and_a_copy_less_plan_gets_none() {
+    fn a_turn_in_place_is_sandboxed_without_a_copy() {
         let (_tmp, root) = temp_root();
-        if let Some(sandbox) = Sandbox::commit(&root, "n1") {
-            assert_eq!(sandbox.workspace, None);
-            assert!(sandbox.read_only.is_empty());
-        }
         let in_place = Workspace::InPlace {
             reason: "no build".to_string(),
         };
-        assert!(in_place.sandbox(&root).is_none());
+        let sandboxes = [
+            Sandbox::in_place(&root, "n1"),
+            in_place.sandbox(&root, "n2"),
+        ];
+        assert_eq!(
+            sandboxes.iter().all(Option::is_some),
+            sandbox_works(&root).is_ok()
+        );
+        for sandbox in sandboxes.into_iter().flatten() {
+            assert_eq!(sandbox.workspace, None);
+            assert!(sandbox.read_only.is_empty());
+        }
     }
 
     #[test]
@@ -1370,7 +1393,9 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "/target\n").unwrap();
         std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
         let copy = root.join(DIR).join(format!("{}-n1", std::process::id()));
-        let sandbox = Workspace::Cloned(copy.clone()).sandbox(&root).unwrap();
+        let sandbox = Workspace::Cloned(copy.clone())
+            .sandbox(&root, "n1")
+            .unwrap();
         let tmp = root
             .join(DIR)
             .join(format!("{}-n1{TMP}", std::process::id()));
@@ -1591,7 +1616,7 @@ mod tests {
     fn a_cargo_config_that_redirects_the_build_directory_is_not_copied() {
         let (_tmp, root) = temp_root();
         std::fs::create_dir_all(root.join("target/debug")).unwrap();
-        assert!(!cargo_config_target_dir_set(&root));
+        assert!(crate::build_dir::config_target_dir_in(&root, |_| None).is_none());
 
         std::fs::create_dir_all(root.join(".cargo")).unwrap();
         std::fs::write(
@@ -1599,19 +1624,97 @@ mod tests {
             "[alias]\nxtask = \"run\"\n",
         )
         .unwrap();
-        assert!(!cargo_config_target_dir_set(&root));
+        assert!(crate::build_dir::config_target_dir_in(&root, |_| None).is_none());
 
         std::fs::write(
             root.join(".cargo/config.toml"),
             "[build]\ntarget-dir = \"/elsewhere\"\n",
         )
         .unwrap();
-        assert!(cargo_config_target_dir_set(&root));
+        assert!(crate::build_dir::config_target_dir_in(&root, |_| None).is_some());
 
         // The legacy name, without the extension, is read too.
         std::fs::remove_file(root.join(".cargo/config.toml")).unwrap();
         std::fs::write(root.join(".cargo/config"), "[build]\ntarget-dir = \"x\"\n").unwrap();
-        assert!(cargo_config_target_dir_set(&root));
+        assert!(crate::build_dir::config_target_dir_in(&root, |_| None).is_some());
+    }
+
+    #[test]
+    fn cargo_s_answer_wins_over_the_guess() {
+        let (_tmp, root) = temp_root();
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"x\"\n",
+        )
+        .unwrap();
+        CARGO_TARGETS
+            .lock()
+            .insert(root.clone(), root.join("target"));
+        assert_eq!(redirected_builds(&root), None);
+        CARGO_TARGETS.lock().insert(root.clone(), root.join("y"));
+        assert_eq!(
+            redirected_builds(&root),
+            Some(format!("cargo builds into {}, not target/", root.join("y")))
+        );
+    }
+
+    #[test]
+    fn without_cargo_s_answer_a_parent_config_is_guessed() {
+        let (_tmp, parent) = temp_root();
+        let root = parent.join("repo");
+        std::fs::create_dir_all(parent.join(".cargo")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(
+            parent.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"shared\"\n",
+        )
+        .unwrap();
+        assert!(!CARGO_TARGETS.lock().contains_key(&root));
+        assert!(redirected_builds(&root).is_some());
+        let plan = plan_with(&root, &parking_lot::Mutex::new(None));
+        assert!(matches!(plan, Plan::InPlace { .. }), "{plan:?}");
+    }
+
+    #[test]
+    fn a_parent_config_that_cargo_follows_plans_in_place() {
+        if crate::build_dir::cargo_target_dir(camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR")))
+            .is_none()
+        {
+            eprintln!("skipped: cargo cannot run here");
+            return;
+        }
+        if crate::build_dir::TARGET_DIR_VARS
+            .iter()
+            .any(|var| std::env::var_os(var).is_some())
+        {
+            eprintln!("skipped: the environment redirects builds");
+            return;
+        }
+        let (_tmp, parent) = temp_root();
+        let root = parent.join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::create_dir_all(parent.join(".cargo")).unwrap();
+        std::fs::write(
+            parent.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"shared\"\n",
+        )
+        .unwrap();
+        remember_cargo_target(&root);
+        let Plan::InPlace { reason, .. } = plan_with(&root, &parking_lot::Mutex::new(None)) else {
+            panic!("planned to copy");
+        };
+        assert_eq!(
+            reason,
+            format!("cargo builds into {}, not target/", parent.join("shared"))
+        );
     }
 
     #[test]

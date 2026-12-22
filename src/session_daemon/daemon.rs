@@ -20,12 +20,33 @@ pub(crate) struct Config {
     pub(crate) cols: u16,
     pub(crate) rows: u16,
     pub(crate) build_id: String,
+    /// What the app's environment is loaded from; `None` leaves it the daemon's.
+    pub(crate) environment: Option<Environment>,
+}
+
+/// What the daemon reads the session file with: the app's layer owns that file, and a test
+/// hands it one of its own.
+pub(crate) type SessionReader = std::sync::Arc<
+    dyn Fn(&camino::Utf8Path) -> Result<crate::environment::SessionEnvironment, String>
+        + Send
+        + Sync,
+>;
+
+pub(crate) struct Environment {
+    pub(crate) root: camino::Utf8PathBuf,
+    /// Where the daemon reads the session file, which the app's layer owns.
+    pub(crate) session: SessionReader,
+    /// `--env` on the launch that started the session: it wins over the session's own, which
+    /// is how a broken command in the session file can be escaped without editing it.
+    pub(crate) forced: Option<crate::environment::EnvironmentOverride>,
 }
 
 enum Piece {
     Bytes(Vec<u8>),
     Detach,
     Switch(camino::Utf8PathBuf),
+    Ready(u32),
+    Loaded,
 }
 
 /// The longest command body held back: a prefix with no end within it is plain output.
@@ -65,8 +86,12 @@ impl CommandScanner {
                     let body = &data[body_start..body_start + end];
                     let piece = if body == b"detach" {
                         Some(Piece::Detach)
+                    } else if body == crate::session_daemon::LOADED_COMMAND {
+                        Some(Piece::Loaded)
                     } else {
-                        crate::session_daemon::parse_switch(body).map(Piece::Switch)
+                        crate::session_daemon::parse_switch(body)
+                            .map(Piece::Switch)
+                            .or_else(|| crate::session_daemon::parse_ready(body).map(Piece::Ready))
                     };
                     let after = body_start + end + 1;
                     match piece {
@@ -124,17 +149,53 @@ fn evict(mut old: Attached, reason: crate::session_daemon::protocol::DetachReaso
     let _ = old.stream.shutdown(std::net::Shutdown::Both);
 }
 
+/// The app on the pty. A restart replaces it whole: a new pty, and an environment loaded
+/// again, so a `:trust` or an `:env` change applies without leaving the terminal.
+struct Pane {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    input: Box<dyn std::io::Write + Send>,
+    /// The spawned process until the app says `ready` with its own; none before the spawn and
+    /// once it is reaped.
+    pid: Option<u32>,
+}
+
+/// One app's start, shared by its pump and the thread that waits for it: whether its source
+/// loaded, and whether it is gone, so a `ready` read after the exit writes no pid file for a
+/// dead process.
+#[derive(Default)]
+struct Life {
+    /// The source said it had loaded: an exit from then on is the app's own.
+    loaded: bool,
+    exited: bool,
+    /// The pid file was gone when the app exited: `--replace` removes it before its signal.
+    ended: bool,
+}
+
+/// What `start_app` hands back: the app's exit code, the end of its output, and its life.
+struct Started {
+    exits: std::sync::mpsc::Receiver<i32>,
+    drained: std::sync::mpsc::Receiver<()>,
+    life: std::sync::Arc<parking_lot::Mutex<Life>>,
+    /// The app ran below a source: an exit before it said it loaded is that source failing.
+    sourced: bool,
+}
+
 struct Shared {
     client: parking_lot::Mutex<Option<Attached>>,
-    master: parking_lot::Mutex<Box<dyn portable_pty::MasterPty + Send>>,
-    input: parking_lot::Mutex<Box<dyn std::io::Write + Send>>,
-    pid: Option<u32>,
+    /// `None` between a restart and the app it starts.
+    pane: parking_lot::Mutex<Option<Pane>>,
+    /// The client's size, kept across a restart, since a client that attaches while no app
+    /// runs has nothing to resize yet.
+    size: parking_lot::Mutex<(u16, u16)>,
     /// The end of what the app printed, for the client to show when the app fails.
     tail: parking_lot::Mutex<Vec<u8>>,
     /// Set right after the socket is removed: an attach that gets past the socket is refused,
     /// and its client retries into a new session.
     exited: std::sync::atomic::AtomicBool,
     next_id: std::sync::atomic::AtomicU64,
+    /// Whether the session's temp directory is still the one an earlier daemon left: the first
+    /// app start that renews it empties it, a restart keeps what the session put there.
+    stale_tmp: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -174,29 +235,31 @@ impl Shared {
     /// apply its size after the new one's.
     fn resize_for(&self, id: u64, cols: u16, rows: u16) {
         let client = self.client.lock();
-        if client.as_ref().is_some_and(|c| c.id == id) {
-            self.resize(cols, rows);
-            self.winch();
+        if !client.as_ref().is_some_and(|c| c.id == id) {
+            return;
         }
-    }
-
-    fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.master.lock().resize(portable_pty::PtySize {
+        *self.size.lock() = (cols, rows);
+        let pane = self.pane.lock();
+        let Some(pane) = pane.as_ref() else {
+            return;
+        };
+        let _ = pane.master.resize(portable_pty::PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         });
+        // The kernel signals the inner process only when the size changed, and a client that
+        // attaches with the same size still needs the full repaint a resize makes.
+        self.winch(pane);
     }
 
-    /// The kernel signals the inner process only when the size changed, and a client that
-    /// attaches with the same size still needs the full repaint a resize makes.
-    fn winch(&self) {
+    fn winch(&self, pane: &Pane) {
         // Once the app is reaped its pid may belong to another process.
         if self.exited.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if let Some(pid) = self.pid {
+        if let Some(pid) = pane.pid {
             // SAFETY: plain syscall; a pid that is gone is ignored by the kernel.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGWINCH);
@@ -227,86 +290,278 @@ fn remove_session_files(
     let _ = std::fs::remove_file(socket);
 }
 
-pub(crate) fn serve(config: Config) -> i32 {
-    use crate::session_daemon::protocol::{DetachReason, ToClient};
-    use std::os::unix::fs::PermissionsExt;
-    let listener = match std::os::unix::net::UnixListener::bind(&config.socket) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("could not open {}: {error}", config.socket.display());
-            return 1;
-        }
-    };
-    let _ = std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600));
-    // Before any client can be welcomed, so the one that reads it never finds it missing.
-    let _ = std::fs::write(&config.args_file, &config.args);
-    let _ = std::fs::write(&config.build_file, &config.build_id);
+/// What the app is started as.
+#[derive(Default)]
+struct AppCommand {
+    argv: Vec<std::ffi::OsString>,
+    notice: Option<String>,
+    /// The app runs below a source: an exit before it said it loaded is that source failing.
+    sourced: bool,
+    /// Only for a source, which clears it again for the app: an app run as it is would keep it.
+    tmp: Option<camino::Utf8PathBuf>,
+    flake_inputs: Option<(camino::Utf8PathBuf, camino::Utf8PathBuf)>,
+    flake_hash: Option<String>,
+}
 
-    let remove_socket = || remove_files(&config);
-    let pair = match portable_pty::native_pty_system().openpty(portable_pty::PtySize {
-        rows: config.rows,
-        cols: config.cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }) {
-        Ok(pair) => pair,
+/// `failed` is the notice of a source that just failed: the app then runs with none, so the
+/// session stays, in the right repository, with the error.
+fn app_command(
+    config: &Config,
+    failed: Option<String>,
+    stale_tmp: &std::sync::atomic::AtomicBool,
+) -> AppCommand {
+    let Some(environment) = &config.environment else {
+        return AppCommand {
+            argv: config.command.clone(),
+            ..AppCommand::default()
+        };
+    };
+    let dir = per_repository_dir(&environment.root, stale_tmp);
+    if let Some(notice) = failed {
+        return AppCommand {
+            argv: config.command.clone(),
+            notice: crate::environment::with_nix_shell_notice(
+                Some(notice),
+                crate::environment::launched_from_nix_shell(),
+            ),
+            ..AppCommand::default()
+        };
+    }
+    // Read at every start: a restart, or a `--replace` with another `--env`, must see the
+    // session file as it is now, trust included.
+    let mut session = match (environment.session)(&environment.root) {
+        Ok(session) => session,
         Err(error) => {
-            eprintln!("could not open a pty: {error}");
-            remove_socket();
-            return 1;
+            eprintln!("environment: {error}");
+            Default::default()
         }
     };
-    let Some((program, args)) = config.command.split_first() else {
-        remove_socket();
-        return 1;
+    if let Some(forced) = &environment.forced {
+        session.environment = forced.clone();
+    }
+    let resolved = crate::environment::resolve(
+        &session,
+        environment.root.join("flake.nix").is_file(),
+        dir.as_deref(),
+        config.command.clone(),
+    );
+    // `flake.nix` alone, before the source runs: what nix evaluates is what was on disk at
+    // this point, while `flake.lock` is the app's to take once nix has written it.
+    use crate::environment::Source;
+    let flake_hash = (resolved.source == Some(Source::Flake))
+        .then(|| crate::environment::flake_nix_hash(&environment.root))
+        .flatten();
+    let sourced = resolved.source.is_some();
+    AppCommand {
+        flake_hash,
+        sourced,
+        argv: resolved.command,
+        notice: resolved.notice,
+        tmp: dir
+            .as_deref()
+            .filter(|_| sourced)
+            .map(crate::build_dir::tmp),
+        flake_inputs: resolved
+            .flake_inputs
+            .map(|dir| (environment.root.clone(), dir)),
+    }
+}
+
+/// Explorer's per-repository directory, with its temp directory made (emptied at the session's
+/// first start, or at the next one while emptying it fails). Without one, or when its temp
+/// directory cannot be made, the session keeps nothing there: a `TMPDIR` naming a missing
+/// directory would fail every tool that reads it.
+fn per_repository_dir(
+    root: &camino::Utf8Path,
+    stale_tmp: &std::sync::atomic::AtomicBool,
+) -> Option<camino::Utf8PathBuf> {
+    let dir = match crate::build_dir::for_root(root) {
+        Ok(dir) => dir,
+        Err(reason) => {
+            eprintln!("environment: no per-repository directory, {reason}");
+            return None;
+        }
+    };
+    // Cleared only once renewed, so a failed rename is tried again at the next start.
+    let made = if stale_tmp.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::build_dir::renew_tmp(&dir)
+            .map(|_| stale_tmp.store(false, std::sync::atomic::Ordering::SeqCst))
+    } else {
+        std::fs::create_dir_all(crate::build_dir::tmp(&dir))
+    };
+    match made {
+        Ok(()) => Some(dir),
+        Err(error) => {
+            eprintln!(
+                "environment: cannot make {}: {error}",
+                crate::build_dir::tmp(&dir)
+            );
+            None
+        }
+    }
+}
+
+/// The notice of a source that failed: the last lines it printed, which are nix's or the
+/// command's own error, without the escapes and progress lines a terminal would have drawn.
+fn failure_notice(code: i32, tail: &[u8]) -> String {
+    const LINES: usize = 3;
+    const MAX: usize = 400;
+    let text = strip_escapes(&String::from_utf8_lossy(tail));
+    let lines: Vec<&str> = text
+        .split('\n')
+        // What a carriage return overwrote never showed.
+        .map(|line| {
+            line.rsplit('\r')
+                .find(|part| !part.trim().is_empty())
+                .unwrap_or("")
+        })
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut output = lines[lines.len().saturating_sub(LINES)..].join(" / ");
+    if output.chars().count() > MAX {
+        let skip = output.chars().count() - MAX;
+        output = format!("...{}", output.chars().skip(skip).collect::<String>());
+    }
+    let detail = match output.as_str() {
+        "" => String::new(),
+        output => format!(": {output}"),
+    };
+    format!("the environment failed (exit {code}){detail}; running without it, :restart once fixed")
+}
+
+fn strip_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            // A charset designation (`ESC ( B`) carries one more byte.
+            Some('(' | ')') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Opens a pty running the app, at `size`, and starts relaying its output into `shared`.
+fn start_app(
+    config: &Config,
+    size: (u16, u16),
+    shared: &std::sync::Arc<Shared>,
+    failed: Option<String>,
+) -> Result<Started, String> {
+    use crate::session_daemon::protocol::{DetachReason, ToClient};
+    let pair = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: size.1,
+            cols: size.0,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|error| format!("could not open a pty: {error}"))?;
+    let app = app_command(config, failed, &shared.stale_tmp);
+    let Some((program, args)) = app.argv.split_first() else {
+        return Err("no command to run".to_string());
     };
     let mut command = portable_pty::CommandBuilder::new(program);
     command.args(args);
     command.cwd(&config.cwd);
+    if let Some(notice) = &app.notice {
+        // Through the environment rather than a file of its own: the app runs below the
+        // source that loads its environment, and this is one thing every source passes
+        // through.
+        command.env(crate::environment::NOTICE_VAR, notice);
+    }
+    if let Some(hash) = &app.flake_hash {
+        command.env(crate::environment::FLAKE_HASH_VAR, hash);
+    }
     // The daemon inherits it from the client, which is what keeps nested instances
     // standalone; stated here so the app never depends on how it was started.
     command.env(crate::cli::NESTED_VAR, "1");
+    // For the source alone: nix makes its own scratch directory under it, and leaves it behind
+    // with `--command`. `environment::wrap` clears it again for the app.
+    if let Some(tmp) = &app.tmp {
+        command.env("TMPDIR", tmp);
+    }
     if std::env::var_os("TERM").is_none() {
         command.env("TERM", "xterm-256color");
     }
+    // In place before the spawn: what a client sends before the app reads it must wait in the
+    // pty, not find no pane and be dropped.
+    let reader = match (pair.master.try_clone_reader(), pair.master.take_writer()) {
+        (Ok(reader), Ok(writer)) => {
+            *shared.pane.lock() = Some(Pane {
+                pid: None,
+                master: pair.master,
+                input: writer,
+            });
+            reader
+        }
+        (reader, writer) => {
+            let error = reader.err().or(writer.err()).map(|error| error.to_string());
+            return Err(format!(
+                "could not use the pty: {}",
+                error.unwrap_or_else(|| "its writer is gone".to_string())
+            ));
+        }
+    };
     let mut child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("could not start {}: {error}", program.to_string_lossy());
-            remove_socket();
-            return 1;
+            *shared.pane.lock() = None;
+            return Err(format!(
+                "could not start {}: {error}",
+                program.to_string_lossy()
+            ));
         }
     };
     if let Some(pid) = child.process_id() {
+        if let Some(pane) = shared.pane.lock().as_mut() {
+            pane.pid = Some(pid);
+        }
         let _ = std::fs::write(&config.pid_file, pid.to_string());
     }
     // Held open, the slave end would keep the master from ever reading end of file.
     drop(pair.slave);
-    let (Ok(mut reader), Ok(writer)) = (pair.master.try_clone_reader(), pair.master.take_writer())
-    else {
-        let _ = child.kill();
-        remove_socket();
-        return 1;
-    };
-    let shared = std::sync::Arc::new(Shared {
-        client: parking_lot::Mutex::new(None),
-        master: parking_lot::Mutex::new(pair.master),
-        input: parking_lot::Mutex::new(writer),
-        pid: child.process_id(),
-        tail: parking_lot::Mutex::new(Vec::new()),
-        exited: std::sync::atomic::AtomicBool::new(false),
-        next_id: std::sync::atomic::AtomicU64::new(1),
-    });
 
+    let life = std::sync::Arc::new(parking_lot::Mutex::new(Life::default()));
     // Read while nobody is attached too: a full pty buffer would block the inner process
     // in the middle of a render.
     let (drained_tx, drained_rx) = std::sync::mpsc::channel::<()>();
-    let pump = std::sync::Arc::clone(&shared);
+    let pump = std::sync::Arc::clone(shared);
+    let pump_life = std::sync::Arc::clone(&life);
+    let pump_pid_file = config.pid_file.clone();
+    let mut flake_inputs = app.flake_inputs;
     std::thread::spawn(move || {
         use std::io::Read;
+        let mut reader = reader;
         let mut buffer = vec![0u8; 16 * 1024];
         let mut scanner = CommandScanner::default();
-        let emit = |pieces: Vec<Piece>| {
+        let mut emit = |pieces: Vec<Piece>| {
             for piece in pieces {
                 match piece {
                     Piece::Bytes(bytes) => {
@@ -315,6 +570,27 @@ pub(crate) fn serve(config: Config) -> i32 {
                     }
                     Piece::Detach => pump.detach(DetachReason::Voluntary),
                     Piece::Switch(root) => pump.detach(DetachReason::Switch(root)),
+                    Piece::Loaded => pump_life.lock().loaded = true,
+                    Piece::Ready(pid) => {
+                        let life = pump_life.lock();
+                        if !life.exited {
+                            // The pane first: whoever reads the file may ask the daemon next.
+                            if let Some(pane) = pump.pane.lock().as_mut() {
+                                pane.pid = Some(pid);
+                            }
+                            let _ = std::fs::write(&pump_pid_file, pid.to_string());
+                        }
+                        // Once the flake has loaded, never in its way: it is only a cache.
+                        if let Some((root, dir)) = flake_inputs.take() {
+                            std::thread::spawn(move || {
+                                if let Err(error) =
+                                    crate::environment::root_flake_inputs(&root, &dir)
+                                {
+                                    eprintln!("environment: flake inputs not kept: {error}");
+                                }
+                            });
+                        }
+                    }
                 }
             }
         };
@@ -329,37 +605,68 @@ pub(crate) fn serve(config: Config) -> i32 {
     });
 
     let (exit_tx, exit_rx) = std::sync::mpsc::channel::<i32>();
-    let waiter = std::sync::Arc::clone(&shared);
-    let (socket, pid_file, args_file, build_file) = (
-        config.socket.clone(),
-        config.pid_file.clone(),
-        config.args_file.clone(),
-        config.build_file.clone(),
-    );
+    let pid_file = config.pid_file.clone();
+    let waiter_life = std::sync::Arc::clone(&life);
+    let waiter = std::sync::Arc::clone(shared);
     std::thread::spawn(move || {
         let code = child
             .wait()
             .map(|status| status.exit_code() as i32)
             .unwrap_or(1);
-        // Removed now rather than when this process ends: a launch right after the quit must
-        // start a new session, and the one that ends here must not remove its socket later.
-        remove_session_files(&pid_file, &args_file, &build_file, &socket);
-        waiter
-            .exited
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = drained_rx.recv_timeout(DRAIN_GRACE);
-        let tail = match code {
-            0 => Vec::new(),
-            _ => waiter.tail.lock().clone(),
-        };
-        if code != 0 {
-            // A crash while nobody is attached would leave no trace otherwise.
-            use std::io::Write;
-            let _ = std::io::stderr().write_all(&tail);
+        // Before anything reads it again: a dead app's pid may be another process's by the
+        // time a restart has loaded the next environment.
+        let mut life = waiter_life.lock();
+        life.exited = true;
+        life.ended = !pid_file.exists();
+        let _ = std::fs::remove_file(&pid_file);
+        if let Some(pane) = waiter.pane.lock().as_mut() {
+            pane.pid = None;
         }
-        waiter.send(&ToClient::Exited { code, tail });
+        drop(life);
         let _ = exit_tx.send(code);
     });
+    Ok(Started {
+        exits: exit_rx,
+        drained: drained_rx,
+        life,
+        sourced: app.sourced,
+    })
+}
+
+pub(crate) fn serve(config: Config) -> i32 {
+    use std::os::unix::fs::PermissionsExt;
+    let listener = match std::os::unix::net::UnixListener::bind(&config.socket) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("could not open {}: {error}", config.socket.display());
+            return 1;
+        }
+    };
+    let _ = std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600));
+    // Before any client can be welcomed, so the one that reads it never finds it missing.
+    let _ = std::fs::write(&config.args_file, &config.args);
+    let _ = std::fs::write(&config.build_file, &config.build_id);
+
+    let mut size = (config.cols, config.rows);
+    let shared = std::sync::Arc::new(Shared {
+        client: parking_lot::Mutex::new(None),
+        pane: parking_lot::Mutex::new(None),
+        size: parking_lot::Mutex::new(size),
+        tail: parking_lot::Mutex::new(Vec::new()),
+        exited: std::sync::atomic::AtomicBool::new(false),
+        next_id: std::sync::atomic::AtomicU64::new(1),
+        stale_tmp: std::sync::atomic::AtomicBool::new(true),
+    });
+    // After the bind: the client connects at once and waits for its `Welcome` without a
+    // deadline, so a first `nix develop` that takes minutes does not fail the start.
+    let mut started = match start_app(&config, size, &shared, None) {
+        Ok(started) => started,
+        Err(error) => {
+            eprintln!("{error}");
+            remove_files(&config);
+            return 1;
+        }
+    };
 
     let build_id = config.build_id.clone();
     let acceptor = std::sync::Arc::clone(&shared);
@@ -372,7 +679,63 @@ pub(crate) fn serve(config: Config) -> i32 {
         }
     });
 
-    exit_rx.recv().unwrap_or(1)
+    loop {
+        let code = started.exits.recv().unwrap_or(1);
+        // The pump of that app ends its pty: what it printed is the session's tail until the
+        // next app replaces it, and a `loaded` it printed is read by then.
+        let _ = started.drained.recv_timeout(DRAIN_GRACE);
+        let (loaded, ended) = {
+            let life = started.life.lock();
+            (life.loaded, life.ended)
+        };
+        // A source that fails before the app runs would otherwise end the session, and with it
+        // the client of a picker switch: the app runs without it instead, with the error.
+        let failed = (started.sourced
+            && !loaded
+            && !ended
+            && code != 0
+            && code != crate::session_daemon::RESTART_CODE)
+            .then(|| failure_notice(code, &shared.tail.lock()));
+        if let Some(notice) = &failed {
+            eprintln!("{notice}");
+        } else if code != crate::session_daemon::RESTART_CODE {
+            end_session(&config, &shared, code);
+            return code;
+        }
+        // A restart keeps the socket and the attached client: the same terminal sees the next
+        // app, whose environment is loaded again and whose output replaces the old tail.
+        *shared.pane.lock() = None;
+        shared.tail.lock().clear();
+        size = *shared.size.lock();
+        match start_app(&config, size, &shared, failed) {
+            Ok(next) => started = next,
+            Err(error) => {
+                eprintln!("{error}");
+                end_session(&config, &shared, 1);
+                return 1;
+            }
+        }
+    }
+}
+
+/// Ends the session: the socket goes first, so a launch right after this frees it for a new
+/// one, and the client learns how its app ended.
+fn end_session(config: &Config, shared: &Shared, code: i32) {
+    use crate::session_daemon::protocol::ToClient;
+    remove_files(config);
+    shared
+        .exited
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let tail = match code {
+        0 => Vec::new(),
+        _ => shared.tail.lock().clone(),
+    };
+    if code != 0 {
+        // A crash while nobody is attached would leave no trace otherwise.
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&tail);
+    }
+    shared.send(&ToClient::Exited { code, tail });
 }
 
 fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id: &str) {
@@ -387,7 +750,7 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
         _ => return,
     };
     if theirs != build_id {
-        let pid = shared.pid;
+        let pid = shared.pane.lock().as_ref().and_then(|pane| pane.pid);
         let owner = pid.map_or_else(String::new, |pid| format!(" (pid {pid})"));
         let _ = ToClient::Refused {
             reason: Refusal::OtherBuild { pid },
@@ -426,8 +789,19 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
         }
         *client = Some(Attached { id, stream: writer });
         // Under the lock too, so a client replaced in the meantime cannot apply its size last.
-        shared.resize(cols, rows);
-        shared.winch();
+        *shared.size.lock() = (cols, rows);
+        // Nothing to resize while a restart has not started its app yet: the size it opens
+        // the next pty at is this one.
+        let pane = shared.pane.lock();
+        if let Some(pane) = pane.as_ref() {
+            let _ = pane.master.resize(portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            });
+            shared.winch(pane);
+        }
     }
     while let Ok(frame) = ToDaemon::read(&mut stream) {
         // A client that was replaced is shut down, but may still have a frame in flight.
@@ -438,9 +812,15 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
             ToDaemon::Input(bytes) => {
                 use std::io::Write;
                 // A write fails once the app has exited; its `Exited` must still reach this
-                // client, so the connection stays up.
-                let mut input = shared.input.lock();
-                let _ = input.write_all(&bytes).and_then(|()| input.flush());
+                // client, so the connection stays up. Between a restart and its app there is
+                // nothing to write to: what was typed then has nowhere to go.
+                let mut pane = shared.pane.lock();
+                if let Some(pane) = pane.as_mut() {
+                    let _ = pane
+                        .input
+                        .write_all(&bytes)
+                        .and_then(|()| pane.input.flush());
+                }
             }
             ToDaemon::Resize { cols, rows } => {
                 shared.resize_for(id, cols, rows);
@@ -471,6 +851,7 @@ mod tests {
             cols: 100,
             rows: 30,
             build_id: "build-1".into(),
+            environment: None,
         };
         let handle = std::thread::spawn(move || serve(config));
         for _ in 0..200 {
@@ -578,6 +959,7 @@ mod tests {
             cols: 100,
             rows: 30,
             build_id: "unknown:1".into(),
+            environment: None,
         };
         let handle = std::thread::spawn(move || serve(config));
         for _ in 0..200 {
@@ -651,6 +1033,111 @@ mod tests {
         handle.join().unwrap();
     }
 
+    /// A session whose app is the script at `script`, with the environment of `session`: a
+    /// restart reads the file again, so the test writes it between the two apps.
+    fn start_with(
+        script: &std::path::Path,
+        socket: &std::path::Path,
+        session: &std::path::Path,
+    ) -> std::thread::JoinHandle<i32> {
+        start_in("/nonexistent-repo".into(), script, socket, session)
+    }
+
+    fn start_in(
+        root: camino::Utf8PathBuf,
+        script: &std::path::Path,
+        socket: &std::path::Path,
+        session: &std::path::Path,
+    ) -> std::thread::JoinHandle<i32> {
+        let file = session.to_path_buf();
+        let session: SessionReader = std::sync::Arc::new(move |_: &camino::Utf8Path| {
+            Ok(
+                serde_json::from_str::<crate::environment::SessionEnvironment>(
+                    &std::fs::read_to_string(&file).unwrap_or_default(),
+                )
+                .unwrap_or_default(),
+            )
+        });
+        let config = Config {
+            socket: socket.to_path_buf(),
+            pid_file: socket.with_extension("pid"),
+            args_file: socket.with_extension("args"),
+            build_file: socket.with_extension("build"),
+            args: Vec::new(),
+            command: vec!["/bin/sh".into(), script.as_os_str().to_owned()],
+            cwd: std::env::temp_dir(),
+            cols: 100,
+            rows: 30,
+            build_id: "build-1".into(),
+            environment: Some(Environment {
+                root,
+                session,
+                forced: None,
+            }),
+        };
+        let handle = std::thread::spawn(move || serve(config));
+        for _ in 0..200 {
+            if socket.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        handle
+    }
+
+    #[test]
+    fn a_restart_runs_the_next_app_with_the_session_file_as_it_is_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        std::fs::write(&file, r#"{ "environment": { "command": "A=one" } }"#).unwrap();
+        // The first app reports its environment and waits; then it changes the session file
+        // and asks for a restart, and the second one reports what the daemon read this time.
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                // Read first: output printed before a client attaches is dropped.
+                "case \"$A\" in\n\
+                 one) read line; echo first:$A; \
+                 printf '%s' '{{ \"environment\": {{ \"command\": \"A=two\" }} }}' > '{}'; \
+                 exit 75;;\n\
+                 *) : > '{}'; read line; echo second:$A; exit 0;;\n\
+                 esac\n",
+                file.display(),
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_with(&script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        read_until(&mut stream, "first:one");
+        // The restart keeps the client: the same stream carries the next app's output, which
+        // is only there once the next app runs and is done reading.
+        while !ready.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        read_until(&mut stream, "second:two");
+        loop {
+            match ToClient::read(&mut stream).unwrap() {
+                ToClient::Output(_) => {}
+                other => {
+                    assert!(
+                        matches!(other, ToClient::Exited { code: 0, .. }),
+                        "{other:?}"
+                    );
+                    break;
+                }
+            }
+        }
+        assert_eq!(handle.join().unwrap(), 0);
+        assert!(!socket.exists());
+    }
+
     #[test]
     fn the_scanner_cuts_the_sequence_wherever_a_read_splits_it() {
         let mut whole = b"ab".to_vec();
@@ -665,7 +1152,9 @@ mod tests {
                     match piece {
                         Piece::Bytes(b) => bytes.extend(b),
                         Piece::Detach => detaches += 1,
-                        Piece::Switch(_) => panic!("not a switch"),
+                        Piece::Switch(_) | Piece::Ready(_) | Piece::Loaded => {
+                            panic!("not a switch")
+                        }
                     }
                 }
             }
@@ -685,6 +1174,8 @@ mod tests {
                 Piece::Bytes(b) => bytes.extend(b),
                 Piece::Detach => commands.push("detach".to_owned()),
                 Piece::Switch(root) => commands.push(format!("switch {root}")),
+                Piece::Ready(pid) => commands.push(format!("ready {pid}")),
+                Piece::Loaded => commands.push("loaded".to_owned()),
             }
         }
         (bytes, commands)
@@ -701,6 +1192,13 @@ mod tests {
             assert_eq!(bytes, b"abcd", "split at {split}");
             assert_eq!(commands, ["switch /repos/x", "detach"], "split at {split}");
         }
+        let mut ready = b"a".to_vec();
+        ready.extend_from_slice(&crate::session_daemon::ready_sequence(77));
+        ready.extend_from_slice(b"b");
+        assert_eq!(
+            scan(&[&ready]),
+            (b"ab".to_vec(), vec!["ready 77".to_owned()])
+        );
     }
 
     #[test]
@@ -725,7 +1223,9 @@ mod tests {
         for piece in scanner.finish() {
             match piece {
                 Piece::Bytes(b) => out.extend(b),
-                Piece::Detach | Piece::Switch(_) => panic!("not a command"),
+                Piece::Detach | Piece::Switch(_) | Piece::Ready(_) | Piece::Loaded => {
+                    panic!("not a command")
+                }
             }
         }
         assert_eq!(out, &sequence[..3]);
@@ -738,7 +1238,9 @@ mod tests {
         for piece in scanner.feed(b"\x1b]52;c;aGk=\x07x") {
             match piece {
                 Piece::Bytes(b) => out.extend(b),
-                Piece::Detach | Piece::Switch(_) => panic!("not a command"),
+                Piece::Detach | Piece::Switch(_) | Piece::Ready(_) | Piece::Loaded => {
+                    panic!("not a command")
+                }
             }
         }
         assert_eq!(out, b"\x1b]52;c;aGk=\x07x");
@@ -868,5 +1370,266 @@ mod tests {
             }
         ));
         handle.join().unwrap();
+    }
+
+    fn wait_for(path: &std::path::Path) {
+        while !path.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn exit_code(stream: &mut std::os::unix::net::UnixStream) -> (i32, Vec<u8>) {
+        loop {
+            match ToClient::read(stream).unwrap() {
+                ToClient::Output(_) => {}
+                ToClient::Exited { code, tail } => return (code, tail),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_pid_the_app_reports_replaces_a_wrapper_that_does_not_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let pid_file = socket.with_extension("pid");
+        let ready = dir.path().join("ready");
+        // The trailing `exit` keeps the outer shell from exec'ing the app, as a compound
+        // fallback command would.
+        let handle = start(
+            &format!(
+                "/bin/sh -c 'printf \"\\033]5379;ready;%s\\007\" $$; echo $$ > {}; \
+                 exec sleep 30'; exit $?",
+                ready.display()
+            ),
+            &socket,
+        );
+        wait_for(&ready);
+        let app: u32 = loop {
+            let text = std::fs::read_to_string(&ready).unwrap();
+            if let Ok(pid) = text.trim().parse() {
+                break pid;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        // The pump reads the command after the app printed it.
+        let mut recorded = String::new();
+        for _ in 0..500 {
+            recorded = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if recorded == app.to_string() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(recorded, app.to_string());
+        let (_, first) = connect(&socket, "build-2");
+        assert!(
+            matches!(
+                first,
+                ToClient::Refused {
+                    reason: Refusal::OtherBuild { pid: Some(pid) },
+                    ..
+                } if pid == app
+            ),
+            "{first:?}"
+        );
+        // SAFETY: plain syscall on the app the test started.
+        unsafe {
+            libc::kill(app as libc::pid_t, libc::SIGTERM);
+        }
+        handle.join().unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_failed_environment_starts_the_app_without_it_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        std::fs::write(
+            &file,
+            r#"{ "environment": { "command": "printf 'evaluating\\r\\033[1mbroken env\\033[0m\\n' >&2; exit 3;" } }"#,
+        )
+        .unwrap();
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                ": > '{}'; read line; echo \"notice:$EXPLORER_ENV_NOTICE\"; exit 0\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_with(&script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        read_until(
+            &mut stream,
+            "notice:the environment failed (exit 3): broken env; running without it",
+        );
+        assert_eq!(exit_code(&mut stream).0, 0);
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_app_that_said_ready_ends_the_session_with_its_own_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        std::fs::write(&file, r#"{ "environment": { "command": "A=1" } }"#).unwrap();
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                "printf '\\033]5379;ready;%s\\007' $$; : > '{}'; read line; exit 4\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_with(&script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        assert_eq!(exit_code(&mut stream).0, 4);
+        assert_eq!(handle.join().unwrap(), 4);
+    }
+
+    #[test]
+    fn an_app_that_crashes_before_ready_below_a_loaded_source_ends_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        std::fs::write(&file, r#"{ "environment": { "command": "A=1" } }"#).unwrap();
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                ": > '{}'; read line; echo crashed; exit 5\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_with(&script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        let (code, tail) = exit_code(&mut stream);
+        assert_eq!(code, 5);
+        let tail = String::from_utf8_lossy(&tail);
+        assert!(tail.contains("crashed"), "{tail:?}");
+        assert!(!tail.contains("5379"), "{tail:?}");
+        assert_eq!(handle.join().unwrap(), 5);
+    }
+
+    #[test]
+    fn the_wrapper_says_loaded_before_the_app_runs() {
+        let output = std::process::Command::new(crate::environment::LOADED_WRAPPER[0])
+            .args(&crate::environment::LOADED_WRAPPER[1..])
+            .args(["printf", "app"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut scanner = CommandScanner::default();
+        let mut pieces = scanner.feed(&output.stdout);
+        pieces.extend(scanner.finish());
+        assert!(matches!(
+            pieces.as_slice(),
+            [Piece::Loaded, Piece::Bytes(bytes)] if bytes == b"app"
+        ));
+    }
+
+    #[test]
+    fn a_failure_notice_keeps_the_last_lines_as_a_terminal_showed_them() {
+        let tail = b"warning: one\r\n\x1b[31;1merror:\x1b[0m two\r\n\x1b]0;title\x07   \r\nfetching\rthree\x1b(B\r\n";
+        assert_eq!(
+            failure_notice(1, tail),
+            "the environment failed (exit 1): warning: one / error: two / three; \
+             running without it, :restart once fixed"
+        );
+        assert_eq!(
+            failure_notice(2, b""),
+            "the environment failed (exit 2); running without it, :restart once fixed"
+        );
+        let long = "x".repeat(1000);
+        assert!(failure_notice(1, long.as_bytes()).contains(&format!("...{}", "x".repeat(400))));
+    }
+
+    #[test]
+    fn ending_a_session_while_its_environment_loads_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        let loading = dir.path().join("loading");
+        // A source that exits non-zero on SIGTERM, as nix does while it evaluates.
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{ "environment": {{ "command": "trap 'exit 1' TERM; : > '{}'; while :; do sleep 0.05; done;" }} }}"#,
+                loading.display()
+            ),
+        )
+        .unwrap();
+        let script = dir.path().join("app.sh");
+        std::fs::write(&script, "exit 0\n").unwrap();
+        let handle = start_with(&script, &socket, &file);
+        wait_for(&loading);
+        let paths = crate::session_daemon::Paths {
+            socket: socket.clone(),
+            lock: socket.with_extension("lock"),
+            pid: socket.with_extension("pid"),
+            args: socket.with_extension("args"),
+            build: socket.with_extension("build"),
+            log: socket.with_extension("log"),
+        };
+        crate::session_daemon::client::end_running(&paths).unwrap();
+        assert_eq!(handle.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn only_the_source_gets_the_sessions_temp_dir_emptied_at_the_first_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+        crate::util::test_support::init_repo(&root);
+        std::fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        let tmp = root.join("target/explorer/tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("stale"), "").unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        // The source sees the session's TMPDIR, and the app runs without one.
+        std::fs::write(
+            &file,
+            r#"{ "environment": { "command": "SOURCE_TMP=$TMPDIR TMPDIR=/tmp/nix-shell.x" } }"#,
+        )
+        .unwrap();
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                ": > '{}'; read line; echo \"tmp:${{TMPDIR-unset}}:$SOURCE_TMP:\"; \
+                 [ -e \"$SOURCE_TMP/stale\" ] || echo emptied; exit 0\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_in(root.clone(), &script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        // Both lines can arrive in one pty read, so a wait for the first would swallow the second.
+        let ToClient::Output(seen) = read_until(&mut stream, "emptied") else {
+            unreachable!()
+        };
+        assert!(String::from_utf8_lossy(&seen).contains(&format!("tmp:unset:{tmp}:")));
+        assert_eq!(handle.join().unwrap(), 0);
     }
 }

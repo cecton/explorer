@@ -17,6 +17,9 @@ pub(crate) struct Command {
     argument: &'static str,
     /// One line, used by the palette and by the placeholder of the command typed alone.
     description: &'static str,
+    /// Whether a trailing `!` (`:restart!`) is accepted: any other command refuses it, so a
+    /// typo such as `:scan!` does not pass silently.
+    forceable: bool,
     run: fn(&mut CommandRun<'_>) -> Result<(), String>,
 }
 
@@ -25,6 +28,8 @@ struct CommandRun<'a> {
     state: &'a mut crate::tui::state::AppState,
     /// The text after the command's name, trimmed.
     argument: &'a str,
+    /// The name was typed with a trailing `!`.
+    force: bool,
     /// The file in focus, for the `%` placeholders.
     file: Option<&'a camino::Utf8Path>,
     /// The window focused when the line opened.
@@ -36,65 +41,90 @@ struct CommandRun<'a> {
 }
 
 /// Every command the line runs, in the order the palette lists it.
-const COMMANDS: [Command; 10] = [
+const COMMANDS: [Command; 12] = [
     Command {
         name: crate::tui::after_agents::NAME,
         argument: "[shell command]",
         description: "run a shell command once the agents are done",
+        forceable: false,
         run: run_after_agents,
     },
     Command {
         name: "alias",
         argument: "[name] [shell command]",
         description: "set, replace or remove a project alias",
+        forceable: false,
         run: run_alias,
     },
     Command {
         name: "all-features",
         argument: "",
         description: "analyze every Cargo feature with rust-analyzer",
+        forceable: false,
         run: run_all_features,
     },
     Command {
         name: "default-features",
         argument: "",
         description: "analyze the default Cargo features with rust-analyzer",
+        forceable: false,
         run: run_default_features,
+    },
+    Command {
+        name: "env",
+        argument: "[auto | none | shell command]",
+        description: "how the session loads this repository's environment",
+        forceable: false,
+        run: run_env,
     },
     Command {
         name: "features",
         argument: "[no-default] [feature...]",
         description: "choose the Cargo features rust-analyzer analyzes",
+        forceable: false,
         run: run_features,
     },
     Command {
         name: HIGHLIGHT,
         argument: "[lines]",
         description: "mark lines of the file in focus: 12, 3-7, 1-3,8; bare clears",
+        forceable: false,
         run: run_highlight,
     },
     Command {
         name: "mcp",
         argument: "[add <name> <program> | remove <name>]",
         description: "MCP servers of this repository",
+        forceable: false,
         run: run_mcp,
+    },
+    Command {
+        name: "restart",
+        argument: "",
+        description: "start the session's app again, with its environment loaded again; \
+                      ! even while agent turns run",
+        forceable: true,
+        run: run_restart,
     },
     Command {
         name: "scan",
         argument: "",
         description: "read the repository for instructions aimed at an agent",
+        forceable: false,
         run: run_scan,
     },
     Command {
         name: "trust",
         argument: "",
         description: "allow agent turns in this repository",
+        forceable: false,
         run: run_trust,
     },
     Command {
         name: "untrust",
         argument: "",
         description: "forbid agent turns in this repository",
+        forceable: false,
         run: run_untrust,
     },
 ];
@@ -716,13 +746,20 @@ fn run_command_line(
     let mut run = CommandRun {
         state,
         argument,
+        force: false,
         file: file.as_deref(),
         origin,
         main_tx,
         signal: None,
     };
-    let outcome = match COMMANDS.iter().find(|command| command.name == word) {
-        Some(command) => (command.run)(&mut run),
+    let outcome = match find_command(word) {
+        Some((command, true)) if !command.forceable => {
+            Err(format!("{} does not take !", command.name))
+        }
+        Some((command, force)) => {
+            run.force = force;
+            (command.run)(&mut run)
+        }
         None if word.starts_with('!') => shell_signal(
             text.trim().trim_start_matches('!'),
             file.as_deref(),
@@ -753,6 +790,19 @@ fn run_command_line(
             }
         }
     }
+}
+
+/// The command a word names, and whether it ends with the `!` that forces it. A leading `!`
+/// is a shell command, never a name.
+fn find_command(word: &str) -> Option<(&'static Command, bool)> {
+    if let Some(command) = COMMANDS.iter().find(|command| command.name == word) {
+        return Some((command, false));
+    }
+    let name = word.strip_suffix('!')?;
+    COMMANDS
+        .iter()
+        .find(|command| command.name == name)
+        .map(|command| (command, true))
 }
 
 fn run_after_agents(run: &mut CommandRun<'_>) -> Result<(), String> {
@@ -946,17 +996,134 @@ fn check_server_name(
     Ok(())
 }
 
+fn run_env(run: &mut CommandRun<'_>) -> Result<(), String> {
+    set_environment(run.state, run.argument)
+}
+
+/// Shows the setting, or changes it. The daemon reads it before it starts the app, so the
+/// running session keeps the environment it has.
+fn set_environment(state: &mut crate::tui::state::AppState, argument: &str) -> Result<(), String> {
+    use crate::environment::EnvironmentOverride;
+    let wanted = match argument {
+        "" => {
+            state.tree_view.notice = Some(format!("environment: {}", state.environment));
+            return Ok(());
+        }
+        "auto" => EnvironmentOverride::Auto,
+        "none" => EnvironmentOverride::None,
+        command => EnvironmentOverride::Command(command.to_string()),
+    };
+    if state.environment == wanted {
+        return Err(format!("the environment is already {wanted}"));
+    }
+    state.environment = wanted;
+    state.mark_session_dirty();
+    state.tree_view.notice = Some(format!(
+        "environment: {}; applies after :restart",
+        state.environment
+    ));
+    Ok(())
+}
+
+/// Asks the daemon for a new app: it loads the environment again and starts it on a fresh
+/// pty, so the terminal stays attached. Everything the app holds goes with it, except what
+/// its session file records.
+fn run_restart(run: &mut CommandRun<'_>) -> Result<(), String> {
+    if !crate::cli::in_session() {
+        return Err("not in a session: nothing to restart".to_string());
+    }
+    if !run.force
+        && let Some(blockers) = restart_blockers(run.state)
+    {
+        return Err(format!("{blockers}; :restart! to restart anyway"));
+    }
+    restart(run.state, &run.main_tx);
+    Ok(())
+}
+
+/// What a restart would end: running agent turns, recorded as cut short, and queued prompts,
+/// which go back to being drafts of their windows. Terminal panes do not count, since the
+/// session reopens each of them in its directory.
+fn restart_blockers(state: &crate::tui::state::AppState) -> Option<String> {
+    let running = match state.running_turns.len() {
+        0 => None,
+        1 => Some("1 agent turn running".to_string()),
+        turns => Some(format!("{turns} agent turns running")),
+    };
+    let queued = match state.queued_turns.len() {
+        0 => None,
+        1 => Some("1 prompt queued".to_string()),
+        prompts => Some(format!("{prompts} prompts queued")),
+    };
+    let blockers: Vec<String> = running.into_iter().chain(queued).collect();
+    (!blockers.is_empty()).then(|| blockers.join(", "))
+}
+
+/// Leaves the main loop for a restart, which saves the session on its way out. Only in a
+/// session: outside one there is no daemon to start the app again.
+fn restart(state: &mut crate::tui::state::AppState, main_tx: &crate::signal::MainTx) {
+    state.restart_requested = true;
+    let main_tx = main_tx.clone();
+    tokio::spawn(async move {
+        let _ = main_tx
+            .send(r3bl_tui::TerminalWindowMainThreadSignal::Exit)
+            .await;
+    });
+}
+
 fn run_scan(run: &mut CommandRun<'_>) -> Result<(), String> {
     scan_into_report(run.state);
     Ok(())
 }
 
 fn run_trust(run: &mut CommandRun<'_>) -> Result<(), String> {
-    set_trust(run.state, true)
+    set_trust(run.state, true)?;
+    // Trusting is what lets the flake load, and the daemon reads the flag only when it starts
+    // the app.
+    if flake_is_auto(run.state) {
+        match trust_outcome(run.state, crate::cli::in_session()) {
+            TrustOutcome::Restart => restart(run.state, &run.main_tx),
+            TrustOutcome::Notice(notice) => run.state.tree_view.notice = Some(notice.to_string()),
+        }
+    }
+    Ok(())
 }
 
 fn run_untrust(run: &mut CommandRun<'_>) -> Result<(), String> {
-    set_trust(run.state, false)
+    set_trust(run.state, false)?;
+    if flake_is_auto(run.state) {
+        run.state.tree_view.notice =
+            Some("untrusted; flake.nix stays loaded until the session restarts".to_string());
+    }
+    Ok(())
+}
+
+/// Whether the session file's `auto` would load this repository's flake: the one setting
+/// that a trust change moves.
+fn flake_is_auto(state: &crate::tui::state::AppState) -> bool {
+    use crate::environment::EnvironmentOverride;
+    state.environment == EnvironmentOverride::Auto && state.root.join("flake.nix").is_file()
+}
+
+/// What trusting does to a running session.
+#[derive(Debug, PartialEq, Eq)]
+enum TrustOutcome {
+    /// Start the app again, which loads the flake this time.
+    Restart,
+    /// A restart would end work (`restart_blockers`), so it waits for `:restart`. A turn
+    /// started before an `:untrust` still runs, so turns count too, and so do queued prompts,
+    /// which would lose their place in the queue.
+    Notice(&'static str),
+}
+
+/// A separate instance has no daemon to start the app again, so it says when the flake loads
+/// instead.
+fn trust_outcome(state: &crate::tui::state::AppState, in_session: bool) -> TrustOutcome {
+    match (in_session, restart_blockers(state).is_some()) {
+        (false, _) => TrustOutcome::Notice("trusted; flake.nix loads at the next session start"),
+        (true, true) => TrustOutcome::Notice("trusted; flake.nix loads after :restart"),
+        (true, false) => TrustOutcome::Restart,
+    }
 }
 
 /// Scans the repository and shows what it found in a report window. Runs in place: a scan
@@ -1091,6 +1258,10 @@ fn command_hint(typed: &str, state: &crate::tui::state::AppState) -> Option<Stri
                 None => PLACEHOLDER.to_string(),
             }
         }
+        ("env", None, _) => format!(
+            "current: {} · auto | none | <command prefix, e.g. direnv exec .>",
+            state.environment
+        ),
         (HIGHLIGHT, None, _) => {
             let current = match state.command_line.as_ref().and_then(|line| line.origin) {
                 Some(Window::FilePreview(key)) => state.highlights(key).lines.as_slice(),
@@ -1125,8 +1296,8 @@ fn command_hint(typed: &str, state: &crate::tui::state::AppState) -> Option<Stri
                 format!("[{}]", names.join("|"))
             }
         }
-        (name, None, _) => match COMMANDS.iter().find(|command| command.name == name) {
-            Some(command) => command.description.to_string(),
+        (name, None, _) => match find_command(name) {
+            Some((command, _)) => command.description.to_string(),
             None => alias_rows(state)
                 .into_iter()
                 .find(|alias| alias.name == name)
@@ -1507,6 +1678,144 @@ mod tests {
     }
 
     #[test]
+    fn env_shows_sets_and_refuses_the_current_setting() {
+        use crate::environment::EnvironmentOverride;
+        let mut state = state_with_aliases();
+        set_environment(&mut state, "").unwrap();
+        assert_eq!(state.tree_view.notice.as_deref(), Some("environment: auto"));
+        assert!(!state.session_dirty);
+        set_environment(&mut state, "direnv exec .").unwrap();
+        assert_eq!(
+            state.environment,
+            EnvironmentOverride::Command("direnv exec .".to_string())
+        );
+        assert!(state.session_dirty);
+        assert!(
+            state
+                .tree_view
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains(":restart"))
+        );
+        set_environment(&mut state, "none").unwrap();
+        assert_eq!(state.environment, EnvironmentOverride::None);
+        assert!(set_environment(&mut state, "none").is_err());
+        set_environment(&mut state, "auto").unwrap();
+        assert_eq!(state.environment, EnvironmentOverride::Auto);
+    }
+
+    #[test]
+    fn trusting_restarts_the_session_only_when_nothing_a_restart_would_end_is_running() {
+        use crate::agent::Mode;
+        use crate::environment::EnvironmentOverride;
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let mut state = state_with_aliases();
+        state.root = root.to_owned();
+
+        let separate = TrustOutcome::Notice("trusted; flake.nix loads at the next session start");
+        assert_eq!(trust_outcome(&state, false), separate);
+
+        std::fs::write(root.join("flake.nix"), "{}").unwrap();
+        assert_eq!(trust_outcome(&state, false), separate);
+        assert_eq!(trust_outcome(&state, true), TrustOutcome::Restart);
+
+        let (pane, _rx) = crate::tui::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
+        state
+            .terminal_panes
+            .insert(1, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
+        assert_eq!(trust_outcome(&state, true), TrustOutcome::Restart);
+        state.running_turns.insert(
+            crate::conversation::NodeId::new("node"),
+            crate::agent::turn::TurnHandle::for_test(Mode::Feedback, ""),
+        );
+        assert_eq!(
+            trust_outcome(&state, true),
+            TrustOutcome::Notice("trusted; flake.nix loads after :restart")
+        );
+        state.running_turns.clear();
+        state.queued_turns.push(crate::tui::state::PendingTurn {
+            window: 1,
+            parent: None,
+            hold_until: None,
+        });
+        assert_eq!(
+            trust_outcome(&state, true),
+            TrustOutcome::Notice("trusted; flake.nix loads after :restart")
+        );
+
+        state.environment = EnvironmentOverride::None;
+        assert!(!flake_is_auto(&state));
+    }
+
+    #[test]
+    fn a_restart_names_what_it_would_end() {
+        use crate::agent::Mode;
+        let mut state = state_with_aliases();
+        assert_eq!(restart_blockers(&state), None);
+        let (pane, _rx) = crate::tui::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
+        state
+            .terminal_panes
+            .insert(1, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
+        assert_eq!(restart_blockers(&state), None);
+        state.running_turns.insert(
+            crate::conversation::NodeId::new("node"),
+            crate::agent::turn::TurnHandle::for_test(Mode::Commit, ""),
+        );
+        assert_eq!(
+            restart_blockers(&state).as_deref(),
+            Some("1 agent turn running")
+        );
+        state.running_turns.insert(
+            crate::conversation::NodeId::new("other"),
+            crate::agent::turn::TurnHandle::for_test(Mode::Feedback, ""),
+        );
+        assert_eq!(
+            restart_blockers(&state).as_deref(),
+            Some("2 agent turns running")
+        );
+        let queued = |window| crate::tui::state::PendingTurn {
+            window,
+            parent: None,
+            hold_until: None,
+        };
+        state.queued_turns.push(queued(1));
+        assert_eq!(
+            restart_blockers(&state).as_deref(),
+            Some("2 agent turns running, 1 prompt queued")
+        );
+        state.running_turns.clear();
+        state.queued_turns.push(queued(2));
+        assert_eq!(
+            restart_blockers(&state).as_deref(),
+            Some("2 prompts queued")
+        );
+    }
+
+    #[test]
+    fn only_a_forceable_command_takes_a_trailing_bang() {
+        let name = |word| find_command(word).map(|(command, force)| (command.name, force));
+        assert_eq!(name("restart"), Some(("restart", false)));
+        assert_eq!(name("restart!"), Some(("restart", true)));
+        assert_eq!(name("restart!!"), None);
+        assert_eq!(name("!restart"), None);
+        assert_eq!(name("!"), None);
+        let (scan, force) = find_command("scan!").unwrap();
+        assert!(force && !scan.forceable);
+        assert!(
+            COMMANDS
+                .iter()
+                .filter(|c| c.forceable)
+                .all(|c| c.name == "restart")
+        );
+        let state = state_with_aliases();
+        assert_eq!(
+            command_hint("restart!", &state),
+            command_hint("restart", &state)
+        );
+    }
+
+    #[test]
     fn alias_removal_errors() {
         let mut state = state_with_aliases();
         assert_eq!(
@@ -1625,9 +1934,11 @@ mod tests {
                 "alias",
                 "all-features",
                 "default-features",
+                "env",
                 "features",
                 "highlight",
                 "mcp",
+                "restart",
                 "scan",
                 "trust",
                 "untrust",
@@ -1680,9 +1991,10 @@ mod tests {
         };
         assert_eq!(completed("", 0), "after-agents ");
         assert_eq!(completed("", 1), "alias ");
-        assert_eq!(completed("", 5), "highlight ");
-        assert_eq!(completed("", 6), "mcp ");
-        assert_eq!(completed("", 10), "notify ");
+        assert_eq!(completed("", 4), "env ");
+        assert_eq!(completed("", 6), "highlight ");
+        assert_eq!(completed("", 7), "mcp ");
+        assert_eq!(completed("", 12), "notify ");
         assert_eq!(completed("al", 0), "alias ");
         assert_eq!(completed("sc", 0), "scan");
         assert_eq!(completed("un", 0), "untrust");
@@ -1708,15 +2020,15 @@ mod tests {
     fn moving_the_highlight_wraps_over_commands_and_aliases() {
         let state = state_with_aliases();
         let entries = palette_entries("", &state).len();
-        assert_eq!(entries, 13);
+        assert_eq!(entries, 15);
         let mut line = CommandLine::new(None);
         assert!(line.move_selection(true, entries));
         assert_eq!(line.selected, 1);
-        line.selected = 12;
+        line.selected = 14;
         assert!(line.move_selection(true, entries));
         assert_eq!(line.selected, 0);
         assert!(line.move_selection(false, entries));
-        assert_eq!(line.selected, 12);
+        assert_eq!(line.selected, 14);
         assert!(!line.move_selection(true, palette_entries("nothing", &state).len()));
     }
 

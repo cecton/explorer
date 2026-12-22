@@ -4,6 +4,7 @@
 const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const REPLACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const PID_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn terminal_size() -> (u16, u16) {
     // SAFETY: `winsize` is plain data and TIOCGWINSZ fills it.
@@ -193,8 +194,9 @@ fn connect_or_start(
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            // Refused: the process that made the socket is gone.
+            // Refused: the process that made the socket is gone, and its pid with it.
             let _ = std::fs::remove_file(&paths.socket);
+            let _ = std::fs::remove_file(&paths.pid);
             Ok((start_daemon(paths, root, forwarded)?, true))
         }
         Err(error) => Err(format!("could not reach the session: {error}")),
@@ -328,11 +330,35 @@ fn session_pid(paths: &crate::session_daemon::Paths) -> Option<u32> {
 
 /// The pid file is only trusted while the socket answers: a daemon that died leaves it behind.
 pub(crate) fn end_running(paths: &crate::session_daemon::Paths) -> Result<(), String> {
-    if std::os::unix::net::UnixStream::connect(&paths.socket).is_err() {
+    let answers = || std::os::unix::net::UnixStream::connect(&paths.socket).is_ok();
+    if !answers() {
         return Ok(());
     }
-    let pid = session_pid(paths).ok_or("could not find the running session's pid to end it")?;
-    end_session(pid, &paths.socket)
+    // The socket answers before the app's pid is written: at the daemon's start, and between
+    // a restart's or a failed source's exit and the next app's spawn.
+    let deadline = std::time::Instant::now() + PID_TIMEOUT;
+    let pid = loop {
+        if let Some(pid) = session_pid(paths) {
+            break pid;
+        }
+        if !answers() {
+            return Ok(());
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("could not find the running session's pid to end it".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    // Gone before the signal, so a daemon still loading the environment reads the source's
+    // exit as an end it was asked for rather than a failure to start the app without it.
+    let _ = std::fs::remove_file(&paths.pid);
+    let ended = end_session(pid, &paths.socket);
+    // A session still running after the failed end keeps its pid: attaches and the next
+    // `--replace` read it from here.
+    if ended.is_err() && paths.socket.exists() {
+        let _ = std::fs::write(&paths.pid, pid.to_string());
+    }
+    ended
 }
 
 fn end_session(pid: u32, socket: &std::path::Path) -> Result<(), String> {
@@ -684,6 +710,7 @@ mod tests {
             cols: 80,
             rows: 24,
             build_id: "other".into(),
+            environment: None,
         };
         let session = std::thread::spawn(move || crate::session_daemon::daemon::serve(config));
         // The file exists before its pid is written into it.
@@ -698,6 +725,28 @@ mod tests {
         end_running(&paths).unwrap();
         session.join().unwrap();
         assert!(!paths.socket.exists());
+        assert!(!paths.pid.exists());
+    }
+
+    #[test]
+    fn replace_waits_for_a_pid_file_written_after_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+        let mut app = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (pid_file, socket, pid) = (paths.pid.clone(), paths.socket.clone(), app.id());
+        let session = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(&pid_file, pid.to_string()).unwrap();
+            app.wait().unwrap();
+            drop(listener);
+            std::fs::remove_file(&socket).unwrap();
+        });
+        end_running(&paths).unwrap();
+        session.join().unwrap();
         assert!(!paths.pid.exists());
     }
 }

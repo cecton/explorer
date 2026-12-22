@@ -17,6 +17,35 @@ pub(crate) const DETACH_SEQUENCE: &[u8] = b"\x1b]5379;detach\x07";
 
 const SWITCH_COMMAND: &str = "switch;";
 
+const READY_COMMAND: &str = "ready;";
+
+/// Printed by `environment::LOADED_WRAPPER` once the source has run: an app below a source
+/// that exits before it is one whose environment failed.
+pub(crate) const LOADED_COMMAND: &[u8] = b"loaded";
+
+/// What the app says once it runs, with its own pid: the process the daemon spawned may be a
+/// wrapper that never execs the app (`sh -c 'cd x && nix develop ...'`), and SIGWINCH and
+/// `--replace` must reach the app itself.
+pub(crate) fn ready_sequence(pid: u32) -> Vec<u8> {
+    let mut bytes = COMMAND_PREFIX.to_vec();
+    bytes.extend_from_slice(format!("{READY_COMMAND}{pid}").as_bytes());
+    bytes.push(COMMAND_END);
+    bytes
+}
+
+pub(crate) fn parse_ready(body: &[u8]) -> Option<u32> {
+    let digits = body.strip_prefix(READY_COMMAND.as_bytes())?;
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        // Past `pid_t` the kernel reads it as a process group, as `end_running` guards against.
+        .filter(|pid| *pid > 0 && *pid <= i32::MAX as u32)
+}
+
 /// Asks the daemon to move its client to the session of `root`. Hex, so no path can end the
 /// sequence early.
 pub(crate) fn switch_sequence(root: &camino::Utf8Path) -> Vec<u8> {
@@ -64,6 +93,28 @@ pub(crate) fn state_of(root: &camino::Utf8Path) -> SessionState {
     } else {
         SessionState::OtherBuild
     }
+}
+
+/// What the daemon told the app about its environment, once: the app removes it, so nothing
+/// it starts inherits it.
+pub(crate) fn take_notice() -> Option<String> {
+    take_var(crate::environment::NOTICE_VAR)
+}
+
+/// The hash of the flake the daemon started the app under, taken like [`take_notice`].
+pub(crate) fn take_flake_hash() -> Option<String> {
+    take_var(crate::environment::FLAKE_HASH_VAR)
+}
+
+fn take_var(name: &str) -> Option<String> {
+    let value = std::env::var_os(name)?;
+    // SAFETY: `main` calls this before it starts any thread, so nothing reads the environment
+    // concurrently.
+    unsafe {
+        std::env::remove_var(name);
+    }
+    let value = value.to_string_lossy().into_owned();
+    Some(value).filter(|value| !value.is_empty())
 }
 
 /// Ends the running session of `root` and waits for it to be gone.
@@ -127,7 +178,9 @@ fn runtime_dir() -> std::path::PathBuf {
         .filter(|dir| !dir.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::path::PathBuf::from(format!("/run/user/{uid}"))));
-    let base = crate::util::socket::base(runtime, std::env::temp_dir(), SOCKET_SUFFIX);
+    // `/tmp` rather than `TMPDIR`: every process must find every session at the same path,
+    // whatever temp directory it inherited.
+    let base = crate::util::socket::base(runtime, std::path::PathBuf::from("/tmp"), SOCKET_SUFFIX);
     // A shared temp dir is the fallback, so the directory is one per user.
     base.join(format!("explorer-{uid}"))
 }
@@ -225,7 +278,42 @@ impl DaemonArgs {
     }
 }
 
-pub(crate) fn run_daemon(args: &[std::ffi::OsString]) -> ! {
+/// The `--env` of a launch, taken out of what the app is started with: only the daemon reads
+/// it, and the app it starts must not see it.
+fn take_env(
+    forwarded: &mut Vec<std::ffi::OsString>,
+) -> Option<crate::environment::EnvironmentOverride> {
+    use crate::environment::EnvironmentOverride;
+    let mut found = None;
+    let mut rest = Vec::with_capacity(forwarded.len());
+    let mut args = std::mem::take(forwarded).into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--env") => {
+                if let Some(value) = args.next() {
+                    found = EnvironmentOverride::from_wire(&value.to_string_lossy());
+                }
+            }
+            Some(text) => match text.strip_prefix("--env=") {
+                Some(value) => found = EnvironmentOverride::from_wire(value),
+                None => rest.push(arg),
+            },
+            None => rest.push(arg),
+        }
+    }
+    *forwarded = rest;
+    found
+}
+
+/// The exit code with which the app asks for a new app in place: the daemon loads the
+/// environment again and starts it on a fresh pty, so the client stays attached.
+pub(crate) const RESTART_CODE: i32 = 75;
+
+/// `session` reads the repository's session file, which belongs to the app's layer.
+pub(crate) fn run_daemon(
+    args: &[std::ffi::OsString],
+    session: fn(&camino::Utf8Path) -> Result<crate::environment::SessionEnvironment, String>,
+) -> ! {
     let Some(DaemonArgs {
         root,
         cols,
@@ -245,7 +333,11 @@ pub(crate) fn run_daemon(args: &[std::ffi::OsString]) -> ! {
         eprintln!("cannot find the explorer binary");
         std::process::exit(1);
     };
+    // Recorded with `--env` in its wire form, so a later launch that names another one
+    // hears that the session kept its own.
     let args = encode_args(&forwarded);
+    let mut forwarded = forwarded;
+    let forced = take_env(&mut forwarded);
     let mut command = vec![exe.as_str().into()];
     command.extend(forwarded);
     command.push("--inner".into());
@@ -256,10 +348,15 @@ pub(crate) fn run_daemon(args: &[std::ffi::OsString]) -> ! {
         build_file: paths.build,
         args,
         command,
-        cwd: root.into_std_path_buf(),
+        cwd: root.clone().into_std_path_buf(),
         cols,
         rows,
         build_id,
+        environment: Some(daemon::Environment {
+            root,
+            session: std::sync::Arc::new(session),
+            forced,
+        }),
     }))
 }
 
@@ -279,6 +376,21 @@ mod tests {
         assert_eq!(parse_switch(b"switch;zz"), None);
         assert_eq!(parse_switch(b"switch;+1"), None);
         assert_eq!(parse_switch(b"detach"), None);
+    }
+
+    #[test]
+    fn a_ready_sequence_carries_the_pid() {
+        let sequence = ready_sequence(4242);
+        assert!(sequence.starts_with(COMMAND_PREFIX));
+        let body = &sequence[COMMAND_PREFIX.len()..sequence.len() - 1];
+        assert_eq!(parse_ready(body), Some(4242));
+        assert_eq!(parse_ready(b"ready;"), None);
+        assert_eq!(parse_ready(b"ready;0"), None);
+        assert_eq!(parse_ready(b"ready;+1"), None);
+        assert_eq!(parse_ready(b"ready;12x"), None);
+        assert_eq!(parse_ready(b"ready;99999999999"), None);
+        assert_eq!(parse_ready(b"ready;4294967295"), None);
+        assert_eq!(parse_ready(b"detach"), None);
     }
 
     #[test]

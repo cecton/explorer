@@ -143,6 +143,11 @@ mod tests {
         crate::conversation::metadata::TurnOutcome,
         Vec<AppSignal>,
     ) {
+        // Every turn but a compact one is sandboxed, and the sandbox's first use builds the
+        // explorer binary: done here, so it never eats into the deadline of a `during`.
+        tokio::task::spawn_blocking(crate::sandbox::built_explorer)
+            .await
+            .unwrap();
         let (main_tx, mut main_rx) = tokio::sync::mpsc::channel(64);
         let handle = crate::agent::turn::spawn(setup.request.clone(), main_tx);
         during(&handle).await;

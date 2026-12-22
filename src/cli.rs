@@ -1,3 +1,12 @@
+static ENV: std::sync::OnceLock<Option<crate::environment::EnvironmentOverride>> =
+    std::sync::OnceLock::new();
+
+/// The `--env` of this launch: the environment its session loads, whatever the session file
+/// says. An escape hatch of its own, so a broken setting never locks a repository out.
+pub fn env_override() -> Option<crate::environment::EnvironmentOverride> {
+    ENV.get().and_then(Clone::clone)
+}
+
 /// Set in every Explorer process for the ones it starts: panes, agents and sandboxes run
 /// standalone, since a sandbox copy is mounted at the real root path and would otherwise
 /// compute the user's session socket.
@@ -44,17 +53,25 @@ pub fn forwarded_args() -> Vec<std::ffi::OsString> {
         Some(cwd) => cwd.join(path).into_os_string(),
         None => path.to_os_string(),
     };
-    forward(std::env::args_os().skip(1), absolute)
+    forward(std::env::args_os().skip(1), absolute, env_override())
 }
 
 fn forward(
     args: impl IntoIterator<Item = std::ffi::OsString>,
     absolute: impl Fn(&std::ffi::OsStr) -> std::ffi::OsString,
+    env: Option<crate::environment::EnvironmentOverride>,
 ) -> Vec<std::ffi::OsString> {
     let mut forwarded = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--replace" {
+            continue;
+        }
+        if arg == "--env" {
+            args.next();
+            continue;
+        }
+        if arg.to_str().is_some_and(|arg| arg.starts_with("--env=")) {
             continue;
         }
         if arg == "--log-file" {
@@ -69,6 +86,10 @@ fn forward(
         } else {
             forwarded.push(arg);
         }
+    }
+    if let Some(env) = env {
+        forwarded.push("--env".into());
+        forwarded.push(env.to_wire().into());
     }
     forwarded
 }
@@ -148,6 +169,8 @@ pub fn parse_args() -> Args {
     let standalone = is_standalone(no_session, inner, nested);
     let _ = SEPARATE.set(!inner && (no_session || nested));
     let replace = args.contains("--replace");
+    let env: Option<String> = args.opt_value_from_str("--env").expect("invalid --env");
+    let _ = ENV.set(env.map(|text| crate::environment::EnvironmentOverride::parse_setting(&text)));
     // Both subcommands take their own options after their name, so they are read from
     // what is left once the global ones are gone. Only `mcp-serve` knows this one.
     let own_tools_only = serving && args.contains("--own-tools-only");
@@ -220,6 +243,34 @@ mod tests {
     }
 
     #[test]
+    fn env_is_forwarded_once_in_its_wire_form() {
+        use crate::environment::EnvironmentOverride;
+        for args in [
+            vec![
+                "--env".into(),
+                "direnv exec .".into(),
+                "--theme".into(),
+                "dark".into(),
+            ],
+            vec![
+                "--env=direnv exec .".into(),
+                "--theme".into(),
+                "dark".into(),
+            ],
+        ] {
+            let forwarded = forward(
+                args,
+                |path| path.to_os_string(),
+                Some(EnvironmentOverride::Command("direnv exec .".into())),
+            );
+            assert_eq!(
+                forwarded,
+                ["--theme", "dark", "--env", "command:direnv exec ."].map(std::ffi::OsString::from)
+            );
+        }
+    }
+
+    #[test]
     fn a_log_file_is_made_absolute_and_replace_is_dropped() {
         let args = [
             "--theme",
@@ -230,9 +281,11 @@ mod tests {
             "--log-file=b.log",
         ]
         .map(std::ffi::OsString::from);
-        let forwarded = forward(args, |path| {
-            std::path::Path::new("/here").join(path).into_os_string()
-        });
+        let forwarded = forward(
+            args,
+            |path| std::path::Path::new("/here").join(path).into_os_string(),
+            None,
+        );
         assert_eq!(
             forwarded,
             [

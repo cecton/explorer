@@ -249,9 +249,9 @@ pub enum Feedback {
 }
 
 impl Feedback {
-    pub fn of(mode: crate::agent::Mode, sandboxed: bool) -> Option<Self> {
+    pub fn of(mode: crate::agent::Mode, in_copy: bool) -> Option<Self> {
         use crate::agent::Mode;
-        (mode == Mode::Feedback).then_some(if sandboxed {
+        (mode == Mode::Feedback).then_some(if in_copy {
             Self::Sandboxed
         } else {
             Self::InPlace

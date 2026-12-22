@@ -33,9 +33,11 @@ impl PrivilegedSocket {
     /// Opens the turn's socket for `context`; needs a tokio runtime.
     pub fn start(context: crate::agent::tools::ToolContext) -> Result<Self, String> {
         use std::os::unix::fs::PermissionsExt;
+        // `/tmp` rather than `TMPDIR`, which may name a directory a turn's sandbox hides behind
+        // its copy: `--keep` carries a socket under `/tmp` through its private mount.
         let base = socket_base(
             std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
-            std::env::temp_dir(),
+            std::path::PathBuf::from("/tmp"),
         );
         let dir = tempfile::Builder::new()
             .prefix("explorer-turn-")
@@ -85,9 +87,9 @@ impl Drop for PrivilegedSocket {
 
 fn socket_base(
     runtime_dir: Option<std::path::PathBuf>,
-    temp_dir: std::path::PathBuf,
+    fallback: std::path::PathBuf,
 ) -> std::path::PathBuf {
-    crate::util::socket::base(runtime_dir, temp_dir, SOCKET_PATH_SUFFIX)
+    crate::util::socket::base(runtime_dir, fallback, SOCKET_PATH_SUFFIX)
 }
 
 /// Answers the requests of one connection until the client closes it.
@@ -344,13 +346,16 @@ mod tests {
     #[test]
     fn the_socket_directory_falls_back_when_the_runtime_dir_has_no_room() {
         let tmp = tempfile::tempdir().unwrap();
-        let temp = std::path::PathBuf::from("/fallback");
+        let fallback = std::path::PathBuf::from("/fallback");
         let short = tmp.path().to_path_buf();
-        assert_eq!(socket_base(Some(short.clone()), temp.clone()), short);
-        assert_eq!(socket_base(None, temp.clone()), temp);
-        assert_eq!(socket_base(Some(short.join("missing")), temp.clone()), temp);
+        assert_eq!(socket_base(Some(short.clone()), fallback.clone()), short);
+        assert_eq!(socket_base(None, fallback.clone()), fallback);
+        assert_eq!(
+            socket_base(Some(short.join("missing")), fallback.clone()),
+            fallback
+        );
         let long = short.join("a".repeat(80));
         std::fs::create_dir(&long).unwrap();
-        assert_eq!(socket_base(Some(long), temp.clone()), temp);
+        assert_eq!(socket_base(Some(long), fallback.clone()), fallback);
     }
 }

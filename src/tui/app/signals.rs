@@ -100,6 +100,7 @@ pub(super) fn handle(
                 }
                 crate::tui::symbols::files_changed(state, &touched);
                 crate::tui::file_highlights::files_changed(state, &touched);
+                announce_flake_change(state, &touched);
             }
             AppSignal::SymbolHighlight(answer) => {
                 tracing::debug!(
@@ -318,6 +319,38 @@ pub(super) fn handle(
     });
 }
 
+/// Says once that the flake on disk is not the one the app was started under, since nothing
+/// else would until `:restart` loads it.
+fn announce_flake_change(
+    state: &mut crate::tui::state::AppState,
+    touched: &crate::signal::FilesChanged,
+) {
+    let Some(loaded) = &state.loaded_flake else {
+        return;
+    };
+    let files = state.files.load();
+    let flake_touched = touched
+        .modified
+        .iter()
+        .chain(&touched.created)
+        .chain(&touched.removed)
+        .filter_map(|key| crate::loader::path_for_file_key(&files, *key))
+        .any(|path| {
+            crate::environment::FLAKE_FILES
+                .iter()
+                .any(|name| path == state.root.join(name))
+        });
+    if flake_touched && crate::environment::flake_changed(&state.root, loaded) {
+        state.loaded_flake = None;
+        // Joined: the notice still showing may be the nix shell's, which this one must not hide.
+        let notice = state.tree_view.notice.take();
+        state.tree_view.notice = Some(crate::environment::join_notice(
+            notice,
+            crate::environment::FLAKE_CHANGED_NOTICE,
+        ));
+    }
+}
+
 /// Whether a `TurnTick` changes anything on screen: only a running turn animates, and
 /// only the conversation tree panel and a Discussion show it.
 fn tick_repaints(
@@ -358,5 +391,62 @@ mod tests {
         assert!(!tick_repaints(true, false, &[]));
         assert!(!tick_repaints(false, true, &[]));
         assert!(!tick_repaints(false, false, &[slot(Window::Discussion(1))]));
+    }
+
+    fn flake_state() -> (tempfile::TempDir, crate::tui::state::AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        std::fs::write(root.join("flake.nix"), "{ }").unwrap();
+        std::fs::write(root.join("other.rs"), "").unwrap();
+        let files = ["flake.nix", "other.rs"]
+            .iter()
+            .map(|name| crate::loader::LoadedFile::load(root.join(name).into_std_path_buf()))
+            .collect::<Option<Vec<_>>>()
+            .unwrap();
+        let mut state = crate::tui::state::AppState::for_test_with_files(files, root.clone());
+        state.loaded_flake = crate::environment::flake_hash(&root);
+        (dir, state)
+    }
+
+    fn modified(key: usize) -> crate::signal::FilesChanged {
+        crate::signal::FilesChanged {
+            modified: vec![crate::loader::FileKey(key)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_changed_flake_is_announced_once() {
+        let (_dir, mut state) = flake_state();
+        std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
+        announce_flake_change(&mut state, &modified(0));
+        assert_eq!(
+            state.tree_view.notice.as_deref(),
+            Some(crate::environment::FLAKE_CHANGED_NOTICE)
+        );
+        state.tree_view.notice = None;
+        std::fs::write(state.root.join("flake.nix"), "{ x = 2; }").unwrap();
+        announce_flake_change(&mut state, &modified(0));
+        assert_eq!(state.tree_view.notice, None);
+    }
+
+    #[test]
+    fn a_flake_rewritten_unchanged_or_another_file_is_silent() {
+        let (_dir, mut state) = flake_state();
+        std::fs::write(state.root.join("flake.nix"), "{ }").unwrap();
+        announce_flake_change(&mut state, &modified(0));
+        assert_eq!(state.tree_view.notice, None);
+        std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
+        announce_flake_change(&mut state, &modified(1));
+        assert_eq!(state.tree_view.notice, None);
+    }
+
+    #[test]
+    fn a_session_that_loaded_no_flake_is_silent() {
+        let (_dir, mut state) = flake_state();
+        state.loaded_flake = None;
+        std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
+        announce_flake_change(&mut state, &modified(0));
+        assert_eq!(state.tree_view.notice, None);
     }
 }

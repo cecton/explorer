@@ -28,6 +28,16 @@ pub struct Config {
     pub padding: usize,
     /// The `projects "<dir>"` node: where the user keeps their repositories, as written.
     pub projects: Option<String>,
+    /// The `environment { … }` block.
+    pub environment: EnvironmentSettings,
+}
+
+/// How a session loads the environment of a repository without a trusted `flake.nix`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EnvironmentSettings {
+    /// A command prefix the app's command line is appended to, run through `sh -c`, such as
+    /// `nix develop path:/some/flake --command` or `direnv exec .`.
+    pub fallback_command: Option<String>,
 }
 
 pub const DEFAULT_PADDING: usize = 1;
@@ -42,6 +52,7 @@ impl Default for Config {
             aliases: Vec::new(),
             padding: DEFAULT_PADDING,
             projects: None,
+            environment: EnvironmentSettings::default(),
         }
     }
 }
@@ -279,6 +290,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
     let mut aliases: Vec<Alias> = Vec::new();
     let mut padding = DEFAULT_PADDING;
     let mut projects = None;
+    let mut environment = EnvironmentSettings::default();
 
     for node in doc.nodes() {
         match node.name().value() {
@@ -331,6 +343,26 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
                         .to_string(),
                 );
             }
+            "environment" => {
+                let Some(children) = node.children() else {
+                    continue;
+                };
+                for child in children.nodes() {
+                    match child.name().value() {
+                        "fallback-command" => {
+                            environment.fallback_command = Some(
+                                string_arg(child)
+                                    .filter(|command| !command.trim().is_empty())
+                                    .ok_or("environment.fallback-command must have a command string argument")?
+                                    .to_string(),
+                            );
+                        }
+                        // A misspelled key would otherwise leave every session without its
+                        // environment, with nothing to say why.
+                        unknown => return Err(format!("environment.{unknown} is not a setting")),
+                    }
+                }
+            }
             "agent" => {
                 if std::mem::replace(&mut agent_seen, true) {
                     return Err("agent is defined twice".to_string());
@@ -372,6 +404,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
         aliases,
         padding,
         projects,
+        environment,
     })
 }
 
@@ -594,5 +627,27 @@ mod config_tests {
         assert!(parse("alias \"a b\" \"x\"").is_err());
         assert!(parse("alias a").is_err());
         assert!(parse("alias a 3").is_err());
+    }
+
+    #[test]
+    fn environment_fallback_command_is_an_optional_string() {
+        assert_eq!(parse("").unwrap().environment.fallback_command, None);
+        assert_eq!(
+            parse("environment {\n fallback-command \"nix develop path:/g --command\"\n}")
+                .unwrap()
+                .environment
+                .fallback_command
+                .as_deref(),
+            Some("nix develop path:/g --command")
+        );
+        assert!(parse("environment {\n fallback-command\n}").is_err());
+        assert!(parse("environment {\n fallback-command \"\"\n}").is_err());
+        assert!(parse("environment {\n fallback-command 3\n}").is_err());
+    }
+
+    #[test]
+    fn environment_refuses_an_unknown_setting() {
+        let error = parse("environment {\n fallback_command \"x\"\n}").unwrap_err();
+        assert!(error.contains("fallback_command"), "{error}");
     }
 }

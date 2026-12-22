@@ -39,6 +39,9 @@ pub struct Session {
     /// The user allowed agent turns in this repository. No turn runs without it.
     #[serde(default)]
     pub trusted: bool,
+    /// How the session daemon loads this repository's environment.
+    #[serde(default)]
+    pub environment: crate::environment::EnvironmentOverride,
     /// The branch the worktree was on when Explorer detached it, and the one it goes back
     /// to. Never a commit: a branch is what `git switch` can restore by name.
     #[serde(default)]
@@ -254,6 +257,7 @@ impl Session {
             mcp_servers: state.mcp_servers.clone(),
             aliases: state.project_aliases.clone(),
             trusted: state.trusted,
+            environment: state.environment.clone(),
             detached_from: state.detached_from.clone(),
             view_start,
             root: Some(state.root.clone()),
@@ -436,6 +440,7 @@ impl Session {
         state.mcp_servers = self.mcp_servers;
         state.project_aliases = self.aliases;
         state.trusted = self.trusted;
+        state.environment = self.environment;
         state.detached_from = self.detached_from;
 
         let view_start = self.view_start.as_ref().and_then(|saved| {
@@ -641,6 +646,22 @@ pub fn session_mcp_servers(repo_root: &camino::Utf8Path) -> Vec<crate::agent::mc
     }
 }
 
+/// What the session daemon of `repo_root` needs to load its environment: the defaults when
+/// the repository has no session yet.
+pub fn session_environment(
+    repo_root: &camino::Utf8Path,
+) -> Result<crate::environment::SessionEnvironment, String> {
+    let path = session_file_path(repo_root).ok_or("could not determine the session path")?;
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Default::default());
+        }
+        Err(error) => return Err(format!("could not read {path}: {error}")),
+    };
+    serde_json::from_str(&content).map_err(|error| format!("could not parse {path}: {error}"))
+}
+
 pub fn load_session(repo_root: &camino::Utf8Path) -> Option<Session> {
     let path = session_file_path(repo_root)?;
     let content = match std::fs::read_to_string(&path) {
@@ -753,6 +774,7 @@ mod tests {
 
     #[test]
     fn session_serialization_round_trip() {
+        use crate::environment::EnvironmentOverride;
         use crate::lsp::CargoFeatureSelection;
         let session = Session {
             panes: vec![
@@ -812,6 +834,7 @@ mod tests {
             mcp_servers: Vec::new(),
             aliases: Vec::new(),
             trusted: false,
+            environment: EnvironmentOverride::Command("direnv exec .".to_string()),
             detached_from: Some("main".to_string()),
             view_start: None,
             root: Some(Utf8PathBuf::from("/tmp/repo")),
@@ -1489,6 +1512,34 @@ mod tests {
             .apply(&mut old);
         assert!(!old.trusted);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_environment_override_round_trips_and_the_daemon_reads_it() {
+        use crate::environment::EnvironmentOverride;
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let mut state = AppState::for_test(root.clone());
+        assert_eq!(state.environment, EnvironmentOverride::Auto);
+        state.environment = EnvironmentOverride::Command("direnv-env".to_string());
+        state.trusted = true;
+
+        let json = serde_json::to_string(&Session::from_state(&state)).expect("serialize");
+        let restored: Session = serde_json::from_str(&json).expect("deserialize session");
+        let mut fresh = AppState::for_test(root.clone());
+        restored.apply(&mut fresh);
+        assert_eq!(fresh.environment, state.environment);
+
+        let path = session_file_path(&root).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &json).unwrap();
+        let read = session_environment(&root).expect("readable session");
+        assert_eq!(read.environment, state.environment);
+        assert!(read.trusted);
+        std::fs::remove_file(&path).unwrap();
+        let missing = session_environment(&root).expect("no session is the defaults");
+        assert_eq!(missing.environment, EnvironmentOverride::Auto);
+        assert!(!missing.trusted);
     }
 
     #[test]

@@ -845,6 +845,17 @@ pub struct AppState {
     /// The user allowed agent turns in this repository, saved in its session. Until it is
     /// set, every turn is refused.
     pub trusted: bool,
+    /// How the session daemon loads this repository's environment, saved in its session. Read
+    /// by the daemon before it starts the app, so a change applies to the next session.
+    pub environment: crate::environment::EnvironmentOverride,
+    /// The `environment::flake_hash` of the flake this app was started under, taken at startup
+    /// once nix has written `flake.lock`. Announcing a change to it clears this, so the notice
+    /// shows once per app start; a restart is a new app. `None` from the start when `flake.nix`
+    /// was edited during the evaluation, which is announced then.
+    pub loaded_flake: Option<String>,
+    /// `:restart` was asked for: the app saves its session and exits with
+    /// `session_daemon::RESTART_CODE`, which starts a new app on a fresh pty.
+    pub restart_requested: bool,
     pub next_after_agents_run: u64,
     pub mouse_drag_active: bool,
     /// Window whose input holds the mouse selection in progress.

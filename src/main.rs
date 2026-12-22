@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 mod agent;
+mod build_dir;
 mod cli;
 mod config;
 mod conversation;
 mod endpoint;
+mod environment;
 mod git;
 mod highlight;
 mod knowledge;
@@ -83,6 +85,8 @@ fn resolve_git_root() -> Option<camino::Utf8PathBuf> {
 fn main() {
     util::process::remember_exe();
     cli::mark_nested();
+    let environment_notice = session_daemon::take_notice();
+    let evaluated_flake = session_daemon::take_flake_hash();
     let mut raw = std::env::args_os();
     let _binary = raw.next();
     // `unshare` refuses once a thread exists, so the sandbox arms run before the runtime. The
@@ -91,7 +95,7 @@ fn main() {
         Some(arg) if arg == "sandbox-exec" => sandbox::run(&raw.collect::<Vec<_>>()),
         Some(arg) if arg == "sandbox-child" => sandbox::child(&raw.collect::<Vec<_>>()),
         Some(arg) if arg == "session-daemon" => {
-            session_daemon::run_daemon(&raw.collect::<Vec<_>>())
+            session_daemon::run_daemon(&raw.collect::<Vec<_>>(), tui::session::session_environment)
         }
         _ => {}
     }
@@ -100,10 +104,10 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to build the tokio runtime")
-        .block_on(run());
+        .block_on(run(environment_notice, evaluated_flake));
 }
 
-async fn run() {
+async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>) {
     let args = cli::parse_args();
 
     if let Some(path) = &args.log_file {
@@ -120,6 +124,10 @@ async fn run() {
             .compact()
             .init();
         agent::driver::set_log(path, args.log_level);
+    }
+
+    if cli::in_session() {
+        session_daemon::ask(&session_daemon::ready_sequence(std::process::id()));
     }
 
     // Its whole input is the start line its parent writes: no repository, no configuration.
@@ -283,6 +291,30 @@ async fn run() {
         }
     }
 
+    if cli::in_session()
+        && let Some(notice) = environment_notice
+    {
+        initial_state.tree_view.notice = Some(notice);
+    }
+    if cli::in_session()
+        && let Some(evaluated) = evaluated_flake
+    {
+        match environment::loaded_flake(&root, &evaluated) {
+            environment::LoadedFlake::Loaded(baseline) => {
+                initial_state.loaded_flake = Some(baseline);
+            }
+            environment::LoadedFlake::EditedDuringEvaluation => {
+                // Joined, not kept in place: the environment notice is set above whenever the
+                // daemon was launched from a nix shell, and would otherwise hide this one.
+                let notice = initial_state.tree_view.notice.take();
+                initial_state.tree_view.notice = Some(environment::join_notice(
+                    notice,
+                    environment::FLAKE_CHANGED_NOTICE,
+                ));
+            }
+        }
+    }
+
     if args.theme.is_some() {
         // An explicit --theme flag wins over whatever the session had saved.
         initial_state.theme = theme.clone();
@@ -292,7 +324,11 @@ async fn run() {
     initial_state
         .pane_manager
         .set_surface_top(tui::app::TOP_BAR_ROWS);
-    crate::tui::app::run(initial_state, files, root)
+    let code = crate::tui::app::run(initial_state, files, root)
         .await
         .expect("TUI error");
+    // Only the app a session runs on its pty has a daemon to hand this to.
+    if code != 0 {
+        std::process::exit(code);
+    }
 }

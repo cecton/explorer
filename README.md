@@ -137,8 +137,51 @@ in. Quitting Explorer ends the session.
   Without it, the arguments of a launch that attaches are ignored.
 - A session started by another build of the binary refuses to be attached; end it with
   `--replace`.
-- The session keeps the environment of the launch that started it (`TERM`, `SHELL`,
-  `SSH_AUTH_SOCK`, `WAYLAND_DISPLAY`, ...), whatever terminal attaches later.
+- The session inherits the environment of the launch that started it (`TERM`,
+  `SSH_AUTH_SOCK`, `WAYLAND_DISPLAY`, ...), whatever terminal attaches later. Under an
+  environment (below), `SHELL` is set back to the launch's after the environment loads, or
+  to your login shell when the launch was itself inside a devshell.
+- In it, the session runs Explorer inside the repository's own environment, whichever
+  terminal or picker started it: under `nix develop` when the root has a `flake.nix` and
+  the repository is trusted (`:trust`), else under the `fallback-command` of `config.kdl`,
+  else as it is. `:env none` turns this off for the repository, `:env <command>` runs
+  Explorer under that command instead (`direnv exec .`, for one), `:env auto` goes back to
+  the default, and `:env` alone shows the setting. `:restart` starts Explorer again with
+  the environment loaded again, on the same terminal, and reopens the terminal panes. It
+  refuses while agent turns run, which a restart would cut short, or prompts are queued,
+  which it would send back to their windows' drafts, and names them; `:restart!` restarts
+  anyway. Trusting a repository with a `flake.nix` does that on its own, unless an agent
+  turn is running or a prompt is queued, which waits for `:restart`. Because Explorer runs
+  inside that command, whatever it inherited that names a temp directory (`TMP`, `TEMP`,
+  `TEMPDIR`, `TMPDIR`, `NIX_BUILD_TOP`) is cleared first: a devshell points them all at a
+  scratch directory of its own. A `flake.nix` or a
+  command that fails never falls through to the `fallback-command`: Explorer starts
+  without any environment instead, in the same terminal, with the last lines of the error
+  as a notice, and `:restart` tries again once it is fixed. This covers a switch from the
+  session picker too. Start Explorer from a plain shell: a devshell it was launched from
+  is not undone, so its variables (and its `CARGO_TARGET_DIR`) leak into every session it
+  starts, and a notice says so.
+- The session keeps its own files on the disk builds go to: in `target/explorer/` (made for
+  a Rust repository that has no `target/` yet, as long as git ignores it), or in
+  `<target>/explorer/<hash>/` when `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR` or
+  `build.target-dir` in a cargo config (`.cargo/config.toml`, or the older `.cargo/config`,
+  of the repository or of a directory above it, then `$CARGO_HOME`'s) sends builds
+  elsewhere. This is a guess made before the devshell loads, since cargo usually comes from
+  it: the variables are read from the launch's environment, so one a devshell's
+  `shellHook` exports does not move Explorer's directory, nor does an outer cargo
+  workspace; `build.target-dir` in a cargo config is the way to move it. Feedback turns ask
+  cargo itself where builds go, so a wrong guess only puts Explorer's directory on another
+  disk. Its `tmp/` only holds the
+  scratch directories nix leaves behind, and the session empties it when it starts:
+  what Explorer starts on the host (terminals, `!` commands, rust-analyzer) uses `/tmp`,
+  while a sandboxed agent turn gets a private `/tmp` under the repository's
+  `target/explorer/`. A flake's devshell is kept there as a
+  nix profile (`nix develop --profile .../devshell`), with GC roots for the inputs of each
+  `flake.lock` under `devshell-inputs/`: a garbage collection with no session open keeps
+  the toolchain and the sources needed to evaluate the flake, and a branch on an older
+  `flake.lock` finds its own again. Nothing is ever pruned: `cargo clean`, or removing
+  `devshell*`, frees them at the next collection; under a redirected target directory, the
+  roots of a deleted repository stay until you remove its `explorer/<hash>/`.
 - Anything started below Explorer (panes, agents) runs standalone.
 
 ### Git
@@ -308,6 +351,10 @@ after-agents {
 
 padding 1
 
+environment {
+    fallback-command "nix develop path:/home/me/nix/generic --profile /home/me/.cache/generic-devshell --command"
+}
+
 alias poweroff "systemctl poweroff"
 alias notify "notify-send %project"
 
@@ -349,6 +396,12 @@ agent {
   sides), a git log's commit description (at the sides, with a gap above it), and a todo window (at the sides). Code, diffs, lists and terminals keep every
   column. The default is 1, and 0 fills the windows edge to edge, apart from a todo's
   cursor gutter.
+- `environment`: `fallback-command` is the shell command a session runs Explorer under, in
+  the repository root, when a repository has no `flake.nix` or is not trusted (see
+  Sessions). It is a prefix,
+  like `nix develop path:... --command` or `direnv exec .`: Explorer's own command line is
+  appended to it. Explorer adds nothing to it, so give `nix develop` a `--profile` yourself
+  to keep that shell across garbage collections, as in the example above.
 - `alias`: each `alias <name> "<command>"` line names a command for the shell commands
   (`!` and `after-agents`): the text typed after the name is appended unquoted, so
   `after-agents notify build done` runs `notify-send 'repo' build done`. An alias shadows a
@@ -408,8 +461,9 @@ Explorer is used every day by its owner and by nobody else. Know this before try
   mounted at the repository's own path: the agent's writes land in the copy, which is
   deleted when the turn ends. That is a guard against accidents, not a sandbox: the agent
   still reaches the rest of the host. Where `target/` exists and git ignores
-  `target/explorer/`, a sandboxed turn also gets its own `/tmp`, kept under it and deleted
-  with the turn, so files an agent writes to `/tmp` stay out of the host's `/tmp`.
+  `target/explorer/`, every feedback and commit turn also gets its own `/tmp`, kept under it
+  and deleted with the turn, so files an agent writes to `/tmp` stay out of the host's
+  `/tmp`, whether or not the turn works in a copy.
 - Code intelligence is Rust only.
 - There is no file tree: files are opened by name.
 - Not built yet: git status and blame panes, an export of the tree into the repository,
