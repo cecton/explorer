@@ -111,13 +111,16 @@ pub(crate) fn log_with_refs_in_a_frame(
     crate::tui::panes::git_log::GitLogPaneComponent,
     [u8; 20],
 ) {
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
     use crate::tui::state::GitLogWindowState;
     use std::sync::Arc;
     let id = [7u8; 20];
     let mut state = AppState::blank_for_test();
-    state.pane_manager.push_window(Window::GitLog(0));
+    state
+        .pane_manager
+        .push_window(Window::GitLog(0), Side::After);
     state.pane_manager.set_focus(Window::GitLog(0));
     let mut refs_of = std::collections::HashMap::new();
     refs_of.insert(id, refs.to_vec());
@@ -170,13 +173,16 @@ pub(crate) fn log_in_a_dirty_repo() -> (
     crate::tui::panes::git_log::GitLogPaneComponent,
     tempfile::TempDir,
 ) {
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
     let (tmp, root) = crate::util::test_support::temp_repo();
     crate::util::test_support::commit(&root, "a.txt", "one\n", "feat: one");
     std::fs::write(root.join("a.txt"), "two\n").expect("the change");
     let mut state = AppState::for_test(root);
-    state.pane_manager.push_window(Window::GitLog(0));
+    state
+        .pane_manager
+        .push_window(Window::GitLog(0), Side::After);
     state.pane_manager.set_focus(Window::GitLog(0));
     state.git_logs.insert(0, window_of(&["feat: one"]));
     let global = crate::tui::test_support::global_data(state);

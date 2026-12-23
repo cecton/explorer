@@ -1,7 +1,33 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
+/// A backward key's `open_side` lasts for its event, or until the picker it opened closes:
+/// left set, it would open the next unrelated window (a diff, an agent's report) on the left.
 pub(super) fn handle(
+    app: &mut crate::tui::app::AppMain,
+    input_event: InputEvent,
+    global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
+    component_registry_map: &mut ComponentRegistryMap<
+        crate::tui::state::AppState,
+        crate::signal::AppSignal,
+    >,
+    has_focus: &mut HasFocus,
+) -> CommonResult<EventPropagation> {
+    let result = handle_event(
+        app,
+        input_event,
+        global_data,
+        component_registry_map,
+        has_focus,
+    );
+    if global_data.state.modal.is_none() {
+        use crate::tui::pane_manager::Side;
+        global_data.state.open_side = Side::After;
+    }
+    result
+}
+
+fn handle_event(
     app: &mut crate::tui::app::AppMain,
     input_event: InputEvent,
     global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
@@ -15,8 +41,6 @@ pub(super) fn handle(
     use crate::tui::keymap::Action;
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::git_log::GitLogPaneComponent;
-    use crate::tui::state::GitLogWindowState;
-    use crate::tui::state::LogSource;
     use crate::tui::state::ModelPickerPurpose;
     use crate::tui::state::TreeMode;
     let surface_size = crate::tui::app::surface_size(global_data.window_size);
@@ -86,7 +110,20 @@ pub(super) fn handle(
     // Leader key dispatch.
     if global_data.state.leader_active && !global_data.state.mouse_drag_active {
         global_data.state.leader_active = false;
-        match keyboard.and_then(|kp| global_data.state.keymap.leader_action(&kp)) {
+        let action = keyboard.and_then(|kp| global_data.state.keymap.leader_action(&kp));
+        if matches!(
+            action,
+            Some(
+                Action::OpenTerminalBefore
+                    | Action::OpenGitLogBefore
+                    | Action::OpenConversationsBefore
+                    | Action::OpenTodoBefore
+            )
+        ) {
+            use crate::tui::pane_manager::Side;
+            global_data.state.open_side = Side::Before;
+        }
+        match action {
             Some(Action::GrabTerminal) => {
                 // Pressing the leader key again grabs the focused terminal. Unlike the
                 // other arms this deliberately does not return: the event still falls
@@ -107,7 +144,7 @@ pub(super) fn handle(
                 crate::tui::modal::session_picker::open(&mut global_data.state, main_tx);
                 return Ok(EventPropagation::ConsumedRender);
             }
-            Some(Action::OpenTerminal) => {
+            Some(Action::OpenTerminal | Action::OpenTerminalBefore) => {
                 return crate::tui::panes::terminal::spawn::open(
                     global_data,
                     crate::tui::panes::terminal::spawn::Request {
@@ -126,40 +163,19 @@ pub(super) fn handle(
                 state.command_line = Some(CommandLine::new(state.pane_manager.focused_window()));
                 return Ok(EventPropagation::ConsumedRender);
             }
-            Some(Action::OpenThemePicker) => {
-                crate::tui::modal::theme_picker::open(&mut global_data.state);
-                return Ok(EventPropagation::ConsumedRender);
-            }
-            Some(Action::OpenGitLog) => {
-                let state = &mut global_data.state;
-                // A log of the branch holds its history when HEAD moves off it; a detached
-                // HEAD has no branch to hold on to, so its log follows HEAD instead and
-                // shows the commits made there.
-                let source = match state.repo.as_ref().and_then(crate::git::head_branch) {
-                    Some(branch) => LogSource::Branch(branch),
-                    None => LogSource::Head,
-                };
-                let id = state.next_id();
-                state.git_logs.insert(
-                    id,
-                    GitLogWindowState {
-                        source: source.clone(),
-                        ..Default::default()
-                    },
-                );
-                crate::tui::focus::focus_window(state, Window::GitLog(id));
+            Some(Action::OpenGitLog | Action::OpenGitLogBefore) => {
                 let main_tx = global_data.main_thread_channel_sender.clone();
-                GitLogPaneComponent::reload_log(state.repo.clone(), main_tx, id, &source);
+                GitLogPaneComponent::open_head(&mut global_data.state, main_tx);
                 return Ok(EventPropagation::ConsumedRender);
             }
-            Some(Action::OpenConversations) => {
+            Some(Action::OpenConversations | Action::OpenConversationsBefore) => {
                 crate::tui::modal::conversation_tree::open(
                     &mut global_data.state,
                     TreeMode::Conversations,
                 );
                 return Ok(EventPropagation::ConsumedRender);
             }
-            Some(Action::OpenTodo) => {
+            Some(Action::OpenTodo | Action::OpenTodoBefore) => {
                 crate::tui::modal::conversation_tree::open(&mut global_data.state, TreeMode::Todo);
                 return Ok(EventPropagation::ConsumedRender);
             }
@@ -317,11 +333,14 @@ fn apply_action(
         Action::GrabTerminal
         | Action::OpenWindowPicker
         | Action::OpenTerminal
+        | Action::OpenTerminalBefore
         | Action::OpenCommandLine
-        | Action::OpenThemePicker
         | Action::OpenGitLog
+        | Action::OpenGitLogBefore
         | Action::OpenConversations
+        | Action::OpenConversationsBefore
         | Action::OpenTodo
+        | Action::OpenTodoBefore
         | Action::ToggleFavorite
         | Action::OpenModelPicker
         | Action::OpenSessionPicker => return None,

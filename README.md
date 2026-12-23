@@ -65,6 +65,14 @@ has the keyboard gives the keyboard back to the window it was brought from. What
 reaches every window. The session remembers the stack's order and where the view was, so
 the next start puts them back there.
 
+Every key that opens a window has a twin that opens it before the one you are looking at
+instead: the new window takes the start of that window's column and pushes it right, and
+the view slides so both stay on screen. The leader keys take the capital letter
+(`<leader>G`, `<leader>C`, `<leader>T`) or `Shift+Enter` for a terminal, and wherever
+`Enter` opens a window (the pickers, the panel, the git log, a todo's window),
+`Shift+Enter` opens it before. In the panel, `n` starts a new conversation or item after
+the focused window and `N` before it.
+
 The window picker (`<leader>Space`) lists the open windows and, once you type, every
 file of the repository by fuzzy name. It is the way to open a file and the way to get
 back to anything.
@@ -276,7 +284,7 @@ to block, Enter opening a sub-item or a linked conversation. `e` edits the block
 cursor in place (the title, body or a comment; Enter saves, `Shift`+Enter adds a
 line, Esc cancels), `c` adds a comment, `d` twice deletes one, `s` and `p` set the item's status and
 priority, `i` investigates it, and `n` or `N` writes a new
-item or a sub-item. With a summary model configured, that model writes each item's
+sub-item of it, in a window after or before this one. With a summary model configured, that model writes each item's
 summary, and writes it again whenever the body changes, whoever changes it; for a new item
 it also writes the title.
 
@@ -288,7 +296,8 @@ while a filter is being typed or a status, priority or reason is being chosen. `
 switches between the two (and back, with `Shift`+`Tab`): the items as a
 hierarchy, by status then priority, the selected one showing its summary; `/` filters,
 the closed and done ones stay listed last, `s` and `p` set the status and the priority, with an
-optional reason, `n` and `N` add an item or a sub-item, `d` twice deletes the item with its
+optional reason, `n` and `N` add a top-level item, in a window after or
+before the focused one (sub-items are written from their parent's window), `d` twice deletes the item with its
 sub-items (never the conversations linked to them), and Enter opens the item. `i`, in
 the list or in an item's window, opens a new conversation asking an agent to investigate
 the item; edit the prompt or change the model first, and the conversation is linked to the
@@ -382,8 +391,8 @@ agent {
 }
 ```
 
-- `theme`: one of the bundled Helix themes. `<leader>T` picks one with a live preview
-  and saves it for the repository.
+- `theme`: one of the bundled Helix themes. The `:theme` command picks one with a live
+  preview and saves it for the repository.
 - `keybindings`: rebinds a shortcut by the name of its action (`open-git-log`,
   `send-to-back`, …). The names are the slugs in `Action::from_slug` (`src/tui/keymap.rs`).
 - `projects`: the directory your repositories live in (`projects "~/repos"`). The session

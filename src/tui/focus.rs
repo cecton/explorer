@@ -1,16 +1,48 @@
-/// Focuses `window`: opens it after the focused column, or brings it there when it is open
-/// off screen (`push_window`), tells a terminal it lost or gained focus, and applies the grab
-/// rule. The stack may have changed, so the session is marked dirty.
+/// Focuses `window`: opens it beside the focused column on `state.open_side`, or brings it
+/// there when it is open off screen (`push_window`), tells a terminal it lost or gained
+/// focus, and applies the grab rule. The stack may have changed, so the session is marked
+/// dirty. Every window a key opens comes through here, so the backward keys only have to set
+/// the side.
 pub(crate) fn focus_window(
     state: &mut crate::tui::state::AppState,
     window: crate::tui::pane_manager::Window,
 ) {
     let old = state.pane_manager.focused_window();
-    state.pane_manager.push_window(window);
+    state.pane_manager.push_window(window, state.open_side);
     state.pane_manager.set_focus(window);
     notify_terminal_focus_change(state, old, Some(window));
     sync_terminal_grabbed(state);
     state.mark_session_dirty();
+}
+
+/// Runs `open` with windows opening before the focused column, then puts the side back: a
+/// Shift+Enter in a picker that ends up opening nothing must not leave the picker's later
+/// Enter opening on the left.
+pub(crate) fn open_before<R>(
+    state: &mut crate::tui::state::AppState,
+    open: impl FnOnce(&mut crate::tui::state::AppState) -> R,
+) -> R {
+    use crate::tui::pane_manager::Side;
+    let side = std::mem::replace(&mut state.open_side, Side::Before);
+    let result = open(state);
+    state.open_side = side;
+    result
+}
+
+/// Whether `event` is Shift+Enter, the key that opens before what Enter opens after.
+pub(crate) fn is_shift_enter(event: &r3bl_tui::InputEvent) -> bool {
+    use r3bl_tui::InputEvent;
+    use r3bl_tui::Key;
+    use r3bl_tui::KeyPress;
+    use r3bl_tui::ModifierKeysMask;
+    use r3bl_tui::SpecialKey;
+    matches!(
+        event,
+        InputEvent::Keyboard(KeyPress::WithModifiers {
+            key: Key::SpecialKey(SpecialKey::Enter),
+            mask,
+        }) if *mask == ModifierKeysMask::new().with_shift()
+    )
 }
 
 /// The focus half of a stack change the caller already made (`focus_along`,
@@ -167,6 +199,7 @@ fn notify_terminal_focus_change(
 mod tests {
     use super::*;
     use crate::loader::FileKey;
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
     use crate::tui::state::PreviewInput;
@@ -206,6 +239,24 @@ mod tests {
         state.pane_manager.set_focus(Window::Terminal(id));
         refocus(state, Some(Window::FilePreview(key)));
         state.terminal_grabbed = true;
+    }
+
+    #[test]
+    fn open_before_opens_on_the_left_of_the_focused_window_then_puts_the_side_back() {
+        let mut state = AppState::blank_for_test();
+        focus_window(&mut state, Window::Report(0));
+        open_before(&mut state, |state| focus_window(state, Window::Report(1)));
+        assert_eq!(
+            state.pane_manager.window_stack,
+            vec![Window::Report(1), Window::Report(0)]
+        );
+        assert_eq!(state.open_side, Side::After);
+
+        focus_window(&mut state, Window::Report(2));
+        assert_eq!(
+            state.pane_manager.window_stack,
+            vec![Window::Report(1), Window::Report(2), Window::Report(0)]
+        );
     }
 
     #[test]
@@ -310,7 +361,9 @@ mod tests {
         let mut state = AppState::blank_for_test();
         focus_window(&mut state, Window::Report(0));
         insert_terminal(&mut state, 0, 0);
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
 
         let old = state.pane_manager.focused_window();
         state.pane_manager.set_focus(Window::Terminal(0));
@@ -329,7 +382,9 @@ mod tests {
         let mut state = AppState::blank_for_test();
         focus_window(&mut state, Window::Report(0));
         insert_terminal(&mut state, 0, 0);
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
 
         let old = state.pane_manager.focused_window();
         state.pane_manager.set_focus(Window::Terminal(0));
@@ -342,7 +397,9 @@ mod tests {
         let mut scrolled = AppState::blank_for_test();
         focus_window(&mut scrolled, Window::Report(0));
         insert_terminal(&mut scrolled, 1, 4);
-        scrolled.pane_manager.push_window(Window::Terminal(1));
+        scrolled
+            .pane_manager
+            .push_window(Window::Terminal(1), Side::After);
         let old = scrolled.pane_manager.focused_window();
         scrolled.pane_manager.set_focus(Window::Terminal(1));
         focus_pointer(&mut scrolled, old);
@@ -359,8 +416,12 @@ mod tests {
         let mut state = AppState::blank_for_test();
         insert_terminal(&mut state, 0, 0);
         insert_terminal(&mut state, 1, 0);
-        state.pane_manager.push_window(Window::Terminal(1));
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(1), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
         // Focus arrived at terminal 1 the way Tab leaves it: focused, not grabbed.
         state.pane_manager.set_focus(Window::Terminal(1));
         refocus(&mut state, Some(Window::Terminal(0)));
@@ -385,8 +446,12 @@ mod tests {
         let mut state = AppState::blank_for_test();
         insert_terminal(&mut state, 0, 0);
         insert_terminal(&mut state, 1, 0);
-        state.pane_manager.push_window(Window::Terminal(1));
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(1), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
         state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
 
@@ -406,8 +471,12 @@ mod tests {
         let mut state = AppState::blank_for_test();
         insert_terminal(&mut state, 0, 0);
         insert_terminal(&mut state, 1, 0);
-        state.pane_manager.push_window(Window::Terminal(1));
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(1), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
         state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
 
@@ -432,8 +501,12 @@ mod tests {
         let mut state = AppState::blank_for_test();
         insert_terminal(&mut state, 0, 0);
         insert_terminal(&mut state, 1, 0);
-        state.pane_manager.push_window(Window::Terminal(1));
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(1), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
         state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
 
@@ -453,7 +526,9 @@ mod tests {
     fn closing_an_editor_terminal_restores_the_preview_it_replaced() {
         let mut state = AppState::blank_for_test();
         let key = FileKey(3);
-        state.pane_manager.push_window(Window::FilePreview(key));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
         open_editor_terminal(&mut state, 0, key);
         assert_eq!(
             state.pane_manager.focused_window(),
@@ -507,7 +582,9 @@ mod tests {
     fn close_window_of_an_editor_terminal_restores_its_preview() {
         let mut state = AppState::blank_for_test();
         let key = FileKey(5);
-        state.pane_manager.push_window(Window::FilePreview(key));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
         open_editor_terminal(&mut state, 2, key);
 
         close_window(&mut state, Window::Terminal(2));
@@ -531,7 +608,9 @@ mod tests {
     fn closing_a_diff_drops_the_commit_it_showed() {
         let mut state = AppState::blank_for_test();
         let id = [7u8; 20];
-        state.pane_manager.push_window(Window::CommitDiff(id));
+        state
+            .pane_manager
+            .push_window(Window::CommitDiff(id), Side::After);
         state.commit_diffs.begin(id);
 
         close_window(&mut state, Window::CommitDiff(id));

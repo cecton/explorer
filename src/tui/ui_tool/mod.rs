@@ -800,6 +800,7 @@ fn copied(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
     #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
     use r3bl_tui::*;
 
@@ -842,7 +843,7 @@ mod tests {
             Window::Terminal(2),
             Window::Terminal(1),
         ] {
-            state.pane_manager.push_window(window);
+            state.pane_manager.push_window(window, Side::After);
         }
         state.pane_manager.set_focus(Window::Terminal(1));
         state.terminal_grabbed = true;
@@ -950,7 +951,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            state.pane_manager.push_window(Window::Discussion(id));
+            state
+                .pane_manager
+                .push_window(Window::Discussion(id), Side::After);
         }
         let request = Request::parse(&serde_json::json!({"action": "windows"})).unwrap();
         let listed = request.answer(&snapshot(&state, None, &asking)).unwrap();
@@ -1163,7 +1166,9 @@ mod tests {
         for (count, left_out) in [(200, false), (201, true)] {
             let mut state = crate::tui::state::AppState::blank_for_test();
             state.terminal_panes.insert(5, terminal(&rows(count)));
-            state.pane_manager.push_window(Window::Terminal(5));
+            state
+                .pane_manager
+                .push_window(Window::Terminal(5), Side::After);
             let found = ask(
                 &state,
                 serde_json::json!({"action": "grep", "pattern": "^row"}),

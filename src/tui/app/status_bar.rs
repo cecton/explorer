@@ -159,15 +159,22 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
         (
             " Leader ".to_string(),
             Cow::Owned(format!(
-                "{}:Picker  {}:Session  {}:Term  {}:Cmd  {}:Theme  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Detach  {}:Quit  {}:Next/Prev  {}:Cancel",
+                "{}:Picker  {}:Session  {}:Term  {}:Cmd  {}:Git  {}:Chat  {}:Todo  {}:Favorite  {}:Model  {}:To back  {}:Close  {}:Detach  {}:Quit  {}:Next/Prev  {}:Cancel",
                 leader_label(state, Action::OpenWindowPicker),
                 leader_label(state, Action::OpenSessionPicker),
-                leader_label(state, Action::OpenTerminal),
+                state
+                    .keymap
+                    .leader_pair(Action::OpenTerminal, Action::OpenTerminalBefore),
                 leader_label(state, Action::OpenCommandLine),
-                leader_label(state, Action::OpenThemePicker),
-                leader_label(state, Action::OpenGitLog),
-                leader_label(state, Action::OpenConversations),
-                leader_label(state, Action::OpenTodo),
+                state
+                    .keymap
+                    .leader_pair(Action::OpenGitLog, Action::OpenGitLogBefore),
+                state
+                    .keymap
+                    .leader_pair(Action::OpenConversations, Action::OpenConversationsBefore),
+                state
+                    .keymap
+                    .leader_pair(Action::OpenTodo, Action::OpenTodoBefore),
                 leader_label(state, Action::ToggleFavorite),
                 leader_label(state, Action::OpenModelPicker),
                 leader_label(state, Action::SendToBack),
@@ -188,7 +195,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 }
                 Some(Window::FilePreview(_)) => "e:Edit  Bksp:Send to back  ::Command",
                 Some(Window::GitLog(_)) => {
-                    "Bksp:Send to back  Enter:Diff  /:Search  b:Branch  ?:Help  Esc:Clear search"
+                    "Bksp:Send to back  Enter:Diff  Shift+Enter:Diff before  /:Search  b:Branch  ?:Help  Esc:Clear search"
                 }
                 Some(Window::CommitDiff(id)) => {
                     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
@@ -229,7 +236,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                     "d:Delete the comment  any other key:Cancel"
                 }
                 Some(Window::Todo(_)) => {
-                    "Bksp:Send to back  Up/Down:Block  Enter:Open  e:Edit  c:Comment  d d:Delete  n,N:New  Esc:Close"
+                    "Bksp:Send to back  Up/Down:Block  Enter:Open  Shift+Enter:Open before  e:Edit  c:Comment  d d:Delete  n,N:New sub-item  Esc:Close"
                 }
                 Some(Window::Terminal(_)) if !state.terminal_grabbed => {
                     "Bksp:Send to back  Enter:grab"
@@ -345,8 +352,12 @@ fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String
     use crate::tui::state::TreeMode;
     if state.leader_active {
         use crate::tui::keymap::Action;
-        let chat = leader_label(state, Action::OpenConversations);
-        let todo = leader_label(state, Action::OpenTodo);
+        let chat = state
+            .keymap
+            .leader_pair(Action::OpenConversations, Action::OpenConversationsBefore);
+        let todo = state
+            .keymap
+            .leader_pair(Action::OpenTodo, Action::OpenTodoBefore);
         // Each chord toggles its own list, so the one of the mode in front is the close.
         return Some(match state.tree_mode {
             TreeMode::Conversations => {
@@ -399,12 +410,12 @@ mod tests {
         state.leader_active = true;
         assert_eq!(
             conversation_tree_alert(&state),
-            Some("c:Close  t:Todo  any other key:Cancel".to_string())
+            Some("c/C:Close  t/T:Todo  any other key:Cancel".to_string())
         );
         state.tree_mode = TreeMode::Todo;
         assert_eq!(
             conversation_tree_alert(&state),
-            Some("c:Chat  t:Close  any other key:Cancel".to_string())
+            Some("c/C:Chat  t/T:Close  any other key:Cancel".to_string())
         );
     }
 

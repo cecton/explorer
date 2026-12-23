@@ -252,16 +252,21 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     Self::open_todo(state, row.id.clone());
                 }
             }
-            InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::Character('n'),
-            }) => Self::new_todo(state, None),
-            InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::Character('N'),
-            }) => {
+            event if crate::tui::focus::is_shift_enter(event) => {
                 if let Some(row) = current {
-                    Self::new_todo(state, Some(row.id.clone()));
+                    crate::tui::focus::open_before(state, |state| {
+                        Self::open_todo(state, row.id.clone());
+                    });
                 }
             }
+            // Sub-items are written from the parent's own window, where the parent is the item
+            // shown rather than whichever row the cursor happens to be on.
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('n'),
+            }) => Self::new_todo(state),
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('N'),
+            }) => crate::tui::focus::open_before(state, Self::new_todo),
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('i'),
             }) => {
@@ -370,9 +375,9 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         EventPropagation::ConsumedRender
     }
 
-    fn new_todo(state: &mut crate::tui::state::AppState, parent: Option<crate::todo::TodoId>) {
+    fn new_todo(state: &mut crate::tui::state::AppState) {
         crate::tui::modal::conversation_tree::close(state);
-        crate::tui::panes::todo::TodoComponent::open_draft(state, parent);
+        crate::tui::panes::todo::TodoComponent::open_draft(state, None);
     }
 
     fn open_todo(state: &mut crate::tui::state::AppState, id: crate::todo::TodoId) {
@@ -609,24 +614,33 @@ mod tests {
     }
 
     #[test]
-    fn n_and_capital_n_open_a_draft_window_for_a_root_and_for_a_child() {
+    fn n_and_capital_n_open_a_top_level_draft_after_and_before_the_focused_window() {
         use crate::tui::pane_manager::Window;
-        let (_tmp, mut state, mut component, ids) =
+        let (_tmp, mut state, mut component, _ids) =
             panel(&[("item", None, Status::Todo, Priority::P2)]);
         open_panel(&mut state);
         send(&mut state, &mut component, character('n'));
         assert_eq!(state.modal, None);
-        let Some(Window::Todo(root)) = state.pane_manager.focused_window() else {
+        let Some(Window::Todo(after)) = state.pane_manager.focused_window() else {
             panic!("a draft window is focused");
         };
-        assert_eq!(state.todo_drafts[&root].parent, None);
+        assert_eq!(state.todo_drafts[&after].parent, None);
 
         open_panel(&mut state);
         send(&mut state, &mut component, character('N'));
-        let Some(Window::Todo(child)) = state.pane_manager.focused_window() else {
+        let Some(Window::Todo(before)) = state.pane_manager.focused_window() else {
             panic!("a draft window is focused");
         };
-        assert_eq!(state.todo_drafts[&child].parent.as_ref(), Some(&ids[0]));
+        assert_eq!(
+            state.todo_drafts[&before].parent, None,
+            "the selected row is not taken as a parent"
+        );
+        let stack = &state.pane_manager.window_stack;
+        let at = |id| stack.iter().position(|w| *w == Window::Todo(id));
+        assert!(
+            at(before) < at(after),
+            "N opens before the focused window: {stack:?}"
+        );
     }
 
     #[test]

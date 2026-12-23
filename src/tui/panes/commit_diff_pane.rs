@@ -1475,6 +1475,7 @@ fn indent_for(width: usize, indent: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
 
     fn theme() -> crate::tui::theme::HelixTheme {
         crate::tui::theme::HelixTheme::from_name("adwaita-light").expect("bundled theme")
@@ -1731,7 +1732,9 @@ mod tests {
         use crate::tui::state::CommitDiff;
         let id = [7u8; 20];
         let mut state = AppState::blank_for_test();
-        state.pane_manager.push_window(Window::CommitDiff(id));
+        state
+            .pane_manager
+            .push_window(Window::CommitDiff(id), Side::After);
         state.pane_manager.set_focus(Window::CommitDiff(id));
         state.commit_diffs.finish(
             id,

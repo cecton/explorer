@@ -41,7 +41,7 @@ struct CommandRun<'a> {
 }
 
 /// Every command the line runs, in the order the palette lists it.
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 13] = [
     Command {
         name: crate::tui::after_agents::NAME,
         argument: "[shell command]",
@@ -112,6 +112,13 @@ const COMMANDS: [Command; 12] = [
         description: "read the repository for instructions aimed at an agent",
         forceable: false,
         run: run_scan,
+    },
+    Command {
+        name: "theme",
+        argument: "",
+        description: "choose the color theme",
+        forceable: false,
+        run: run_theme,
     },
     Command {
         name: "trust",
@@ -1076,6 +1083,12 @@ fn run_scan(run: &mut CommandRun<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// The picker is a modal of its own, so it outlives the line closing behind it.
+fn run_theme(run: &mut CommandRun<'_>) -> Result<(), String> {
+    crate::tui::modal::theme_picker::open(run.state);
+    Ok(())
+}
+
 fn run_trust(run: &mut CommandRun<'_>) -> Result<(), String> {
     set_trust(run.state, true)?;
     // Trusting is what lets the flake load, and the daemon reads the flag only when it starts
@@ -1940,6 +1953,7 @@ mod tests {
                 "mcp",
                 "restart",
                 "scan",
+                "theme",
                 "trust",
                 "untrust",
                 "notify",
@@ -1949,7 +1963,7 @@ mod tests {
         );
         assert_eq!(names("a"), ["after-agents", "alias", "all-features"]);
         assert_eq!(names("m"), ["mcp"]);
-        assert_eq!(names("t"), ["trust"]);
+        assert_eq!(names("t"), ["theme", "trust"]);
         assert_eq!(names("c"), ["ci"]);
         assert_eq!(names("n"), ["notify"]);
         assert_eq!(names("p"), ["poweroff"]);
@@ -1994,7 +2008,7 @@ mod tests {
         assert_eq!(completed("", 4), "env ");
         assert_eq!(completed("", 6), "highlight ");
         assert_eq!(completed("", 7), "mcp ");
-        assert_eq!(completed("", 12), "notify ");
+        assert_eq!(completed("", 13), "notify ");
         assert_eq!(completed("al", 0), "alias ");
         assert_eq!(completed("sc", 0), "scan");
         assert_eq!(completed("un", 0), "untrust");
@@ -2020,15 +2034,15 @@ mod tests {
     fn moving_the_highlight_wraps_over_commands_and_aliases() {
         let state = state_with_aliases();
         let entries = palette_entries("", &state).len();
-        assert_eq!(entries, 15);
+        assert_eq!(entries, 16);
         let mut line = CommandLine::new(None);
         assert!(line.move_selection(true, entries));
         assert_eq!(line.selected, 1);
-        line.selected = 14;
+        line.selected = 15;
         assert!(line.move_selection(true, entries));
         assert_eq!(line.selected, 0);
         assert!(line.move_selection(false, entries));
-        assert_eq!(line.selected, 14);
+        assert_eq!(line.selected, 15);
         assert!(!line.move_selection(true, palette_entries("nothing", &state).len()));
     }
 

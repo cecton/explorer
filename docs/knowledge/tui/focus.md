@@ -1,10 +1,12 @@
 ---
 title: Focus and the terminal grab rule
 summary: Who has the keyboard: the grab rule for terminals, why focus arrival never grabs, and what closing a window tears down.
-refs: src/tui/focus.rs, focus_window, refocus, close_window, close_terminal, focus_along, push_window, replace_window, set_focus, send_to_back, src/tui/pane_manager.rs
+refs: src/tui/focus.rs, focus_window, open_before, is_shift_enter, refocus, close_window, close_terminal, focus_along, push_window, replace_window, set_focus, send_to_back, src/tui/pane_manager.rs, src/tui/panes/terminal/spawn.rs, src/tui/app/input.rs
 ---
 
-`src/tui/focus.rs` decides which window has the keyboard; the grab rule lives here. `focus_window` places a new window after the focused column, or brings an open one there when the view does not show it (`PaneManager::push_window`, see `tui/windows`), focuses it through `set_focus`, notifies terminals of focus loss or gain, grabs a terminal unless scrolled back, and marks the session dirty. A terminal is also grabbed by pointing at it, `Enter` or `q` when scrolled back, the grab action, the window picker, scrolling back to the bottom, and when just spawned.
+`src/tui/focus.rs` decides which window has the keyboard; the grab rule lives here. `focus_window` places a new window beside the focused column, on the side `AppState::open_side` names, or brings an open one there when the view does not show it (`PaneManager::push_window`, see `tui/windows`), focuses it through `set_focus`, notifies terminals of focus loss or gain, grabs a terminal unless scrolled back, and marks the session dirty. A terminal is also grabbed by pointing at it, `Enter` or `q` when scrolled back, the grab action, the window picker, scrolling back to the bottom, and when just spawned.
+
+Every window a key opens goes through `focus_window`, the leader terminal too: `panes/terminal/spawn.rs` only keeps its own path for a terminal that takes a file preview's place (`replace_window`). So the "open before" keys only set the side. The leader twins (`G`, `C`, `T`, Shift+Enter) set `open_side` to `Before`, and `app/input.rs::handle` puts it back to `After` after every event once no modal is open: a picker or the panel opened backward keeps it until the picker closes, while a side left set would open the next unrelated window (a diff, an agent's report) on the left. Inside a pane or a picker, Shift+Enter (`is_shift_enter`) and the panel's `N` run the forward code under `open_before`, which restores the side afterwards, so a key that opened nothing leaves the picker as it was.
 
 `PaneManager`'s focused window is private: read it with `focused_window()`, change it through `set_focus` or the stack operations, so the return-on-close target never outlives a focus move or its pane.
 

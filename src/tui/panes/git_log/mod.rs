@@ -127,9 +127,35 @@ impl GitLogPaneComponent {
         }
     }
 
+    /// Opens a new git log window on the checked-out branch. A log of the branch holds its
+    /// history when HEAD moves off it; a detached HEAD has no branch to hold on to, so its
+    /// log follows HEAD instead and shows the commits made there.
+    pub(crate) fn open_head(
+        state: &mut crate::tui::state::AppState,
+        main_tx: crate::signal::MainTx,
+    ) {
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::GitLogWindowState;
+        use crate::tui::state::LogSource;
+        let source = match state.repo.as_ref().and_then(crate::git::head_branch) {
+            Some(branch) => LogSource::Branch(branch),
+            None => LogSource::Head,
+        };
+        let id = state.next_id();
+        state.git_logs.insert(
+            id,
+            GitLogWindowState {
+                source: source.clone(),
+                ..Default::default()
+            },
+        );
+        crate::tui::focus::focus_window(state, Window::GitLog(id));
+        Self::reload_log(state.repo.clone(), main_tx, id, &source);
+    }
+
     /// Opens a git log window showing the history starting at `hash`: a new one, unless a
     /// window already sits on that exact commit, which is focused and, when the view does not
-    /// show it, brought after the focused column with its content untouched.
+    /// show it, brought beside the focused column with its content untouched.
     pub(crate) fn open_log_at_commit(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
@@ -548,6 +574,7 @@ impl GitLogPaneComponent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
     use crate::tui::panes::git_log::header::HeaderRow;
     use crate::tui::panes::git_log::test_support::*;
     use crate::tui::test_support::frame_box;
@@ -577,7 +604,9 @@ mod tests {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         // The log has to point at the commit whose header the test loads.
         let mut win = window_of(&["feat: one"]);
@@ -843,7 +872,9 @@ mod tests {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         state.git_logs.insert(0, two_named_commits());
         state.commit_headers.finish(
@@ -906,7 +937,9 @@ mod tests {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         state.git_logs.insert(0, two_named_commits());
         let mut global = crate::tui::test_support::global_data(state);
@@ -970,7 +1003,9 @@ mod tests {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         state.git_logs.insert(0, two_named_commits());
         let mut global = crate::tui::test_support::global_data(state);
@@ -1257,7 +1292,9 @@ mod tests {
     async fn erasing_the_query_keeps_the_commit_of_the_selection() {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         let win = two_named_commits();
         state.git_logs.insert(
@@ -1311,7 +1348,9 @@ mod tests {
     async fn a_cursor_key_in_the_query_keeps_the_selection_off_the_top() {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::blank_for_test();
-        state.pane_manager.push_window(Window::GitLog(0));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(0), Side::After);
         state.pane_manager.set_focus(Window::GitLog(0));
         let win = two_named_commits();
         state.git_logs.insert(
@@ -1362,10 +1401,18 @@ mod tests {
             pane_manager: PaneManager::new(),
             ..Default::default()
         };
-        state.pane_manager.push_window(Window::GitLog(7));
-        state.pane_manager.push_window(Window::GitLog(3));
-        state.pane_manager.push_window(Window::Report(0));
-        state.pane_manager.push_window(Window::Discussion(5));
+        state
+            .pane_manager
+            .push_window(Window::GitLog(7), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::GitLog(3), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Report(0), Side::After);
+        state
+            .pane_manager
+            .push_window(Window::Discussion(5), Side::After);
         let named: Vec<Option<usize>> = (0..4)
             .map(|slot| GitLogPaneComponent::new(pane_id(slot)).window_id(&state))
             .collect();

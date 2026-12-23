@@ -501,17 +501,28 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                     Self::item_shortcut(state, id, key);
                     return Ok(EventPropagation::ConsumedRender);
                 }
+                // New top-level items are written from the panel: here the shown item is the
+                // parent, so both keys write a sub-item, after or before this window.
                 InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::Character('n'),
                 }) => {
-                    Self::open_draft(state, None);
+                    if let Some(parent) =
+                        state.todo_windows.get(&id).map(|shown| shown.todo.clone())
+                    {
+                        Self::open_draft(state, Some(parent));
+                    }
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::Character('N'),
                 }) => {
-                    let parent = state.todo_windows.get(&id).map(|shown| shown.todo.clone());
-                    Self::open_draft(state, parent);
+                    if let Some(parent) =
+                        state.todo_windows.get(&id).map(|shown| shown.todo.clone())
+                    {
+                        crate::tui::focus::open_before(state, |state| {
+                            Self::open_draft(state, Some(parent))
+                        });
+                    }
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
@@ -552,6 +563,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                     key: Key::SpecialKey(SpecialKey::Enter),
                 }) => {
                     Self::open_block(state, main_tx, id);
+                    return Ok(EventPropagation::ConsumedRender);
+                }
+                event if crate::tui::focus::is_shift_enter(&event) => {
+                    crate::tui::focus::open_before(state, |state| {
+                        Self::open_block(state, main_tx, id);
+                    });
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Mouse(
@@ -2161,6 +2178,37 @@ mod edit_tests {
             .get(&todo)
             .map(|highlights| highlights.part(TodoPart::Title).to_vec());
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn n_and_capital_n_write_a_sub_item_after_and_before_the_window() {
+        use crate::tui::pane_manager::Window;
+        let f = fixture();
+        let (todo, id) = (f.todo.clone(), f.id);
+        let (_dir, mut component, mut global_data) = handled(f);
+        let draft_beside = |global_data: &crate::tui::test_support::GlobalDataForTests| {
+            let stack = &global_data.state.pane_manager.window_stack;
+            let at = |window| stack.iter().position(|w| *w == window);
+            let Some(Window::Todo(draft)) = global_data.state.pane_manager.focused_window() else {
+                panic!("a draft window is focused");
+            };
+            assert_eq!(
+                global_data.state.todo_drafts[&draft].parent.as_ref(),
+                Some(&todo)
+            );
+            at(Window::Todo(draft)) > at(Window::Todo(id))
+        };
+
+        // The component finds its window by the slot it is drawn in.
+        let surface = vp_width(200) + vp_height(24);
+        global_data.state.pane_manager.relayout(surface);
+        send(&mut component, &mut global_data, key(Key::Character('n')));
+        assert!(draft_beside(&global_data), "n writes it after the window");
+
+        global_data.state.pane_manager.set_focus(Window::Todo(id));
+        global_data.state.pane_manager.relayout(surface);
+        send(&mut component, &mut global_data, key(Key::Character('N')));
+        assert!(!draft_beside(&global_data), "N writes it before the window");
     }
 
     #[test]

@@ -1013,6 +1013,7 @@ pub(crate) fn content_loaded(
 mod tests {
     use super::*;
     use crate::tui::document::locate;
+    use crate::tui::pane_manager::Side;
     use crate::tui::panes::discussion::document::DocLine;
     use crate::tui::panes::discussion::document::part_text;
     use crate::tui::panes::discussion::launch::Launch;
@@ -2996,7 +2997,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        state.pane_manager.push_window(Window::Discussion(0));
+        state
+            .pane_manager
+            .push_window(Window::Discussion(0), Side::After);
         let mut global_data = crate::tui::test_support::global_data(state);
         let frame = frame_box(40, 20);
         let mut component = DiscussionComponent::new(crate::tui::pane_component::pane_id(0));
@@ -3055,7 +3058,9 @@ mod tests {
                 },
             );
         }
-        state.pane_manager.push_window(Window::Discussion(0));
+        state
+            .pane_manager
+            .push_window(Window::Discussion(0), Side::After);
         let mut global_data = crate::tui::test_support::global_data(state);
         let frame = frame_box(40, 12);
         let render = |component: &mut DiscussionComponent,
@@ -3086,7 +3091,7 @@ mod tests {
         global_data
             .state
             .pane_manager
-            .push_window(Window::Discussion(1));
+            .push_window(Window::Discussion(1), Side::After);
         assert_eq!(
             global_data.state.pane_manager.slot_window(1),
             Some(Window::Discussion(0))

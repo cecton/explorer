@@ -231,11 +231,24 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     Self::open_row(state, main_tx, &row.target);
                 }
             }
+            event if crate::tui::focus::is_shift_enter(event) => {
+                if let Some(row) = rows.get(index) {
+                    crate::tui::focus::open_before(state, |state| {
+                        Self::open_row(state, main_tx, &row.target);
+                    });
+                }
+            }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('n'),
             }) => {
                 crate::tui::modal::conversation_tree::close(state);
                 DiscussionComponent::open_new_root(state);
+            }
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('N'),
+            }) => {
+                crate::tui::modal::conversation_tree::close(state);
+                crate::tui::focus::open_before(state, DiscussionComponent::open_new_root);
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('m'),

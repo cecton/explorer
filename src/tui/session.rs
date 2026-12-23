@@ -759,6 +759,7 @@ pub fn saved_roots() -> std::collections::BTreeSet<camino::Utf8PathBuf> {
 mod tests {
     use super::*;
     use crate::loader::FileKey;
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::{PaneSize, Window, WindowState};
     use crate::tui::state::TerminalPane;
     use crate::util::test_support::temp_root;
@@ -1057,7 +1058,7 @@ mod tests {
         for key in 0..3 {
             state
                 .pane_manager
-                .push_window(Window::FilePreview(FileKey(key)));
+                .push_window(Window::FilePreview(FileKey(key)), Side::After);
         }
         state.pane_manager.restore_view_start(2);
 
@@ -1778,7 +1779,7 @@ mod tests {
         let mut state = AppState::for_test_with_files(vec![loaded], root.clone());
         state
             .pane_manager
-            .push_window(Window::FilePreview(FileKey(0)));
+            .push_window(Window::FilePreview(FileKey(0)), Side::After);
 
         save_session(&state).unwrap();
 

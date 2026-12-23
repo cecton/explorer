@@ -47,6 +47,10 @@ pub fn handle(
             open_selected(state);
             return;
         }
+        event if crate::tui::focus::is_shift_enter(event) => {
+            crate::tui::focus::open_before(state, open_selected);
+            return;
+        }
         InputEvent::Keyboard(KeyPress::WithModifiers {
             key: Key::Character('x'),
             mask:

@@ -43,6 +43,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
         use crate::tui::panes::git_log::actions::LogAction;
         use crate::tui::panes::git_log::list::Follow;
         let mut run: Option<LogAction> = None;
+        let mut before = false;
         // The field a click copied, or the ref run beside the hash it took a name from:
         // both worked out before the window is borrowed mutably.
         let mut copied = None;
@@ -117,6 +118,10 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => {
                 run = Some(LogAction::Diff);
+            }
+            event if crate::tui::focus::is_shift_enter(event) && !win.search_active => {
+                run = Some(LogAction::Diff);
+                before = true;
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Up),
@@ -367,14 +372,21 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .map_or_else(crate::tui::state::LogSource::default, |win| {
                     win.source.clone()
                 });
-            let notice = crate::tui::panes::git_log::actions::run_action(
-                state,
-                main_tx.clone(),
-                action,
-                selected,
-                &source,
-                window_id,
-            );
+            let run_action = |state: &mut crate::tui::state::AppState| {
+                crate::tui::panes::git_log::actions::run_action(
+                    state,
+                    main_tx.clone(),
+                    action,
+                    selected,
+                    &source,
+                    window_id,
+                )
+            };
+            let notice = if before {
+                crate::tui::focus::open_before(state, run_action)
+            } else {
+                run_action(state)
+            };
             if let Some(win) = state.git_logs.get_mut(&window_id) {
                 win.notice = notice.map(|text| (text, std::time::Instant::now()));
             }

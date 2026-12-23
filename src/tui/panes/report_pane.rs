@@ -278,6 +278,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
     use crate::tui::test_support::frame_box;
     use crate::tui::test_support::key;
 
@@ -525,7 +526,7 @@ mod tests {
         global_data
             .state
             .pane_manager
-            .push_window(Window::Discussion(other));
+            .push_window(Window::Discussion(other), Side::After);
         global_data
             .state
             .pane_manager

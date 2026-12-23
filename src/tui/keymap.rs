@@ -19,10 +19,13 @@ pub enum Action {
     FocusPrev,
     OpenWindowPicker,
     OpenTerminal,
-    OpenThemePicker,
+    OpenTerminalBefore,
     OpenGitLog,
+    OpenGitLogBefore,
     OpenConversations,
+    OpenConversationsBefore,
     OpenTodo,
+    OpenTodoBefore,
     ToggleFavorite,
     OpenModelPicker,
     OpenSessionPicker,
@@ -47,10 +50,13 @@ impl Action {
             "focus-prev" => Action::FocusPrev,
             "open-window-picker" => Action::OpenWindowPicker,
             "open-terminal" => Action::OpenTerminal,
-            "open-theme-picker" => Action::OpenThemePicker,
+            "open-terminal-before" => Action::OpenTerminalBefore,
             "open-git-log" => Action::OpenGitLog,
+            "open-git-log-before" => Action::OpenGitLogBefore,
             "open-conversations" => Action::OpenConversations,
+            "open-conversations-before" => Action::OpenConversationsBefore,
             "open-todo" => Action::OpenTodo,
+            "open-todo-before" => Action::OpenTodoBefore,
             "toggle-favorite" => Action::ToggleFavorite,
             "open-model-picker" => Action::OpenModelPicker,
             "open-session-picker" => Action::OpenSessionPicker,
@@ -89,10 +95,13 @@ impl Default for Keymap {
             leader: vec![
                 (plain_char(' '), Action::OpenWindowPicker),
                 (plain_special(SpecialKey::Enter), Action::OpenTerminal),
-                (plain_char('T'), Action::OpenThemePicker),
+                (shift_special(SpecialKey::Enter), Action::OpenTerminalBefore),
                 (plain_char('g'), Action::OpenGitLog),
+                (plain_char('G'), Action::OpenGitLogBefore),
                 (plain_char('c'), Action::OpenConversations),
+                (plain_char('C'), Action::OpenConversationsBefore),
                 (plain_char('t'), Action::OpenTodo),
+                (plain_char('T'), Action::OpenTodoBefore),
                 (plain_char('f'), Action::ToggleFavorite),
                 (plain_char('m'), Action::OpenModelPicker),
                 (plain_char('s'), Action::OpenSessionPicker),
@@ -295,6 +304,13 @@ fn plain_special(sk: SpecialKey) -> KeyPress {
     }
 }
 
+fn shift_special(sk: SpecialKey) -> KeyPress {
+    KeyPress::WithModifiers {
+        key: Key::SpecialKey(sk),
+        mask: ModifierKeysMask::new().with_shift(),
+    }
+}
+
 fn ctrl_special(sk: SpecialKey) -> KeyPress {
     KeyPress::WithModifiers {
         key: Key::SpecialKey(sk),
@@ -347,8 +363,20 @@ mod tests {
         );
         assert_eq!(km.leader_action(&plain_char('t')), Some(Action::OpenTodo));
         assert_eq!(
+            km.leader_action(&plain_char('G')),
+            Some(Action::OpenGitLogBefore)
+        );
+        assert_eq!(
+            km.leader_action(&shift_special(SpecialKey::Enter)),
+            Some(Action::OpenTerminalBefore)
+        );
+        assert_eq!(
+            km.leader_action(&plain_char('C')),
+            Some(Action::OpenConversationsBefore)
+        );
+        assert_eq!(
             km.leader_action(&plain_char('T')),
-            Some(Action::OpenThemePicker)
+            Some(Action::OpenTodoBefore)
         );
         // Pressing the leader key inside leader mode grabs the terminal.
         assert_eq!(km.leader_action(&km.leader_key), Some(Action::GrabTerminal));

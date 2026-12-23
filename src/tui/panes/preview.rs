@@ -2191,6 +2191,7 @@ mod paint_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
 
     /// A match is centred by screen rows: wrapped lines above it take their full height.
     #[test]
@@ -2255,7 +2256,9 @@ mod tests {
         let file = crate::loader::LoadedFile::load(path).unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
-        state.pane_manager.push_window(Window::FilePreview(key));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
         state.preview_mut(key).highlights.lines = vec![(3, 5).into(), (9, 9).into()];
         let component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         (dir, component, state)
@@ -2289,7 +2292,9 @@ mod tests {
         let file = crate::loader::LoadedFile::load(path).unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
-        state.pane_manager.push_window(Window::FilePreview(key));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
         let mut component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         // A one-digit gutter and a gap, then 6 columns: 3 wide chars a row.
         let content_start = 1 + GUTTER_GAP.len();
@@ -2324,7 +2329,9 @@ mod tests {
         let file = crate::loader::LoadedFile::load(path).unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
-        state.pane_manager.push_window(Window::FilePreview(key));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
         let mut component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         let content_start = 1 + GUTTER_GAP.len();
         component.content_col_count = content_start + 5;
@@ -2414,7 +2421,9 @@ mod tests {
             camino::Utf8PathBuf::from("/tmp/nowhere"),
         );
         let (a, b) = (FileKey(0), FileKey(1));
-        state.pane_manager.push_window(Window::FilePreview(a));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(a), Side::After);
         let mut first_slot = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         let second_slot = FilePreviewComponent::new(crate::tui::pane_component::pane_id(1));
 
@@ -2430,7 +2439,9 @@ mod tests {
         let error = slot_title(&first_slot, &state).unwrap();
         assert!(error.starts_with("bad regex"), "{error}");
 
-        state.pane_manager.push_window(Window::FilePreview(b));
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(b), Side::After);
         let title = slot_title(&first_slot, &state).unwrap();
         assert!(title.ends_with("b.txt"), "{title}");
         assert_eq!(slot_title(&second_slot, &state), Some(error));
@@ -2471,7 +2482,7 @@ mod tests {
         use crate::tui::pane_manager::{PaneManager, Window};
         let window = Window::FilePreview(crate::loader::FileKey(0));
         let mut manager = PaneManager::new();
-        manager.push_window(window);
+        manager.push_window(window, Side::After);
         manager.set_window_page_size(&window, page_size);
         manager.set_window_scroll_max(
             &window,
@@ -2516,6 +2527,7 @@ mod tests {
 mod mouse_tests {
     use super::*;
     use crate::loader::FileKey;
+    use crate::tui::pane_manager::Side;
     use crate::tui::selection::SelPoint;
 
     type Data = GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>;
@@ -2537,7 +2549,7 @@ mod mouse_tests {
         let mut state = AppState::for_test_with_files(vec![file], root);
         state
             .pane_manager
-            .push_window(Window::FilePreview(FileKey(0)));
+            .push_window(Window::FilePreview(FileKey(0)), Side::After);
         let mut component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         component.content_col_count = 60;
         component.content_row_count = 10;
@@ -3003,6 +3015,7 @@ mod markdown_tests {
     use super::*;
     use crate::loader::FileKey;
     use crate::tui::file_highlights::TextMark;
+    use crate::tui::pane_manager::Side;
     use crate::tui::state::PreviewView;
 
     type Data = GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>;
@@ -3021,7 +3034,7 @@ mod markdown_tests {
         let mut state = AppState::for_test_with_files(vec![file], root);
         state
             .pane_manager
-            .push_window(Window::FilePreview(FileKey(0)));
+            .push_window(Window::FilePreview(FileKey(0)), Side::After);
         let component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         (dir, component, crate::tui::test_support::global_data(state))
     }

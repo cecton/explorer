@@ -43,7 +43,7 @@ impl Modal {
         }
     }
 
-    pub const TODO_HINT: &'static str = "Esc:Close  Tab:Conversations  Enter:Open  /:Search  n:New  i:Investigate  s:Status  p:Priority";
+    pub const TODO_HINT: &'static str = "Esc:Close  Tab:Conversations  Enter:Open  Shift+Enter:Open before  /:Search  n,N:New item  i:Investigate  s:Status  p:Priority";
     pub const TODO_CHOICE_HINT: &'static str = "Esc:Cancel  Up,Down:Choose  Enter:Next";
     pub const TODO_REASON_HINT: &'static str = "Esc:Cancel  Enter:Save";
 
@@ -51,13 +51,15 @@ impl Modal {
     /// this is the whole of what the bar says while one is open.
     pub fn hint(&self) -> &'static str {
         match self {
-            Modal::WindowPicker => "Esc:Close  Enter:Open  Ctrl+X:Close window",
+            Modal::WindowPicker => {
+                "Esc:Close  Enter:Open  Shift+Enter:Open before  Ctrl+X:Close window"
+            }
             Modal::ThemePicker => "Esc:Cancel  Tab:Dark/Light  Enter:Save",
             Modal::ModelPicker(_) => "Esc:Cancel  Tab:Effort  Enter:Choose",
             Modal::BranchPicker(_) => "Esc:Cancel  Enter:Show",
             Modal::SessionPicker => "Esc:Cancel  Enter:Switch  Ctrl+X twice:End session",
             Modal::ConversationTree => {
-                "Esc:Close  Tab:Todo  Enter:Open  /:Search  n:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
+                "Esc:Close  Tab:Todo  Enter:Open  Shift+Enter:Open before  /:Search  n,N:New  m:Other model  e:Edit  c:Commits  f:Favorite  dd:Delete  u:Take back"
             }
         }
     }

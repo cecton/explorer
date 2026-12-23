@@ -582,6 +582,7 @@ pub(crate) fn pane_slot(id: FlexBoxId) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
 
     #[test]
     fn a_pane_slot_and_its_id_map_back_to_each_other() {
@@ -619,7 +620,7 @@ mod tests {
                 camino::Utf8PathBuf::from("/tmp/nowhere"),
             );
             let window = Window::FilePreview(FileKey(0));
-            state.pane_manager.push_window(window);
+            state.pane_manager.push_window(window, Side::After);
             state.pane_manager.set_focus(window);
             let size = vp_width(80) + vp_height(24);
             state.pane_manager.relayout(size);
@@ -695,7 +696,7 @@ mod tests {
         let mut state =
             AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
         let window = Window::FilePreview(FileKey(0));
-        state.pane_manager.push_window(window);
+        state.pane_manager.push_window(window, Side::After);
         state.pane_manager.set_focus(window);
         assert!(state.shows_markdown(FileKey(0)));
         let size = vp_width(80) + vp_height(24);
@@ -769,7 +770,9 @@ mod tests {
         state
             .terminal_panes
             .insert(0, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
-        state.pane_manager.push_window(Window::Terminal(0));
+        state
+            .pane_manager
+            .push_window(Window::Terminal(0), Side::After);
         state.pane_manager.set_focus(Window::Terminal(0));
         state.terminal_grabbed = true;
         let size = vp_width(80) + vp_height(24);
@@ -824,7 +827,9 @@ mod tests {
             let id = 0;
             let commit = [7u8; 20];
             let mut state = AppState::blank_for_test();
-            state.pane_manager.push_window(Window::GitLog(id));
+            state
+                .pane_manager
+                .push_window(Window::GitLog(id), Side::After);
             state.pane_manager.set_focus(Window::GitLog(id));
             let win = GitLogWindowState {
                 list: Some(std::sync::Arc::new(crate::git::LogHistory {
@@ -1022,7 +1027,7 @@ mod tests {
             AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
         let (left, right) = (Window::FilePreview(FileKey(0)), Window::Report(0));
         for window in [right, left].iter() {
-            state.pane_manager.push_window(*window);
+            state.pane_manager.push_window(*window, Side::After);
         }
         state.pane_manager.set_focus(left);
         let size = vp_width(80) + vp_height(24);

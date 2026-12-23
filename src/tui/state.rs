@@ -861,6 +861,10 @@ pub struct AppState {
     /// Window whose input holds the mouse selection in progress.
     pub input_drag: Option<crate::tui::pane_manager::Window>,
     pub terminal_grabbed: bool,
+    /// The side of the focused column `focus::focus_window` opens windows on. A backward
+    /// key sets it to `Before` for the event it handles, and for the picker it opens until
+    /// that picker closes: the window opens later, when a row is chosen.
+    pub open_side: crate::tui::pane_manager::Side,
     pub text_selection: Option<crate::tui::selection::TextSelection>,
     pub session_dirty: bool,
     /// Whether the worktree has uncommitted changes and whether HEAD is detached,

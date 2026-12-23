@@ -134,6 +134,7 @@ fn render_panes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
 
     /// On 300 columns, three columns of panes are 100 wide: each paints where `relayout`
@@ -156,7 +157,7 @@ mod tests {
         for key in 0..3 {
             state
                 .pane_manager
-                .push_window(Window::FilePreview(FileKey(key)));
+                .push_window(Window::FilePreview(FileKey(key)), Side::After);
         }
         let size = vp_width(300) + vp_height(24);
         state.pane_manager.relayout(size);

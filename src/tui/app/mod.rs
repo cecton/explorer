@@ -177,10 +177,13 @@ mod scroll_tests {
     /// the one focus lands on is drawn, and the ends of the stack stop it.
     #[test]
     fn tab_walks_the_whole_stack_and_scrolls_the_view() {
+        use crate::tui::pane_manager::Side;
         use crate::tui::test_support::key;
         let mut state = AppState::blank_for_test();
         for id in 0..6 {
-            state.pane_manager.push_window(Window::Terminal(id));
+            state
+                .pane_manager
+                .push_window(Window::Terminal(id), Side::After);
             state
                 .pane_manager
                 .window_states

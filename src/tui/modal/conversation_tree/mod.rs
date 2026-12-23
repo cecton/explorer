@@ -423,8 +423,9 @@ pub(crate) fn close(state: &mut crate::tui::state::AppState) {
 /// panel's chords it is — `None` for the leader key alone, for a key bound to anything else,
 /// and for a leader press with nothing after it yet.
 ///
-/// The two chords are those of [`crate::tui::keymap::Action::OpenConversations`] and
-/// [`crate::tui::keymap::Action::OpenTodo`], so each key reaches its own list. A leader press
+/// The chords are those of [`crate::tui::keymap::Action::OpenConversations`] and
+/// [`crate::tui::keymap::Action::OpenTodo`] and of their `Before` twins, so each key reaches its
+/// own list; a twin is answered as itself, for `take_chord` to set the side. A leader press
 /// arms the wait, and every key of the chord is the chord's: nothing behind the panel acts on
 /// a chord aimed past it.
 fn leader_chord(
@@ -445,8 +446,12 @@ fn leader_chord(
     // after the chord as well.
     state.leader_active = false;
     let action = match keymap.leader_action(key) {
-        Some(Action::OpenConversations) => Some(Action::OpenConversations),
-        Some(Action::OpenTodo) => Some(Action::OpenTodo),
+        Some(
+            action @ (Action::OpenConversations
+            | Action::OpenConversationsBefore
+            | Action::OpenTodo
+            | Action::OpenTodoBefore),
+        ) => Some(action),
         _ => None,
     };
     (true, action)
@@ -455,12 +460,14 @@ fn leader_chord(
 /// Takes one of the panel's two chords. The chord of the mode in front closes the panel; the
 /// other one switches to its own list, leaving each list's filter, cursor and scroll where
 /// they were, and does nothing while a mode is in the middle of something typed or chosen,
-/// as Tab does.
+/// as Tab does. A `Before` twin does the same and makes the rows opened from the panel open
+/// before the focused window, its plain twin after it.
 fn take_chord(state: &mut crate::tui::state::AppState, action: crate::tui::keymap::Action) {
     use crate::tui::keymap::Action;
+    use crate::tui::pane_manager::Side;
     use crate::tui::state::TreeMode;
     let mode = match action {
-        Action::OpenTodo => TreeMode::Todo,
+        Action::OpenTodo | Action::OpenTodoBefore => TreeMode::Todo,
         _ => TreeMode::Conversations,
     };
     if state.tree_mode == mode {
@@ -470,6 +477,10 @@ fn take_chord(state: &mut crate::tui::state::AppState, action: crate::tui::keyma
     if search_active(state) || state.todo_view.pending.is_some() {
         return;
     }
+    state.open_side = match action {
+        Action::OpenConversationsBefore | Action::OpenTodoBefore => Side::Before,
+        _ => Side::After,
+    };
     show(state, mode);
 }
 
@@ -595,6 +606,7 @@ pub(crate) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::pane_manager::Side;
 
     #[test]
     fn shift_up_and_down_scroll_the_tree_by_one_row_without_moving_the_selection() {
@@ -755,7 +767,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            state.pane_manager.push_window(Window::Discussion(id));
+            state
+                .pane_manager
+                .push_window(Window::Discussion(id), Side::After);
         }
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(8);
 
@@ -849,13 +863,14 @@ mod tests {
 mod panel_tests {
     use super::*;
     use crate::tui::modal::Modal;
+    use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
 
     fn state_with_columns(windows: &[Window], cols: u16) -> AppState {
         let mut state = AppState::blank_for_test();
         for window in windows.iter().rev() {
-            state.pane_manager.push_window(*window);
+            state.pane_manager.push_window(*window, Side::After);
         }
         state.pane_manager.relayout(vp_width(cols) + vp_height(20));
         state
@@ -1009,7 +1024,9 @@ mod panel_tests {
                 ..Default::default()
             },
         );
-        state.pane_manager.push_window(Window::Discussion(0));
+        state
+            .pane_manager
+            .push_window(Window::Discussion(0), Side::After);
         crate::tui::focus::focus_window(&mut state, Window::Discussion(0));
         (state, tmp)
     }
@@ -1197,6 +1214,23 @@ mod panel_tests {
         send(&mut state, &mut tree, InputEvent::Keyboard(t));
         assert_eq!(state.tree_mode, TreeMode::Conversations);
         assert!(state.tree_view.search_active, "the filter is still open");
+        assert_eq!(state.modal, Some(Modal::ConversationTree));
+    }
+
+    /// A `Before` chord that switches nothing must not move the rows the open panel opens.
+    #[test]
+    fn a_before_chord_that_does_not_switch_leaves_the_side_alone() {
+        use crate::tui::keymap::Action;
+        let (mut state, mut tree) = open_panel();
+        state.tree_view.search_active = true;
+        let leader = state.keymap.leader_key;
+        let t = state
+            .keymap
+            .leader_key_for(Action::OpenTodoBefore)
+            .expect("the leader binds the todo list before");
+        send(&mut state, &mut tree, InputEvent::Keyboard(leader));
+        send(&mut state, &mut tree, InputEvent::Keyboard(t));
+        assert_eq!(state.open_side, Side::After);
         assert_eq!(state.modal, Some(Modal::ConversationTree));
     }
 

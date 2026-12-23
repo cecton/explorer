@@ -99,6 +99,16 @@ pub struct WindowState {
     pub pane_size: PaneSize,
 }
 
+/// Where `PaneManager::push_window` opens a window relative to the focused pane's column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    /// At the start of the column after the focused one.
+    #[default]
+    After,
+    /// At the start of the focused column, which moves right.
+    Before,
+}
+
 /// A positioned pane produced by the layout engine.
 #[derive(Clone, Debug)]
 pub struct PaneSlot {
@@ -146,17 +156,19 @@ impl PaneManager {
         Self::default()
     }
 
-    /// Opens `window` at the start of the column after the focused pane's column, as niri does.
+    /// Opens `window` at the start of the column after the focused pane's column, as niri does,
+    /// or with `Side::Before` at the start of the focused pane's own column.
     ///
-    /// A pane opened from another one lands next to where the user is looking. When the
-    /// focused column was the last visible one the view slides one column right to show it.
-    /// With nothing focused it comes to `view_start`, the top of the leftmost visible column.
+    /// A pane opened from another one lands next to where the user is looking, and the view
+    /// slides by as few columns as it takes to show both the new pane and the one it was
+    /// opened from. With nothing focused it comes to `view_start`, the top of the leftmost
+    /// visible column, whatever the side.
     ///
     /// A window already open that the view shows keeps its place; the caller moves focus to
-    /// it. One off screen leaves its place and opens after the focused column like a new
+    /// it. One off screen leaves its place and opens beside the focused column like a new
     /// window, keeping its state: the stack's order follows what the user asks to see, it is
     /// not preserved.
-    pub fn push_window(&mut self, window: Window) {
+    pub fn push_window(&mut self, window: Window, side: Side) {
         if self.focused_window.as_ref() == Some(&window) && self.window_stack.contains(&window) {
             return;
         }
@@ -179,15 +191,18 @@ impl PaneManager {
             .as_ref()
             .and_then(|focused| self.window_stack.iter().position(|w| w == focused));
         self.return_focus = None;
-        let at = match focused {
-            Some(pos) => {
-                let columns = self.columns();
-                columns
-                    .iter()
-                    .find(|(start, _)| *start > pos)
-                    .map_or(self.window_stack.len(), |(start, _)| *start)
-            }
-            None => self.view_start,
+        let at = match (focused, side) {
+            (Some(pos), Side::After) => self
+                .columns()
+                .iter()
+                .find(|(start, _)| *start > pos)
+                .map_or(self.window_stack.len(), |(start, _)| *start),
+            (Some(pos), Side::Before) => self
+                .columns()
+                .iter()
+                .rfind(|(start, _)| *start <= pos)
+                .map_or(0, |(start, _)| *start),
+            (None, _) => self.view_start,
         }
         .min(self.window_stack.len());
         self.window_stack.insert(at, window);
@@ -201,6 +216,11 @@ impl PaneManager {
         // The insert re-packs the columns after it, so the shifted view may sit mid-column,
         // where `reveal` does nothing.
         self.clamp_view_start();
+        // Revealed first so the new window's reveal keeps it on screen: opening before a
+        // window at the right edge would otherwise push it out.
+        if let Some(pos) = focused {
+            self.reveal(if at <= pos { pos + 1 } else { pos });
+        }
         self.reveal(at);
     }
 
@@ -1103,7 +1123,7 @@ mod tests {
     fn four_quarters_fill_column() {
         let mut manager = PaneManager::new();
         for i in 0..4 {
-            manager.push_window(Window::Terminal(i));
+            manager.push_window(Window::Terminal(i), Side::After);
             manager
                 .window_states
                 .get_mut(&Window::Terminal(i))
@@ -1565,7 +1585,7 @@ mod tests {
     fn tab_reaches_every_window_of_the_stack() {
         let mut manager = PaneManager::new();
         for i in 0..14 {
-            manager.push_window(Window::Terminal(i));
+            manager.push_window(Window::Terminal(i), Side::After);
             manager
                 .window_states
                 .get_mut(&Window::Terminal(i))
@@ -1656,9 +1676,9 @@ mod tests {
     #[test]
     fn push_window_with_nothing_focused_goes_to_the_view_start() {
         let mut manager = PaneManager::new();
-        manager.push_window(Window::Terminal(0));
-        manager.push_window(Window::Terminal(1));
-        manager.push_window(Window::Terminal(2));
+        manager.push_window(Window::Terminal(0), Side::After);
+        manager.push_window(Window::Terminal(1), Side::After);
+        manager.push_window(Window::Terminal(2), Side::After);
         let opened = vec![
             Window::Terminal(2),
             Window::Terminal(1),
@@ -1668,13 +1688,13 @@ mod tests {
 
         manager.relayout(size(80, 24));
 
-        manager.push_window(Window::Terminal(2));
+        manager.push_window(Window::Terminal(2), Side::After);
         assert_eq!(
             manager.window_stack, opened,
             "a shown window keeps its place"
         );
 
-        manager.push_window(Window::Terminal(0));
+        manager.push_window(Window::Terminal(0), Side::After);
         assert_eq!(
             manager.window_stack,
             vec![
@@ -1695,7 +1715,7 @@ mod tests {
         ]);
         manager.focused_window = Some(Window::Terminal(1));
 
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
 
         assert_eq!(
             manager.window_stack,
@@ -1727,7 +1747,7 @@ mod tests {
         brought.pane_size = PaneSize::Half;
         manager.focused_window = Some(Window::Terminal(0));
 
-        manager.push_window(Window::Terminal(3));
+        manager.push_window(Window::Terminal(3), Side::After);
 
         assert_eq!(manager.window_stack[1], Window::Terminal(3));
         let state = &manager.window_states[&Window::Terminal(3)];
@@ -1750,7 +1770,7 @@ mod tests {
         manager.set_view_start(1);
         manager.focused_window = Some(Window::Terminal(1));
 
-        manager.push_window(Window::Terminal(3));
+        manager.push_window(Window::Terminal(3), Side::After);
 
         assert_eq!(
             manager.window_stack,
@@ -1764,7 +1784,7 @@ mod tests {
         assert_eq!(manager.view_start(), 2, "the view shows the brought window");
 
         manager.focused_window = Some(Window::Terminal(3));
-        manager.push_window(Window::Terminal(0));
+        manager.push_window(Window::Terminal(0), Side::After);
 
         assert_eq!(
             manager.window_stack,
@@ -1789,7 +1809,7 @@ mod tests {
         manager.set_view_start(2);
         manager.focused_window = Some(Window::Terminal(0));
 
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
 
         assert_eq!(manager.window_stack[0], Window::Terminal(0));
         assert_eq!(manager.window_stack[1], Window::Terminal(9));
@@ -1809,7 +1829,7 @@ mod tests {
         manager.set_view_start(1);
         manager.focused_window = Some(Window::Terminal(2));
 
-        manager.push_window(Window::Terminal(2));
+        manager.push_window(Window::Terminal(2), Side::After);
 
         assert_eq!(
             manager.window_stack,
@@ -1857,7 +1877,7 @@ mod tests {
             .or_default()
             .pane_size = PaneSize::Half;
 
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
 
         assert_eq!(manager.window_stack[1], Window::Terminal(9));
         assert_eq!(
@@ -1865,6 +1885,101 @@ mod tests {
             1,
             "the new pane's column is a column the view starts on"
         );
+    }
+
+    /// The new window takes the focused one's column and pushes it right: when that column
+    /// was the last on screen, the view slides so both still show.
+    #[test]
+    fn opening_before_a_focused_window_in_the_right_column_keeps_both_on_screen() {
+        let mut manager = four_columns();
+        manager.focused_window = Some(Window::Terminal(2));
+        manager.set_view_start(1);
+        manager
+            .window_states
+            .entry(Window::Terminal(9))
+            .or_default();
+
+        manager.push_window(Window::Terminal(9), Side::Before);
+        manager.relayout(size(200, 24));
+
+        assert_eq!(
+            manager.window_stack,
+            vec![
+                Window::Terminal(0),
+                Window::Terminal(1),
+                Window::Terminal(9),
+                Window::Terminal(2),
+                Window::Terminal(3),
+            ]
+        );
+        assert_eq!(
+            focused_and_visible(&manager).1,
+            vec![Window::Terminal(9), Window::Terminal(2)]
+        );
+    }
+
+    #[test]
+    fn opening_before_a_focused_window_at_the_left_edge_takes_the_edge() {
+        let mut manager = four_columns();
+        manager.focused_window = Some(Window::Terminal(1));
+        manager.set_view_start(1);
+        manager
+            .window_states
+            .entry(Window::Terminal(9))
+            .or_default();
+
+        manager.push_window(Window::Terminal(9), Side::Before);
+        manager.relayout(size(200, 24));
+
+        assert_eq!(manager.window_stack[1], Window::Terminal(9));
+        assert_eq!(
+            focused_and_visible(&manager).1,
+            vec![Window::Terminal(9), Window::Terminal(1)]
+        );
+    }
+
+    /// A window lower in a column of half-height panes opens the new one at the top of that
+    /// column, and the stack re-packs into columns after it.
+    #[test]
+    fn opening_before_a_window_of_a_half_height_column_goes_on_top_of_it() {
+        let mut manager = make_manager(&[
+            Window::Terminal(0),
+            Window::Terminal(1),
+            Window::Terminal(2),
+        ]);
+        set_all_pane_sizes(&mut manager, PaneSize::Half);
+        manager.focused_window = Some(Window::Terminal(1));
+        manager.relayout(size(200, 24));
+        manager
+            .window_states
+            .entry(Window::Terminal(9))
+            .or_default()
+            .pane_size = PaneSize::Half;
+
+        manager.push_window(Window::Terminal(9), Side::Before);
+
+        assert_eq!(
+            manager.window_stack,
+            vec![
+                Window::Terminal(9),
+                Window::Terminal(0),
+                Window::Terminal(1),
+                Window::Terminal(2),
+            ]
+        );
+        assert_eq!(manager.view_start(), 0);
+    }
+
+    #[test]
+    fn opening_before_with_nothing_focused_goes_to_the_view_start() {
+        let mut manager = four_columns();
+        manager.focused_window = None;
+        manager.set_view_start(2);
+
+        manager.push_window(Window::Terminal(9), Side::Before);
+
+        assert_eq!(manager.window_stack[2], Window::Terminal(9));
+        assert_eq!(manager.view_start(), 2);
     }
 
     #[test]
@@ -1901,7 +2016,7 @@ mod tests {
         ]);
         manager.relayout(size(80, 24));
         manager.focused_window = Some(Window::Terminal(1));
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
         manager.set_focus(Window::Terminal(9));
         manager
     }
@@ -1984,7 +2099,7 @@ mod tests {
         ]);
         manager.relayout(size(80, 24));
         manager.focused_window = Some(Window::Terminal(0));
-        manager.push_window(Window::Terminal(1));
+        manager.push_window(Window::Terminal(1), Side::After);
         manager.set_focus(Window::Terminal(1));
 
         manager.remove_window(&Window::Terminal(1));
@@ -2002,7 +2117,7 @@ mod tests {
         let mut manager = make_manager(&stack);
         manager.relayout(size(200, 24));
         manager.focused_window = Some(Window::Terminal(0));
-        manager.push_window(Window::Terminal(1));
+        manager.push_window(Window::Terminal(1), Side::After);
         manager.set_focus(Window::Terminal(1));
 
         assert_eq!(manager.window_stack, stack.to_vec());
@@ -2021,7 +2136,7 @@ mod tests {
             Window::Terminal(3),
         ]);
         manager.focused_window = Some(Window::Terminal(1));
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
         manager.focused_window = Some(Window::Terminal(0));
         manager.set_view_start(2);
 
@@ -2047,9 +2162,9 @@ mod tests {
         let mut manager = make_manager(&[Window::Terminal(0)]);
         manager.relayout(size(80, 24));
         manager.focused_window = Some(Window::Terminal(0));
-        manager.push_window(Window::Terminal(1));
+        manager.push_window(Window::Terminal(1), Side::After);
         manager.set_focus(Window::Terminal(1));
-        manager.push_window(Window::Terminal(2));
+        manager.push_window(Window::Terminal(2), Side::After);
 
         manager.remove_window(&Window::Terminal(1));
 
@@ -2063,7 +2178,7 @@ mod tests {
         let mut manager = make_manager(&[preview, Window::Terminal(0)]);
         manager.relayout(size(80, 24));
         manager.focused_window = Some(preview);
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
         manager.set_focus(Window::Terminal(9));
 
         manager.replace_window(&preview, Window::Terminal(5));
@@ -2084,7 +2199,7 @@ mod tests {
         manager.relayout(size(80, 24));
         manager.focused_window = Some(Window::Terminal(2));
 
-        manager.push_window(Window::Terminal(9));
+        manager.push_window(Window::Terminal(9), Side::After);
 
         assert_eq!(manager.window_stack.last(), Some(&Window::Terminal(9)));
         assert_eq!(manager.view_start(), 3, "the view slides to the new pane");
@@ -2150,9 +2265,9 @@ mod tests {
     fn send_to_back_refocuses_next_pane() {
         use crate::loader::FileKey;
         let mut manager = PaneManager::new();
-        manager.push_window(Window::Terminal(1));
-        manager.push_window(Window::Terminal(2));
-        manager.push_window(Window::FilePreview(FileKey::default()));
+        manager.push_window(Window::Terminal(1), Side::After);
+        manager.push_window(Window::Terminal(2), Side::After);
+        manager.push_window(Window::FilePreview(FileKey::default()), Side::After);
         // Set the stack directly: the test needs this exact order whatever
         // push_window chose.
         manager.window_stack = vec![
@@ -2254,7 +2369,7 @@ mod tests {
     fn layout_respects_max_panes() {
         let mut manager = PaneManager::new();
         for i in 0..20 {
-            manager.push_window(Window::Terminal(i));
+            manager.push_window(Window::Terminal(i), Side::After);
             manager
                 .window_states
                 .get_mut(&Window::Terminal(i))
@@ -2340,7 +2455,7 @@ mod tests {
                     for cols in [80u16, 240, 400, 600] {
                         let mut manager = PaneManager::new();
                         for i in 0..count {
-                            manager.push_window(Window::GitLog(15 - i));
+                            manager.push_window(Window::GitLog(15 - i), Side::After);
                         }
                         for i in 0..count {
                             let window = manager.window_stack[i];
@@ -2401,7 +2516,7 @@ mod tests {
                     for cols in [80u16, 170, 250, 400] {
                         let mut manager = PaneManager::new();
                         for i in 0..count {
-                            manager.push_window(Window::GitLog(15 - i));
+                            manager.push_window(Window::GitLog(15 - i), Side::After);
                         }
                         for i in 0..count {
                             let window = manager.window_stack[i];
@@ -2446,7 +2561,7 @@ mod tests {
     fn a_column_is_rendered_whole_or_not_at_all() {
         let mut manager = PaneManager::new();
         for i in 0..18 {
-            manager.push_window(Window::Terminal(i));
+            manager.push_window(Window::Terminal(i), Side::After);
             manager
                 .window_states
                 .get_mut(&Window::Terminal(i))
