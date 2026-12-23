@@ -88,6 +88,9 @@ executes the instruction that closes your reply without reopening the discussion
 the conversation has converged on something to build, say so, and end your reply with
 the decision written as a short, precise instruction: what to build, where, and the
 choices already made.
+The turn whose reply ends with that instruction also tracks the work: when no item is
+linked yet, it `add`s one with the todo tool (or one child per part when the work is
+split) and `link`s it, and the instruction names the item or the part it carries out.
 An instruction that starts a long-running job says to wait for it and finish in the same
 turn.
 

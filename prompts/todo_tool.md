@@ -10,13 +10,15 @@ Use the tool when:
 - you are working on an item you linked this conversation to with `link`: record your progress and keep its status true;
 - you have finished or ruled out an item.
 
+Development work the user asks for (a feature, a bug fix, a refactoring; not a question or a review) is tracked by an item too. When no item named in Explorer's note at the top of the message covers it, `list` with a `query` first, then `add` one with `status: todo` and `link` it, so every later turn of this conversation sees it in that note. When the user asks to split the work, `add` one child per part, with `parent` set to that item, and link only the parent: the note lists its open parts.
+
 Before you `add`, `list` (with `query`) to see whether the item exists; if it does, `comment` on it instead. `add` refuses when open items look like the same thing, and lists them; call it again with `force` only if yours is really different.
 
 Actions:
 
 - `list`: items, 30 per page (`page` for the next ones), hiding `closed` and `done` unless `include_closed` or a `statuses` filter says otherwise. Filter by `statuses`, `parent` or `query`.
 - `read`: up to 10 `ids` in full: body, children, linked conversations and the log (the last 50 entries).
-- `add`: `title`, `body`, `priority_reason`, optional `summary` (written automatically when left out), optional `priority` (P2 when left out) and `parent` (to split an item into sub-items). The item starts in `backlog`.
+- `add`: `title`, `body`, `priority_reason`, optional `summary` (written automatically when left out), optional `priority` (P2 when left out), `parent` (to split an item into sub-items) and `status`: `backlog` (the default) or `todo` for work the user asked for, with an optional `status_reason`.
 - `update`: one `id` and any of `status` + `status_reason`, `priority` + `priority_reason`, `title`, `summary`, `body`, `parent` (an empty `parent` moves the item to the top level).
 - `comment`: add a `text` to the log of an `id`.
 - `link`: link the conversation you are running in to an `id`. Do it when you start working on an item, or when you investigate one.

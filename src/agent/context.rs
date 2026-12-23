@@ -400,8 +400,17 @@ pub fn update_request(instructions: &str) -> String {
 pub struct LinkedTodo {
     pub id: String,
     pub title: String,
+    pub summary: String,
     pub status: &'static str,
     pub priority: &'static str,
+    /// The parts of the work still open, so a turn sees which one is next without a `read`.
+    pub open_children: Vec<LinkedChild>,
+}
+
+pub struct LinkedChild {
+    pub id: String,
+    pub title: String,
+    pub status: &'static str,
 }
 
 /// The todo items linked to `node` or one of its ancestors, each once, oldest id first.
@@ -420,11 +429,24 @@ pub fn linked_todos(
     ids.into_iter()
         .filter_map(|id| {
             let item = store.item(id)?;
+            let open_children = item
+                .children
+                .iter()
+                .filter_map(|child| Some((child, store.item(child)?)))
+                .filter(|(_, child)| !child.status.is_finished())
+                .map(|(child, item)| LinkedChild {
+                    id: child.to_string(),
+                    title: item.title.clone(),
+                    status: item.status.as_str(),
+                })
+                .collect();
             Some(LinkedTodo {
                 id: id.to_string(),
                 title: item.title.clone(),
+                summary: item.summary.clone(),
                 status: item.status.as_str(),
                 priority: item.priority.as_str(),
+                open_children,
             })
         })
         .collect()
@@ -442,6 +464,18 @@ fn todo_note(todos: &[LinkedTodo]) -> Option<String> {
             "- {} ({}, {}): {}\n",
             todo.id, todo.status, todo.priority, todo.title
         ));
+        if !todo.summary.is_empty() {
+            note.push_str(&format!("  {}\n", todo.summary));
+        }
+        if !todo.open_children.is_empty() {
+            note.push_str("  Open parts:\n");
+        }
+        for child in &todo.open_children {
+            note.push_str(&format!(
+                "  - {} ({}): {}\n",
+                child.id, child.status, child.title
+            ));
+        }
     }
     note.push_str(
         "Read an item with the todo tool before acting on it. If you contribute to it and this \
@@ -664,6 +698,7 @@ mod tests {
         use crate::todo::NewItem;
         use crate::todo::Origin;
         use crate::todo::Priority;
+        use crate::todo::Status;
         let (_tmp, root) = crate::util::test_support::temp_root();
         let mut tree = ConversationTree::load(&root.join("conversations"));
         let first = tree
@@ -682,12 +717,39 @@ mod tests {
                 &NewItem {
                     parent: None,
                     title: "Fix the thing",
-                    summary: "",
+                    summary: "The thing breaks on save.",
                     body: "b",
                     priority: Priority::P1,
                     priority_reason: Some("blocks"),
                 },
                 &Origin::user(),
+            )
+            .unwrap();
+        let part = |store: &mut crate::todo::TodoStore, title, now| {
+            store
+                .create(
+                    now,
+                    &NewItem {
+                        parent: Some(&todo),
+                        title,
+                        summary: "",
+                        body: "b",
+                        priority: Priority::P2,
+                        priority_reason: Some("part"),
+                    },
+                    &Origin::user(),
+                )
+                .unwrap()
+        };
+        let open = part(&mut store, "Open part", 1_700_000_060);
+        let finished = part(&mut store, "Finished part", 1_700_000_120);
+        store
+            .set_status(
+                &finished,
+                Status::Done,
+                None,
+                &Origin::user(),
+                1_700_000_180,
             )
             .unwrap();
         for node in [&first, &second] {
@@ -705,6 +767,15 @@ mod tests {
             item.status.as_str(),
             item.priority.as_str()
         )));
+        assert!(note.contains("\n  The thing breaks on save.\n"), "{note}");
+        assert!(
+            note.contains(&format!(
+                "  Open parts:\n  - {} (todo): Open part\n",
+                open.as_str()
+            )),
+            "{note}"
+        );
+        assert!(!note.contains("Finished part"), "{note}");
         assert!(linked_todos(&store, &tree, &other).is_empty());
         assert!(todo_note(&[]).is_none());
     }

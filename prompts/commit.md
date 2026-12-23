@@ -260,6 +260,9 @@ issues in their answers, and you file them.
 - Todo ids are the developer's private notes: never put one in a commit message, in code,
   in a comment, in the README or in a knowledge entry. The path from an item to its commits
   already exists: link the item to your conversation and the node records its commits.
+- When no item is linked and the instruction names none, `add` one for the work
+  (`status: todo`) and `link` it before you change the first file, then follow the next
+  rule.
 - When this conversation works under a todo item (an earlier turn linked it, or the
   instruction names one), `link` it, set it to `in-progress` before you change the first
   file, and once the turn's last commit is final, its reviews over, set it to `testing` if

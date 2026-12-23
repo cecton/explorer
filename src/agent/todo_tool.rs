@@ -41,8 +41,8 @@ pub fn spec(access: Access) -> crate::agent::llm::ToolSpec {
              things to look at, shared between the developer and agents. \
              `list` pages through items (30 per page, closed and done hidden \
              unless asked); `read` returns up to 10 items in full with their \
-             log; `add` files an item as backlog and refuses when similar \
-             open items exist; `update` changes an item's status, priority, \
+             log; `add` files an item (as backlog, or as todo for work the \
+             user asked for) and refuses when similar open items exist; `update` changes an item's status, priority, \
              title, summary, body or parent; `comment` adds to its log; `link` \
              links your conversation to an item. Ids look like \
              todo-YYYY-MM-DD-HH-MM and never go in commit messages, code or docs.",
@@ -67,9 +67,9 @@ pub fn spec(access: Access) -> crate::agent::llm::ToolSpec {
                 "action": {"type": "string", "enum": actions},
                 "id": {"type": "string", "description": "Item id, for `update`, `comment` and `link`"},
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Item ids (at most 10), for `read`"},
-                "status": {"type": "string", "enum": crate::todo::Status::ALL.map(crate::todo::Status::as_str), "description": "The new status, for `update`"},
+                "status": {"type": "string", "enum": crate::todo::Status::ALL.map(crate::todo::Status::as_str), "description": "The new status, for `update`; for `add`, `backlog` (the default) or `todo` when the user asked for the work"},
                 "statuses": {"type": "array", "items": {"type": "string", "enum": crate::todo::Status::ALL.map(crate::todo::Status::as_str)}, "description": "For `list`: only the items in these statuses"},
-                "status_reason": {"type": "string", "description": "Why the status changes; required with `status`"},
+                "status_reason": {"type": "string", "description": "Why the status changes; required with `status` for `update`, optional for `add`"},
                 "priority": {"type": "string", "enum": crate::todo::Priority::ALL.map(crate::todo::Priority::as_str)},
                 "priority_reason": {"type": "string", "description": "Why this priority; required by `add`, and by `update` with `priority`"},
                 "title": {"type": "string"},
@@ -389,6 +389,7 @@ fn add(
     now: i64,
 ) -> Result<String, String> {
     use crate::todo::Priority;
+    use crate::todo::Status;
     let title = crate::agent::tools::str_arg(args, "title")?;
     let summary = opt_str(args, "summary").unwrap_or_default();
     let body = crate::agent::tools::str_arg(args, "body")?;
@@ -400,6 +401,19 @@ fn add(
     let parent = opt_str(args, "parent")
         .map(|p| resolve(store, p))
         .transpose()?;
+    let status = match args.get("status") {
+        None | Some(serde_json::Value::Null) => Status::Backlog,
+        Some(serde_json::Value::String(status)) => match parse_status(status)? {
+            status @ (Status::Backlog | Status::Todo) => status,
+            other => {
+                return Err(format!(
+                    "`add` files an item as `backlog` or `todo`, not `{}`: `update` it once added",
+                    other.as_str()
+                ));
+            }
+        },
+        Some(_) => return Err("`status` is one status".to_string()),
+    };
     if !flag(args, "force") {
         let similar = similar_items(store, title);
         if !similar.is_empty() {
@@ -428,7 +442,22 @@ fn add(
             origin,
         )
         .map_err(|e| e.to_string())?;
-    Ok(format!("added {id} as backlog"))
+    if status != Status::Backlog {
+        let changes = crate::todo::Changes {
+            status: Some(status),
+            status_reason: Some(
+                opt_str(args, "status_reason")
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or("filed for work the user asked for"),
+            ),
+            ..Default::default()
+        };
+        store
+            .apply(&id, &changes, origin, now)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(format!("added {id} as {}", status.as_str()))
 }
 
 /// Half, not all, and never a single word of several: a reworded item keeps only some of
@@ -669,6 +698,34 @@ mod tests {
         ] {
             assert!(read.contains(wanted), "{wanted}: {read}");
         }
+    }
+
+    #[test]
+    fn add_files_work_the_user_asked_for_as_todo_and_refuses_other_statuses() {
+        use crate::todo::Status;
+        let (_tmp, handle) = handle();
+        let mut asked = add_args("Add the summary to the note");
+        asked["status"] = "todo".into();
+        let added = call(&handle, None, asked).unwrap();
+        let id = only_id(&handle);
+        assert_eq!(added, format!("added {id} as todo"));
+        let store = handle.store.read();
+        let item = store.item(&crate::todo::TodoId::new(&id)).unwrap();
+        assert_eq!(item.status, Status::Todo);
+        drop(store);
+
+        let mut blank_reason = add_args("A second item, with a blank reason");
+        blank_reason["status"] = "todo".into();
+        blank_reason["status_reason"] = "  ".into();
+        let added = call(&handle, None, blank_reason).unwrap();
+        assert!(added.ends_with("as todo"), "{added}");
+        assert_eq!(handle.store.read().items().count(), 2);
+
+        let mut done = add_args("Something else entirely");
+        done["status"] = "done".into();
+        let refused = call(&handle, None, done).unwrap_err();
+        assert!(refused.contains("`backlog` or `todo`"), "{refused}");
+        assert_eq!(handle.store.read().items().count(), 2);
     }
 
     #[test]
