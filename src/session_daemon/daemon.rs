@@ -871,11 +871,30 @@ mod tests {
         handle
     }
 
+    fn connect_retrying(
+        socket: &std::path::Path,
+    ) -> std::io::Result<std::os::unix::net::UnixStream> {
+        // The socket file appears at `bind(2)`, before `listen(2)`: under load a connect can
+        // fall between them.
+        let mut attempts = 0;
+        loop {
+            match std::os::unix::net::UnixStream::connect(socket) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused && attempts < 200 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
+
     fn connect(
         socket: &std::path::Path,
         build_id: &str,
     ) -> (std::os::unix::net::UnixStream, ToClient) {
-        let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let mut stream = connect_retrying(socket).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
@@ -1356,7 +1375,7 @@ mod tests {
         // The background process keeps the pty open, so the session drains for its whole
         // grace after the app has exited.
         let handle = start("sleep 2 & sleep 0.3; exit 0", &socket);
-        let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let mut stream = connect_retrying(&socket).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
