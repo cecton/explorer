@@ -186,7 +186,8 @@ fn picked(state: &crate::tui::state::AppState) -> Option<SessionEntry> {
 }
 
 /// Every session worth offering: the ones with a saved root, the repositories under the
-/// projects directory and the one open now; running first, then by kind and name.
+/// projects directory and the one open now, never the home directory; running first, then
+/// by kind and name.
 pub fn list(
     style: &crate::util::path_style::PathStyle,
     current: &camino::Utf8Path,
@@ -196,6 +197,8 @@ pub fn list(
         scan_repositories(projects, SCAN_DEPTH, &mut roots);
     }
     roots.insert(current.to_owned());
+    // The home directory is the launcher, never a session to switch to.
+    roots.retain(|root| !style.is_home(root));
     let mut entries: Vec<SessionEntry> = roots
         .into_iter()
         .map(|root| SessionEntry {
