@@ -196,6 +196,9 @@ struct Shared {
     /// Whether the session's temp directory is still the one an earlier daemon left: the first
     /// app start that renews it empties it, a restart keeps what the session put there.
     stale_tmp: std::sync::atomic::AtomicBool,
+    /// Moves on at each restart: a pump still reading a pty that a surviving grandchild keeps
+    /// open must not write into the next app's session.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -564,12 +567,17 @@ fn start_app(
     let pump_life = std::sync::Arc::clone(&life);
     let pump_pid_file = config.pid_file.clone();
     let mut flake_inputs = app.flake_inputs;
+    let generation = shared.generation.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         use std::io::Read;
         let mut reader = reader;
         let mut buffer = vec![0u8; 16 * 1024];
         let mut scanner = CommandScanner::default();
         let mut emit = |pieces: Vec<Piece>| {
+            // It keeps reading all the same, so the grandchild never blocks on a full pty.
+            if pump.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return;
+            }
             for piece in pieces {
                 match piece {
                     Piece::Bytes(bytes) => {
@@ -664,6 +672,7 @@ pub(crate) fn serve(config: Config) -> i32 {
         exited: std::sync::atomic::AtomicBool::new(false),
         next_id: std::sync::atomic::AtomicU64::new(1),
         stale_tmp: std::sync::atomic::AtomicBool::new(true),
+        generation: std::sync::atomic::AtomicU64::new(0),
     });
     // After the bind: the client connects at once and waits for its `Welcome` without a
     // deadline, so a first `nix develop` that takes minutes does not fail the start.
@@ -712,6 +721,9 @@ pub(crate) fn serve(config: Config) -> i32 {
         }
         // A restart keeps the socket and the attached client: the same terminal sees the next
         // app, whose environment is loaded again and whose output replaces the old tail.
+        shared
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *shared.pane.lock() = None;
         shared.tail.lock().clear();
         size = *shared.size.lock();
@@ -1163,6 +1175,45 @@ mod tests {
         }
         assert_eq!(handle.join().unwrap(), 0);
         assert!(!socket.exists());
+    }
+
+    #[test]
+    fn a_restart_drops_what_the_old_app_s_survivors_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let marker = dir.path().join("marker");
+        let ready = dir.path().join("ready");
+        // The first app leaves a child that survives its hangup and still holds the old pty
+        // when it prints, after the daemon has stopped waiting for that pty to drain.
+        let script = format!(
+            "if [ ! -e '{marker}' ]; then : > '{marker}'; read line; \
+             (trap '' HUP; sleep 0.9; echo LEAK) & exit 75; fi; \
+             : > '{ready}'; read line; echo second; sleep 1.5; exit 0",
+            marker = marker.display(),
+            ready = ready.display()
+        );
+        let handle = start(&script, &socket);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        let mut seen = String::new();
+        loop {
+            match ToClient::read(&mut stream).unwrap() {
+                ToClient::Output(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                other => {
+                    assert!(
+                        matches!(other, ToClient::Exited { code: 0, .. }),
+                        "{other:?}"
+                    );
+                    break;
+                }
+            }
+        }
+        assert!(seen.contains("second"), "{seen:?}");
+        assert!(!seen.contains("LEAK"), "{seen:?}");
+        assert_eq!(handle.join().unwrap(), 0);
     }
 
     #[test]
