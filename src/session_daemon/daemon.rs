@@ -555,7 +555,8 @@ fn strip_escapes(text: &str) -> String {
     out
 }
 
-/// Opens a pty running the app, at `size`, and starts relaying its output into `shared`.
+/// Opens a pty running the app at `size`, resized to the client's size if that changed before
+/// the pane is stored, and starts relaying its output into `shared`.
 fn start_app(
     config: &Config,
     size: (u16, u16),
@@ -602,7 +603,19 @@ fn start_app(
     // pty, not find no pane and be dropped.
     let reader = match (pair.master.try_clone_reader(), pair.master.take_writer()) {
         (Ok(reader), Ok(writer)) => {
-            *shared.pane.lock() = Some(Pane {
+            let mut pane = shared.pane.lock();
+            // A client that attached or resized after `serve` read the size found no pane to
+            // resize: its size is only in `shared.size`.
+            let current = *shared.size.lock();
+            if current != size {
+                let _ = pair.master.resize(portable_pty::PtySize {
+                    rows: current.1,
+                    cols: current.0,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+            }
+            *pane = Some(Pane {
                 pid: None,
                 master: pair.master,
                 input: writer,
@@ -918,8 +931,8 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
         *client = Some(Attached { id, stream: writer });
         // Under the lock too, so a client replaced in the meantime cannot apply its size last.
         *shared.size.lock() = (cols, rows);
-        // Nothing to resize while a restart has not started its app yet: the size it opens
-        // the next pty at is this one.
+        // Nothing to resize while a restart has not started its app yet: `start_app` picks
+        // this size up when it stores the pane.
         let pane = shared.pane.lock();
         if let Some(pane) = pane.as_ref() {
             let _ = pane.master.resize(portable_pty::PtySize {
