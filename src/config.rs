@@ -99,7 +99,7 @@ impl Config {
             }
         };
 
-        parse(&content)
+        parse(&content).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -271,7 +271,7 @@ fn parse_agent(node: &kdl::KdlNode) -> Result<AgentSettings, String> {
     Ok(settings)
 }
 
-fn config_path() -> Option<PathBuf> {
+pub fn config_path() -> Option<PathBuf> {
     Some(
         crate::util::fs::config_dir()?
             .join("config.kdl")
@@ -279,8 +279,42 @@ fn config_path() -> Option<PathBuf> {
     )
 }
 
+/// `KdlError`'s `Display` is only "Failed to parse KDL document"; where and why are in
+/// its diagnostics.
+fn describe_kdl_error(error: &kdl::KdlError) -> String {
+    if error.diagnostics.is_empty() {
+        return error.to_string();
+    }
+    error
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let (line, column) = line_column(&error.input, diagnostic.span.offset());
+            let message = diagnostic.message.as_deref().unwrap_or("syntax error");
+            match &diagnostic.help {
+                Some(help) => format!("line {line}, column {column}: {message} ({help})"),
+                None => format!("line {line}, column {column}: {message}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// kdl documents its spans as char offsets, but they are byte offsets, as everywhere in
+/// miette.
+fn line_column(input: &str, offset: usize) -> (usize, usize) {
+    let before = input.get(..offset.min(input.len())).unwrap_or(input);
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    (
+        before.matches('\n').count() + 1,
+        before[line_start..].chars().count() + 1,
+    )
+}
+
 pub(crate) fn parse(content: &str) -> Result<Config, String> {
-    let doc: kdl::KdlDocument = content.parse().map_err(|e: kdl::KdlError| e.to_string())?;
+    let doc: kdl::KdlDocument = content
+        .parse()
+        .map_err(|e: kdl::KdlError| describe_kdl_error(&e))?;
 
     let mut theme = None;
     let mut keybindings = Vec::new();
@@ -411,6 +445,32 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn kdl_error_names_line_and_column_of_unterminated_string() {
+        let error = parse("theme \"x\"\nkeybindings {\n    quit \"Q\n}\n").unwrap_err();
+        assert!(
+            error.starts_with(
+                "line 3, column 10: Unexpected newline in single-line quoted string ("
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn kdl_error_names_line_and_column_of_unclosed_block() {
+        let error = parse("theme \"x\"\nkeybindings {\n    quit \"Q\"\n").unwrap_err();
+        assert!(
+            error.starts_with("line 2, column 13: No closing '}' for child block"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn kdl_error_column_counts_chars_not_bytes() {
+        let error = parse("theme \"é\" \"\n").unwrap_err();
+        assert!(error.starts_with("line 1, column 11: "), "{error}");
+    }
 
     #[test]
     fn config_path_uses_project_dirs() {

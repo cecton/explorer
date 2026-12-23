@@ -183,6 +183,25 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         std::process::exit(fmt_md(&root, paths));
     }
 
+    // Checked before attaching: a session that dies on a bad config at startup is
+    // harder to read than this message, and starting one may cost a nix evaluation.
+    let config = match config::Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
+    let mut keymap = tui::keymap::Keymap::default();
+    if let Err(e) = keymap.apply_overrides(&config.keybindings) {
+        match config::config_path() {
+            Some(path) => eprintln!("{}: invalid keybindings: {e}", path.display()),
+            None => eprintln!("invalid keybindings in config: {e}"),
+        }
+        std::process::exit(1);
+    }
+
     if !args.standalone {
         let forwarded = cli::forwarded_args();
         // The relay blocks for the whole session; the signal tasks need the other workers.
@@ -193,14 +212,6 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
             std::process::exit(code);
         }
     }
-
-    let config = match config::Config::load() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    };
 
     // The sandbox check, then the sweep of what a dead Explorer left, off the startup path.
     let swept = root.clone();
@@ -222,12 +233,6 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         eprintln!("unknown theme '{theme_name}', using default");
         tui::theme::HelixTheme::bundled_default()
     };
-
-    let mut keymap = tui::keymap::Keymap::default();
-    if let Err(e) = keymap.apply_overrides(&config.keybindings) {
-        eprintln!("invalid keybindings in config: {e}");
-        std::process::exit(1);
-    }
 
     let started = std::time::Instant::now();
     let (repo_files, (tree, todos)) = rayon::join(

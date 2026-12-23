@@ -171,13 +171,36 @@ fn start_daemon(
             return Ok(stream);
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("the session exited at startup ({status})"));
+            return Err(startup_failure(status, &paths.log));
         }
         if std::time::Instant::now() > deadline {
             return Err("the session did not start in time".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// The daemon's stderr is its log, and the app's error is there: a daemon that dies
+/// before accepting a connection has no other way to tell the client why.
+fn startup_failure(status: std::process::ExitStatus, log: &std::path::Path) -> String {
+    let headline = format!("the session exited at startup ({status})");
+    let content = std::fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let lines: Vec<&str> = content
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return headline;
+    }
+    let tail = &lines[lines.len().saturating_sub(10)..];
+    format!(
+        "{headline}:\n{}\n(full log: {})",
+        tail.join("\n"),
+        log.display()
+    )
 }
 
 /// The caller holds the session lock.
@@ -594,6 +617,44 @@ pub(crate) fn attach(
 mod tests {
     use super::*;
     use crate::session_daemon::protocol::{Refusal, ToClient, ToDaemon};
+
+    #[test]
+    fn startup_failure_shows_the_end_of_the_daemon_log() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("s.log");
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+
+        assert_eq!(
+            startup_failure(status, &log),
+            "the session exited at startup (exit status: 1)"
+        );
+        std::fs::write(&log, "\n  \r\n").unwrap();
+        assert_eq!(
+            startup_failure(status, &log),
+            "the session exited at startup (exit status: 1)"
+        );
+        std::fs::write(&log, b"bad \xff byte\n").unwrap();
+        assert_eq!(
+            startup_failure(status, &log),
+            format!(
+                "the session exited at startup (exit status: 1):\nbad \u{fffd} byte\n(full log: {})",
+                log.display()
+            )
+        );
+
+        let content: String = (1..=12).map(|n| format!("line {n}\r\n\n")).collect();
+        std::fs::write(&log, content).unwrap();
+        let expected_tail: Vec<String> = (3..=12).map(|n| format!("line {n}")).collect();
+        assert_eq!(
+            startup_failure(status, &log),
+            format!(
+                "the session exited at startup (exit status: 1):\n{}\n(full log: {})",
+                expected_tail.join("\n"),
+                log.display()
+            )
+        );
+    }
 
     fn paths_in(dir: &std::path::Path) -> crate::session_daemon::Paths {
         crate::session_daemon::Paths {
