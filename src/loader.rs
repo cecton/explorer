@@ -178,7 +178,13 @@ fn compute_line_starts(content: &str) -> Vec<usize> {
 pub fn find_git_root() -> PathBuf {
     let start = env::current_dir().expect("cannot get current directory");
     let start = camino::Utf8PathBuf::from_path_buf(start).expect("current directory is not UTF-8");
+    // The home directory is the session picker's launcher, which needs no repository.
     find_git_root_from(&start)
+        .or_else(|| {
+            crate::util::path_style::PathStyle::from_env(None)
+                .is_home(&start)
+                .then_some(start)
+        })
         .map(camino::Utf8PathBuf::into_std_path_buf)
         .unwrap_or_else(|| panic!("no git repository found (no {GIT_DIR} in any parent)"))
 }
