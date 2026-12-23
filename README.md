@@ -129,8 +129,8 @@ terminal to its session (starting it when needed) without leaving Explorer; Ctrl
 pressed twice, ends the highlighted running session. Paths are written relative to the
 `projects` directory, with `~` for your home directory, and the same short path is shown
 in the top bar and, in a session, the terminal title. Explorer started in your home
-directory opens this picker at once, since the home session is rarely the one to work
-in. Quitting Explorer ends the session.
+directory is only a launcher for this picker: it loads no files, starts no services or
+devshell, saves no session, and exits once you pick a project or press Esc. Quitting Explorer ends the session.
 
 - `--no-session` runs a separate instance, as Explorer did before sessions.
 - `--replace` ends the running session and starts a new one with the arguments you gave.

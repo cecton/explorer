@@ -113,6 +113,11 @@ impl PathStyle {
         }
     }
 
+    /// Explorer started in the home directory itself is only a launcher for the session picker.
+    pub(crate) fn is_home(&self, path: &camino::Utf8Path) -> bool {
+        matches!(self.classify(path), ProjectPath::Home(rel) if rel.as_str().is_empty())
+    }
+
     pub(crate) fn display(&self, path: &camino::Utf8Path) -> String {
         self.classify(path).to_string()
     }
@@ -153,6 +158,21 @@ mod tests {
         };
         assert_eq!(outside.display("/srv/repos".into()), "/srv/repos");
         assert_eq!(PathStyle::default().display("/a".into()), "/a");
+    }
+
+    #[test]
+    fn only_the_home_directory_itself_is_home() {
+        let style = style();
+        assert!(style.is_home("/home/me".into()));
+        assert!(!style.is_home("/home/me/repos/x".into()));
+        assert!(!style.is_home("/home/me/work".into()));
+        assert!(!style.is_home("/srv/app".into()));
+        let projects_at_home = PathStyle {
+            projects: Some("/home/me".into()),
+            home: Some("/home/me".into()),
+        };
+        assert!(projects_at_home.is_home("/home/me".into()));
+        assert!(!projects_at_home.is_home("/home/me/x".into()));
     }
 
     #[test]

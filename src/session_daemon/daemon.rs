@@ -339,6 +339,14 @@ fn app_command(
     if let Some(forced) = &environment.forced {
         session.environment = forced.clone();
     }
+    // A projects directory set to the home directory still classifies it as home, so the
+    // configuration is not needed here.
+    use crate::environment::EnvironmentOverride;
+    use crate::util::path_style::PathStyle;
+    if PathStyle::from_env(None).is_home(&environment.root) {
+        // The launcher only shows the session picker: a devshell would only delay it.
+        session.environment = EnvironmentOverride::None;
+    }
     let resolved = crate::environment::resolve(
         &session,
         environment.root.join("flake.nix").is_file(),

@@ -35,21 +35,23 @@ pub(super) fn background_services(
     use crate::signal::AppSignal;
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::git_log::GitLogPaneComponent;
-    use crate::util::path_style::ProjectPath;
     use crate::watcher::WatcherConfig;
     use std::sync::Arc;
     use std::time::Duration;
     crate::tui::app::top_bar::set_title(&global_data.state);
     let notify_tx = global_data.main_thread_channel_sender.clone();
-    if matches!(
-        global_data.state.path_style.classify(&global_data.state.root),
-        ProjectPath::Home(rel) if rel.as_str().is_empty()
-    ) {
-        crate::tui::modal::session_picker::open(&mut global_data.state, notify_tx.clone());
-    }
 
     // Publish the channel sender so the SIGTERM handler can request a clean exit.
     let _ = app.exit_tx.set(notify_tx.clone());
+    // The home directory is a launcher for the picker, not a session: no service of its own.
+    if global_data
+        .state
+        .path_style
+        .is_home(&global_data.state.root)
+    {
+        crate::tui::modal::session_picker::open(&mut global_data.state, notify_tx);
+        return;
+    }
     let files = Arc::clone(&app.files);
     let root = app.root.clone();
 

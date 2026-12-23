@@ -193,6 +193,11 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         }
     };
 
+    let path_style = util::path_style::PathStyle::from_env(config.projects.as_deref());
+    // Explorer started in the home directory is only a launcher for the session picker:
+    // it loads nothing and starts nothing of a session of its own.
+    let launcher = path_style.is_home(&root);
+
     let mut keymap = tui::keymap::Keymap::default();
     if let Err(e) = keymap.apply_overrides(&config.keybindings) {
         match config::config_path() {
@@ -216,6 +221,9 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     // The sandbox check, then the sweep of what a dead Explorer left, off the startup path.
     let swept = root.clone();
     std::thread::spawn(move || {
+        if launcher {
+            return;
+        }
         agent::workspace::warm(&swept);
         agent::workspace::sweep(&swept);
     });
@@ -235,18 +243,22 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     };
 
     let started = std::time::Instant::now();
-    let (repo_files, (tree, todos)) = rayon::join(
-        || loader::load_repo(&root),
-        || {
-            rayon::join(
-                || {
-                    conversation::conversations_dir(&root)
-                        .map(|dir| conversation::ConversationTree::load(&dir))
-                },
-                || todo::todos_dir(&root).map(|dir| todo::TodoStore::load(&dir)),
-            )
-        },
-    );
+    let (repo_files, (tree, todos)) = if launcher {
+        (Vec::new(), (None, None))
+    } else {
+        rayon::join(
+            || loader::load_repo(&root),
+            || {
+                rayon::join(
+                    || {
+                        conversation::conversations_dir(&root)
+                            .map(|dir| conversation::ConversationTree::load(&dir))
+                    },
+                    || todo::todos_dir(&root).map(|dir| todo::TodoStore::load(&dir)),
+                )
+            },
+        )
+    };
     tracing::debug!(
         "loaded files, conversations and todos in {:?}",
         started.elapsed()
@@ -259,7 +271,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         std::time::Duration::from_secs(config.after_agents.grace_seconds);
     initial_state.config_aliases = config.aliases;
     initial_state.padding = config.padding;
-    initial_state.path_style = util::path_style::PathStyle::from_env(config.projects.as_deref());
+    initial_state.path_style = path_style;
     initial_state.agent = Arc::new(agent::AgentConfig::resolve(
         config.agent,
         &config::load_auth(),
@@ -274,7 +286,11 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         *initial_state.todos.write() = todos;
     }
 
-    let saved = tui::session::load_session(&root);
+    let saved = if launcher {
+        None
+    } else {
+        tui::session::load_session(&root)
+    };
     // The picker lists sessions by the root their file records, so a file without one is
     // written again at the next housekeeping pass.
     if saved.as_ref().is_none_or(|session| session.root.is_none()) {

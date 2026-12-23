@@ -24,6 +24,17 @@ pub fn open(state: &mut crate::tui::state::AppState, main_tx: crate::signal::Mai
     Modal::open(state, Modal::SessionPicker);
 }
 
+/// Explorer started in the home directory exists only for the picker, so it goes with it.
+fn quit_launcher(state: &crate::tui::state::AppState, main_tx: &crate::signal::MainTx) {
+    if !state.path_style.is_home(&state.root) {
+        return;
+    }
+    let main_tx = main_tx.clone();
+    tokio::spawn(async move {
+        let _ = main_tx.send(TerminalWindowMainThreadSignal::Exit).await;
+    });
+}
+
 /// Lists again off the main thread, after ending the session of `ending` when there is one:
 /// ending waits for the app to go, which can take seconds.
 fn spawn_list(
@@ -101,6 +112,7 @@ pub fn handle(
             key: Key::SpecialKey(SpecialKey::Esc),
         }) => {
             Modal::close(state);
+            quit_launcher(state, &main_tx);
             return;
         }
         InputEvent::Keyboard(KeyPress::Plain {
@@ -124,7 +136,9 @@ pub fn handle(
                 && !crate::session_daemon::ask(&crate::session_daemon::switch_sequence(&entry.root))
             {
                 state.tree_view.notice = Some("not in a session".to_string());
+                return;
             }
+            quit_launcher(state, &main_tx);
             return;
         }
         InputEvent::Keyboard(KeyPress::WithModifiers {

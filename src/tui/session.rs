@@ -685,7 +685,10 @@ pub fn load_session(repo_root: &camino::Utf8Path) -> Option<Session> {
 /// A separate instance shares its session file with the session's own app, so it must never
 /// write it.
 pub fn save_session(state: &crate::tui::state::AppState) -> std::io::Result<()> {
-    save_session_unless(crate::cli::is_separate_instance(), state)
+    save_session_unless(
+        crate::cli::is_separate_instance() || state.path_style.is_home(&state.root),
+        state,
+    )
 }
 
 fn save_session_unless(separate: bool, state: &crate::tui::state::AppState) -> std::io::Result<()> {
