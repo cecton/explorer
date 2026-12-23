@@ -996,12 +996,7 @@ mod tests {
             loading_delay: LOADING_DELAY,
         };
         let handle = std::thread::spawn(move || serve(config));
-        for _ in 0..200 {
-            if socket.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(socket);
         handle
     }
 
@@ -1124,12 +1119,7 @@ mod tests {
             loading_delay: LOADING_DELAY,
         };
         let handle = std::thread::spawn(move || serve(config));
-        for _ in 0..200 {
-            if socket.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(&socket);
         let (_, first) = connect(&socket, "unknown:2");
         assert!(matches!(
             first,
@@ -1162,9 +1152,7 @@ mod tests {
             &socket,
         );
         // A signal sent before the trap is set would end the shell.
-        while !ready.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(&ready);
         let (mut first, welcome) = connect(&socket, "build-1");
         assert_eq!(welcome, ToClient::Welcome);
         read_until(&mut first, "30 100");
@@ -1249,12 +1237,7 @@ mod tests {
             loading_delay,
         };
         let handle = std::thread::spawn(move || serve(config));
-        for _ in 0..200 {
-            if socket.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(socket);
         handle
     }
 
@@ -1290,9 +1273,7 @@ mod tests {
         read_until(&mut stream, "first:one");
         // The restart keeps the client: the same stream carries the next app's output, which
         // is only there once the next app runs and is done reading.
-        while !ready.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(&ready);
         ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
         read_until(&mut stream, "second:two");
         loop {
@@ -1564,9 +1545,9 @@ mod tests {
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
-        while socket.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_until(&format!("{} to be removed", socket.display()), || {
+            !socket.exists()
+        });
         ToDaemon::Hello {
             cols: 100,
             rows: 30,
@@ -1585,9 +1566,18 @@ mod tests {
     }
 
     fn wait_for(path: &std::path::Path) {
-        while !path.exists() {
+        wait_until(&path.display().to_string(), || path.exists());
+    }
+
+    /// Bounded, so a slow start fails here by name rather than as a later error or a hang.
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if ready() {
+                return;
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        panic!("timed out waiting for {what}");
     }
 
     fn exit_code(stream: &mut std::os::unix::net::UnixStream) -> (i32, Vec<u8>) {
@@ -1617,22 +1607,22 @@ mod tests {
             &socket,
         );
         wait_for(&ready);
-        let app: u32 = loop {
-            let text = std::fs::read_to_string(&ready).unwrap();
-            if let Ok(pid) = text.trim().parse() {
-                break pid;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let mut parsed = None;
+        wait_until("the app's pid in the ready file", || {
+            parsed = std::fs::read_to_string(&ready)
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .ok();
+            parsed.is_some()
+        });
+        let app = parsed.unwrap();
         // The pump reads the command after the app printed it.
         let mut recorded = String::new();
-        for _ in 0..500 {
+        wait_until(&format!("{} to name the app", pid_file.display()), || {
             recorded = std::fs::read_to_string(&pid_file).unwrap_or_default();
-            if recorded == app.to_string() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+            recorded == app.to_string()
+        });
         assert_eq!(recorded, app.to_string());
         let (_, first) = connect(&socket, "build-2");
         assert!(
