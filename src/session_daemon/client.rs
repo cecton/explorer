@@ -25,6 +25,8 @@ fn is_terminal() -> bool {
 
 struct Terminal {
     saved: libc::termios,
+    /// Off the app's screen while a slow environment loads.
+    left: bool,
 }
 
 impl Terminal {
@@ -45,54 +47,77 @@ impl Terminal {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        let terminal = Self { saved };
+        let terminal = Self { saved, left: false };
         // The app sets the title itself; the shell's comes back on exit.
         write_stdout(TITLE_PUSH);
-        // The process on the pty switches these on once, at its own startup, and a
-        // terminal that attaches later never saw them. Same calls and order as
-        // `OutputDevice::setup_full_screen_tui`.
-        use r3bl_tui::ansi_output::{cursor_visibility, terminal_modes};
-        write_stdout(
-            [
-                terminal_modes::enable_bracketed_paste(),
-                terminal_modes::enable_mouse_tracking(),
-                terminal_modes::enable_keyboard_enhancement(),
-                terminal_modes::enable_modify_other_keys(),
-                terminal_modes::enter_alternate_screen(),
-                cursor_visibility::hide_cursor(),
-            ]
-            .concat()
-            .as_bytes(),
-        );
+        enter_screen();
         Ok(terminal)
+    }
+
+    /// Raw all the same: the pty does the echo and line editing a prompt needs.
+    fn leave(&mut self) {
+        if !self.left {
+            leave_screen();
+            self.left = true;
+        }
+    }
+
+    fn resume(&mut self) {
+        if self.left {
+            enter_screen();
+            self.left = false;
+        }
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        use r3bl_tui::ansi_output::{color_ops, cursor_visibility, terminal_modes};
-        write_stdout(
-            [
-                color_ops::reset_color(),
-                terminal_modes::disable_modify_other_keys(),
-                // Twice: the process on the pty pushed its own entry on the stack when it
-                // started, and a pop on an empty stack does nothing.
-                terminal_modes::disable_keyboard_enhancement(),
-                terminal_modes::disable_keyboard_enhancement(),
-                terminal_modes::disable_bracketed_paste(),
-                terminal_modes::disable_mouse_tracking(),
-                terminal_modes::exit_alternate_screen(),
-                cursor_visibility::show_cursor(),
-            ]
-            .concat()
-            .as_bytes(),
-        );
+        // Left twice, the second pair of pops would take the shell's own entries.
+        self.leave();
         write_stdout(TITLE_POP);
         // SAFETY: restores what `enter` read from the same descriptor.
         unsafe {
             libc::tcsetattr(0, libc::TCSANOW, &self.saved);
         }
     }
+}
+
+/// The process on the pty switches these on once, at its own startup, and a terminal that
+/// attaches later never saw them. Same calls and order as `OutputDevice::setup_full_screen_tui`.
+fn enter_screen() {
+    use r3bl_tui::ansi_output::{cursor_visibility, terminal_modes};
+    write_stdout(
+        [
+            terminal_modes::enable_bracketed_paste(),
+            terminal_modes::enable_mouse_tracking(),
+            terminal_modes::enable_keyboard_enhancement(),
+            terminal_modes::enable_modify_other_keys(),
+            terminal_modes::enter_alternate_screen(),
+            cursor_visibility::hide_cursor(),
+        ]
+        .concat()
+        .as_bytes(),
+    );
+}
+
+fn leave_screen() {
+    use r3bl_tui::ansi_output::{color_ops, cursor_visibility, terminal_modes};
+    write_stdout(
+        [
+            color_ops::reset_color(),
+            terminal_modes::disable_modify_other_keys(),
+            // Twice: the process on the pty pushed its own entry on the stack when it
+            // started, and a pop on an empty stack does nothing.
+            terminal_modes::disable_keyboard_enhancement(),
+            terminal_modes::disable_keyboard_enhancement(),
+            terminal_modes::disable_bracketed_paste(),
+            terminal_modes::disable_mouse_tracking(),
+            terminal_modes::exit_alternate_screen(),
+            cursor_visibility::show_cursor(),
+        ]
+        .concat()
+        .as_bytes(),
+    );
 }
 
 const TITLE_PUSH: &[u8] = b"\x1b[22;0t";
@@ -266,6 +291,8 @@ fn send(writer: &Writer, frame: &crate::session_daemon::protocol::ToDaemon) -> b
 fn relay(
     stream: std::os::unix::net::UnixStream,
     size: (u16, u16),
+    root: &camino::Utf8Path,
+    terminal: &mut Terminal,
     writer: &Writer,
     signals: &std::sync::Arc<tokio::sync::Mutex<Signals>>,
 ) -> std::io::Result<Outcome> {
@@ -330,6 +357,11 @@ fn relay(
             Ok(ToClient::Exited { code, tail }) => {
                 return Ok(Outcome::Exited { code, tail });
             }
+            Ok(ToClient::Loading) => {
+                terminal.leave();
+                write_stdout(format!("explorer: loading the environment of {root}\r\n").as_bytes());
+            }
+            Ok(ToClient::Loaded) => terminal.resume(),
             Ok(ToClient::Welcome | ToClient::Refused { .. }) => {}
             Err(_) => {
                 return Ok(match *signalled.lock() {
@@ -485,7 +517,7 @@ fn relay_sessions(
         terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
         hangup: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
     }));
-    let _terminal = Terminal::enter()?;
+    let mut terminal = Terminal::enter()?;
     let writer: Writer = std::sync::Arc::new(parking_lot::Mutex::new(None));
     // One reader for every session: a second one would swallow keys meant for the next.
     let input = std::sync::Arc::clone(&writer);
@@ -505,7 +537,14 @@ fn relay_sessions(
     let mut switched = false;
     loop {
         let (attached, current_paths, current_root) = current;
-        let outcome = relay(attached.stream, attached.size, &writer, &signals)?;
+        let outcome = relay(
+            attached.stream,
+            attached.size,
+            &current_root,
+            &mut terminal,
+            &writer,
+            &signals,
+        )?;
         let Outcome::Detached(DetachReason::Switch(target)) = outcome else {
             return Ok((outcome, switched));
         };
@@ -772,6 +811,7 @@ mod tests {
             rows: 24,
             build_id: "other".into(),
             environment: None,
+            loading_delay: crate::session_daemon::daemon::LOADING_DELAY,
         };
         let session = std::thread::spawn(move || crate::session_daemon::daemon::serve(config));
         // The file exists before its pid is written into it.

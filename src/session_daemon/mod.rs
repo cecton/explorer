@@ -357,6 +357,7 @@ pub(crate) fn run_daemon(
             session: std::sync::Arc::new(session),
             forced,
         }),
+        loading_delay: daemon::LOADING_DELAY,
     }))
 }
 

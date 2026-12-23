@@ -9,6 +9,10 @@ const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 const TAIL_CAPACITY: usize = 8 * 1024;
 
+/// How long a source's output stays hidden: a cached devshell loads within it, and its
+/// warnings (a dirty git tree) would otherwise flash the shell's screen at every switch.
+pub(crate) const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub(crate) struct Config {
     pub(crate) socket: std::path::PathBuf,
     pub(crate) pid_file: std::path::PathBuf,
@@ -22,6 +26,8 @@ pub(crate) struct Config {
     pub(crate) build_id: String,
     /// What the app's environment is loaded from; `None` leaves it the daemon's.
     pub(crate) environment: Option<Environment>,
+    /// [`LOADING_DELAY`], but for a test.
+    pub(crate) loading_delay: std::time::Duration,
 }
 
 /// What the daemon reads the session file with: the app's layer owns that file, and a test
@@ -180,6 +186,24 @@ struct Started {
     sourced: bool,
 }
 
+struct Loading {
+    generation: u64,
+    /// The client was sent `Loading`, and gets the source's output live until `Loaded`.
+    shown: bool,
+}
+
+/// A client whose write fails is shut down as a steal does, so it learns of it instead of
+/// waiting on a socket nobody writes to.
+fn write_client(client: &mut Option<Attached>, frame: &crate::session_daemon::protocol::ToClient) {
+    let Some(attached) = client.as_mut() else {
+        return;
+    };
+    if frame.write(&mut attached.stream).is_err() {
+        let _ = attached.stream.shutdown(std::net::Shutdown::Both);
+        *client = None;
+    }
+}
+
 struct Shared {
     client: parking_lot::Mutex<Option<Attached>>,
     /// `None` between a restart and the app it starts.
@@ -199,19 +223,72 @@ struct Shared {
     /// Moves on at each restart: a pump still reading a pty that a surviving grandchild keeps
     /// open must not write into the next app's session.
     generation: std::sync::atomic::AtomicU64,
+    /// A change that implies frames is made under the client lock, with them sent there too, so
+    /// an attach can never miss a `Loading` nor get one twice. `start_app` sets it before the
+    /// app's pump and timer exist, so no frame follows from it.
+    loading: parking_lot::Mutex<Option<Loading>>,
 }
 
 impl Shared {
     fn send(&self, frame: &crate::session_daemon::protocol::ToClient) {
+        write_client(&mut self.client.lock(), frame);
+    }
+
+    /// Kept and forwarded under the client lock: `show_loading` sends the tail, and a chunk
+    /// must be either in it or forwarded after it, never both.
+    fn output(&self, generation: u64, bytes: Vec<u8>) {
+        use crate::session_daemon::protocol::ToClient;
         let mut client = self.client.lock();
-        let Some(attached) = client.as_mut() else {
+        self.remember(&bytes);
+        let hidden = self
+            .loading
+            .lock()
+            .as_ref()
+            .is_some_and(|loading| loading.generation == generation && !loading.shown);
+        if !hidden {
+            write_client(&mut client, &ToClient::Output(bytes));
+        }
+    }
+
+    fn show_loading(&self, generation: u64) {
+        use crate::session_daemon::protocol::ToClient;
+        let mut client = self.client.lock();
+        if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
             return;
+        }
+        {
+            let mut loading = self.loading.lock();
+            let Some(loading) = loading
+                .as_mut()
+                .filter(|loading| loading.generation == generation && !loading.shown)
+            else {
+                return;
+            };
+            loading.shown = true;
+        }
+        write_client(&mut client, &ToClient::Loading);
+        let tail = self.tail.lock().clone();
+        if !tail.is_empty() {
+            write_client(&mut client, &ToClient::Output(tail));
+        }
+    }
+
+    /// A pump whose app was replaced in the meantime must not end the next app's loading.
+    fn end_loading(&self, generation: u64) {
+        use crate::session_daemon::protocol::ToClient;
+        let mut client = self.client.lock();
+        let shown = {
+            let mut loading = self.loading.lock();
+            if !loading
+                .as_ref()
+                .is_some_and(|loading| loading.generation == generation)
+            {
+                return;
+            }
+            loading.take().is_some_and(|loading| loading.shown)
         };
-        if frame.write(&mut attached.stream).is_err() {
-            // Shut down as a steal does, so the client learns of it instead of waiting on a
-            // socket nobody writes to.
-            let _ = attached.stream.shutdown(std::net::Shutdown::Both);
-            *client = None;
+        if shown {
+            write_client(&mut client, &ToClient::Loaded);
         }
     }
 
@@ -485,7 +562,7 @@ fn start_app(
     shared: &std::sync::Arc<Shared>,
     failed: Option<String>,
 ) -> Result<Started, String> {
-    use crate::session_daemon::protocol::{DetachReason, ToClient};
+    use crate::session_daemon::protocol::DetachReason;
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
             rows: size.1,
@@ -540,10 +617,16 @@ fn start_app(
             ));
         }
     };
+    let generation = shared.generation.load(std::sync::atomic::Ordering::SeqCst);
+    *shared.loading.lock() = app.sourced.then_some(Loading {
+        generation,
+        shown: false,
+    });
     let mut child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(error) => {
             *shared.pane.lock() = None;
+            *shared.loading.lock() = None;
             return Err(format!(
                 "could not start {}: {error}",
                 program.to_string_lossy()
@@ -558,6 +641,14 @@ fn start_app(
     }
     // Held open, the slave end would keep the master from ever reading end of file.
     drop(pair.slave);
+    if app.sourced {
+        let timer = std::sync::Arc::clone(shared);
+        let delay = config.loading_delay;
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            timer.show_loading(generation);
+        });
+    }
 
     let life = std::sync::Arc::new(parking_lot::Mutex::new(Life::default()));
     // Read while nobody is attached too: a full pty buffer would block the inner process
@@ -567,7 +658,6 @@ fn start_app(
     let pump_life = std::sync::Arc::clone(&life);
     let pump_pid_file = config.pid_file.clone();
     let mut flake_inputs = app.flake_inputs;
-    let generation = shared.generation.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         use std::io::Read;
         let mut reader = reader;
@@ -580,13 +670,13 @@ fn start_app(
             }
             for piece in pieces {
                 match piece {
-                    Piece::Bytes(bytes) => {
-                        pump.remember(&bytes);
-                        pump.send(&ToClient::Output(bytes));
-                    }
+                    Piece::Bytes(bytes) => pump.output(generation, bytes),
                     Piece::Detach => pump.detach(DetachReason::Voluntary),
                     Piece::Switch(root) => pump.detach(DetachReason::Switch(root)),
-                    Piece::Loaded => pump_life.lock().loaded = true,
+                    Piece::Loaded => {
+                        pump_life.lock().loaded = true;
+                        pump.end_loading(generation);
+                    }
                     Piece::Ready(pid) => {
                         let life = pump_life.lock();
                         if !life.exited {
@@ -673,6 +763,7 @@ pub(crate) fn serve(config: Config) -> i32 {
         next_id: std::sync::atomic::AtomicU64::new(1),
         stale_tmp: std::sync::atomic::AtomicBool::new(true),
         generation: std::sync::atomic::AtomicU64::new(0),
+        loading: parking_lot::Mutex::new(None),
     });
     // After the bind: the client connects at once and waits for its `Welcome` without a
     // deadline, so a first `nix develop` that takes minutes does not fail the start.
@@ -721,6 +812,7 @@ pub(crate) fn serve(config: Config) -> i32 {
         }
         // A restart keeps the socket and the attached client: the same terminal sees the next
         // app, whose environment is loaded again and whose output replaces the old tail.
+        shared.end_loading(shared.generation.load(std::sync::atomic::Ordering::SeqCst));
         shared
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -746,6 +838,8 @@ fn end_session(config: &Config, shared: &Shared, code: i32) {
     shared
         .exited
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    // Back on the app's screen first, where the client expects to be when it leaves it.
+    shared.end_loading(shared.generation.load(std::sync::atomic::Ordering::SeqCst));
     let tail = match code {
         0 => Vec::new(),
         _ => shared.tail.lock().clone(),
@@ -806,6 +900,20 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
         }
         if ToClient::Welcome.write(&mut writer).is_err() {
             return;
+        }
+        let current = shared.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let shown = shared
+            .loading
+            .lock()
+            .as_ref()
+            .is_some_and(|loading| loading.generation == current && loading.shown);
+        if shown {
+            let tail = shared.tail.lock().clone();
+            if ToClient::Loading.write(&mut writer).is_err()
+                || (!tail.is_empty() && ToClient::Output(tail).write(&mut writer).is_err())
+            {
+                return;
+            }
         }
         *client = Some(Attached { id, stream: writer });
         // Under the lock too, so a client replaced in the meantime cannot apply its size last.
@@ -872,6 +980,7 @@ mod tests {
             rows: 30,
             build_id: "build-1".into(),
             environment: None,
+            loading_delay: LOADING_DELAY,
         };
         let handle = std::thread::spawn(move || serve(config));
         for _ in 0..200 {
@@ -999,6 +1108,7 @@ mod tests {
             rows: 30,
             build_id: "unknown:1".into(),
             environment: None,
+            loading_delay: LOADING_DELAY,
         };
         let handle = std::thread::spawn(move || serve(config));
         for _ in 0..200 {
@@ -1079,14 +1189,24 @@ mod tests {
         socket: &std::path::Path,
         session: &std::path::Path,
     ) -> std::thread::JoinHandle<i32> {
-        start_in("/nonexistent-repo".into(), script, socket, session)
+        start_in(
+            "/nonexistent-repo".into(),
+            script,
+            socket,
+            session,
+            NEVER_SHOWN,
+        )
     }
+
+    /// Long enough that a test reading only `Output` never sees the loading frames.
+    const NEVER_SHOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
     fn start_in(
         root: camino::Utf8PathBuf,
         script: &std::path::Path,
         socket: &std::path::Path,
         session: &std::path::Path,
+        loading_delay: std::time::Duration,
     ) -> std::thread::JoinHandle<i32> {
         let file = session.to_path_buf();
         let session: SessionReader = std::sync::Arc::new(move |_: &camino::Utf8Path| {
@@ -1113,6 +1233,7 @@ mod tests {
                 session,
                 forced: None,
             }),
+            loading_delay,
         };
         let handle = std::thread::spawn(move || serve(config));
         for _ in 0..200 {
@@ -1698,7 +1819,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let handle = start_in(root.clone(), &script, &socket, &file);
+        let handle = start_in(root.clone(), &script, &socket, &file, NEVER_SHOWN);
         let (mut stream, welcome) = connect(&socket, "build-1");
         assert_eq!(welcome, ToClient::Welcome);
         wait_for(&ready);
@@ -1708,6 +1829,188 @@ mod tests {
             unreachable!()
         };
         assert!(String::from_utf8_lossy(&seen).contains(&format!("tmp:unset:{tmp}:")));
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    fn output_until_frame(stream: &mut std::os::unix::net::UnixStream) -> (String, ToClient) {
+        let mut seen = String::new();
+        loop {
+            match ToClient::read(stream).unwrap() {
+                ToClient::Output(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                other => return (seen, other),
+            }
+        }
+    }
+
+    fn app_script(dir: &std::path::Path, ready: &std::path::Path) -> std::path::PathBuf {
+        let script = dir.join("app.sh");
+        std::fs::write(
+            &script,
+            format!(
+                ": > '{}'; read line; echo app:$line; exit 0\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        script
+    }
+
+    #[test]
+    fn a_slow_source_is_shown_off_the_app_screen_until_it_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        // The last line has no line end, as a prompt has none.
+        std::fs::write(
+            &file,
+            r#"{ "environment": { "command": "printf 'fetching\\nallow? ' >&2; sleep 1;" } }"#,
+        )
+        .unwrap();
+        let ready = dir.path().join("ready");
+        let script = app_script(dir.path(), &ready);
+        let handle = start_in(
+            "/nonexistent-repo".into(),
+            &script,
+            &socket,
+            &file,
+            std::time::Duration::from_millis(100),
+        );
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        let (before, frame) = output_until_frame(&mut stream);
+        assert_eq!(before, "");
+        assert_eq!(frame, ToClient::Loading);
+        let (loading, frame) = output_until_frame(&mut stream);
+        assert!(loading.contains("fetching"), "{loading:?}");
+        assert!(loading.contains("allow? "), "{loading:?}");
+        assert_eq!(frame, ToClient::Loaded);
+        wait_for(&ready);
+        ToDaemon::Input(b"x\n".to_vec()).write(&mut stream).unwrap();
+        let (after, frame) = output_until_frame(&mut stream);
+        assert!(after.contains("app:x"), "{after:?}");
+        assert!(!after.contains("fetching"), "{after:?}");
+        assert!(
+            matches!(frame, ToClient::Exited { code: 0, .. }),
+            "{frame:?}"
+        );
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_quick_source_sends_neither_its_output_nor_the_loading_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        let gate = dir.path().join("gate");
+        // Held until the client is attached, so its output would reach it if it were sent.
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{ "environment": {{ "command": "while [ ! -e '{}' ]; do sleep 0.01; done; printf 'dirty tree\\n' >&2;" }} }}"#,
+                gate.display()
+            ),
+        )
+        .unwrap();
+        let ready = dir.path().join("ready");
+        let script = app_script(dir.path(), &ready);
+        let handle = start_with(&script, &socket, &file);
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        std::fs::write(&gate, "").unwrap();
+        wait_for(&ready);
+        ToDaemon::Input(b"x\n".to_vec()).write(&mut stream).unwrap();
+        let (seen, frame) = output_until_frame(&mut stream);
+        assert!(seen.contains("app:x"), "{seen:?}");
+        assert!(!seen.contains("dirty tree"), "{seen:?}");
+        assert!(
+            matches!(frame, ToClient::Exited { code: 0, .. }),
+            "{frame:?}"
+        );
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_client_attaching_during_a_shown_load_gets_it_and_what_was_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        let gate = dir.path().join("gate");
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{ "environment": {{ "command": "printf 'fetching\\n' >&2; while [ ! -e '{}' ]; do sleep 0.01; done;" }} }}"#,
+                gate.display()
+            ),
+        )
+        .unwrap();
+        let ready = dir.path().join("ready");
+        let script = app_script(dir.path(), &ready);
+        let handle = start_in(
+            "/nonexistent-repo".into(),
+            &script,
+            &socket,
+            &file,
+            std::time::Duration::ZERO,
+        );
+        let (first, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        drop(first);
+        // Shown by now, and printed: the pump forwards or keeps every chunk under one lock.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        assert_eq!(ToClient::read(&mut stream).unwrap(), ToClient::Loading);
+        read_until(&mut stream, "fetching");
+        std::fs::write(&gate, "").unwrap();
+        let (_, frame) = output_until_frame(&mut stream);
+        assert_eq!(frame, ToClient::Loaded);
+        wait_for(&ready);
+        ToDaemon::Input(b"x\n".to_vec()).write(&mut stream).unwrap();
+        read_until(&mut stream, "app:x");
+        assert_eq!(exit_code(&mut stream).0, 0);
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_shown_source_that_fails_goes_back_to_the_app_with_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let file = dir.path().join("session.json");
+        std::fs::write(
+            &file,
+            r#"{ "environment": { "command": "sleep 0.5; printf 'broken env\\n' >&2; exit 3;" } }"#,
+        )
+        .unwrap();
+        let script = dir.path().join("app.sh");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            format!(
+                ": > '{}'; read line; echo \"notice:$EXPLORER_ENV_NOTICE\"; exit 0\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        let handle = start_in(
+            "/nonexistent-repo".into(),
+            &script,
+            &socket,
+            &file,
+            std::time::Duration::from_millis(100),
+        );
+        let (mut stream, welcome) = connect(&socket, "build-1");
+        assert_eq!(welcome, ToClient::Welcome);
+        assert_eq!(ToClient::read(&mut stream).unwrap(), ToClient::Loading);
+        let (shown, frame) = output_until_frame(&mut stream);
+        assert!(shown.contains("broken env"), "{shown:?}");
+        assert_eq!(frame, ToClient::Loaded);
+        wait_for(&ready);
+        ToDaemon::Input(b"\n".to_vec()).write(&mut stream).unwrap();
+        read_until(
+            &mut stream,
+            "notice:the environment failed (exit 3): broken env; running without it",
+        );
+        assert_eq!(exit_code(&mut stream).0, 0);
         assert_eq!(handle.join().unwrap(), 0);
     }
 }

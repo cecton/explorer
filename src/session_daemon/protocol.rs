@@ -15,6 +15,8 @@ const TO_CLIENT_REFUSED: u8 = 2;
 const TO_CLIENT_OUTPUT: u8 = 3;
 const TO_CLIENT_DETACHED: u8 = 4;
 const TO_CLIENT_EXITED: u8 = 5;
+const TO_CLIENT_LOADING: u8 = 6;
+const TO_CLIENT_LOADED: u8 = 7;
 
 const DETACHED_VOLUNTARY: u8 = 1;
 const DETACHED_SWITCH: u8 = 2;
@@ -71,6 +73,12 @@ pub(crate) enum ToClient {
         code: i32,
         tail: Vec<u8>,
     },
+    /// The environment is taking long to load: the client leaves the app's screen, so what the
+    /// source prints, a prompt included, shows as it would in a shell.
+    Loading,
+    /// The environment is done loading, or was given up: the client goes back to the app's
+    /// screen.
+    Loaded,
 }
 
 fn write_frame(out: &mut impl std::io::Write, kind: u8, payload: &[u8]) -> std::io::Result<()> {
@@ -191,6 +199,8 @@ impl ToClient {
                 payload.extend_from_slice(tail);
                 write_frame(out, TO_CLIENT_EXITED, &payload)
             }
+            Self::Loading => write_frame(out, TO_CLIENT_LOADING, &[]),
+            Self::Loaded => write_frame(out, TO_CLIENT_LOADED, &[]),
         }
     }
 
@@ -235,6 +245,8 @@ impl ToClient {
                     tail: tail.to_vec(),
                 })
             }
+            TO_CLIENT_LOADING => Ok(Self::Loading),
+            TO_CLIENT_LOADED => Ok(Self::Loaded),
             _ => Err(invalid("unknown daemon frame")),
         }
     }
@@ -293,6 +305,8 @@ mod tests {
                 code: -3,
                 tail: b"boom".to_vec(),
             },
+            ToClient::Loading,
+            ToClient::Loaded,
         ] {
             frame.write(&mut buffer).unwrap();
         }
@@ -342,6 +356,8 @@ mod tests {
                 tail: b"boom".to_vec(),
             }
         );
+        assert_eq!(ToClient::read(&mut reader).unwrap(), ToClient::Loading);
+        assert_eq!(ToClient::read(&mut reader).unwrap(), ToClient::Loaded);
     }
 
     #[test]
