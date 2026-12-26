@@ -1936,7 +1936,7 @@ mod tests {
         let (status, alert) = status_line(&state, 0, &state.discussions[&0]);
         assert!(status.starts_with("queued · 1st · "), "{status}");
         assert!(
-            status[alert.unwrap()].starts_with("queue held: the quota is used up"),
+            status[alert.unwrap()].starts_with("the quota is used up"),
             "{status}"
         );
 
@@ -2484,11 +2484,7 @@ mod tests {
         DiscussionComponent::release_queue(&mut state, main_tx.clone());
         assert_eq!(queued_windows(&state), [0, 1]);
         assert_eq!(state.running_turns.len(), 1);
-        let notice = state.discussions[&0].notice.as_deref().unwrap();
-        assert!(
-            notice.starts_with("queue held: 1 feedback turn is still copying"),
-            "{notice}"
-        );
+        assert_eq!(state.discussions[&0].notice, None);
         assert_eq!(state.discussions[&1].notice, None);
 
         // The copy is made: the commit starts without waiting for the turn made in it.
@@ -2605,7 +2601,7 @@ mod tests {
             hold_until: None,
         }];
         state.discussions.get_mut(&1).unwrap().notice =
-            Some("queue held: a turn is running · Enter:Retry".to_string());
+            Some("the working tree has uncommitted changes · Enter:Retry".to_string());
         crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 1);
         assert_eq!(state.discussions[&1].notice, None);
     }
@@ -2822,10 +2818,7 @@ mod tests {
         assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
         assert_eq!(state.discussions[&0].notice, None);
         let hold = quota_hold(&state, 0).unwrap();
-        assert!(
-            hold.starts_with("queue held: the quota is used up"),
-            "{hold}"
-        );
+        assert!(hold.starts_with("the quota is used up"), "{hold}");
     }
 
     #[test]

@@ -103,8 +103,7 @@ pub(crate) fn quota_hold(state: &crate::tui::state::AppState, window: usize) -> 
     let until = entry
         .hold_until
         .filter(|until| *until > crate::util::time::now_secs())?;
-    let reason = Refusal::Quota { until }.into_reason();
-    Some(format!("queue held: {reason}"))
+    Some(Refusal::Quota { until }.into_reason())
 }
 
 /// Moves the prompt queued by `window` one place earlier or later.
@@ -202,6 +201,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                 }
                 Some(Err(refusal)) => refusal,
             };
+            let busy = matches!(refusal, Refusal::Busy(_));
             let hold_until = match &refusal {
                 Refusal::Quota { until } => Some(*until),
                 Refusal::Busy(_)
@@ -226,7 +226,9 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                     (false, _) => Some(reason),
                     // The status line derives the quota hold from the queue entry.
                     (true, Some(_)) => None,
-                    (true, None) => Some(format!("queue held: {reason} · Enter:Retry")),
+                    // "queued" already says it, and the end of the blocking turn retries.
+                    (true, None) if busy => None,
+                    (true, None) => Some(format!("{reason} · Enter:Retry")),
                 };
             }
             if held {
