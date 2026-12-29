@@ -825,8 +825,8 @@ mod tests {
                 .push_window(Window::GitLog(id), Side::After);
             state.pane_manager.set_focus(Window::GitLog(id));
             let win = GitLogWindowState {
-                list: Some(std::sync::Arc::new(crate::git::LogHistory {
-                    entries: vec![crate::git::LogEntry {
+                list: Some(std::sync::Arc::new(crate::git::log::LogHistory {
+                    entries: vec![crate::git::log::LogEntry {
                         id: commit,
                         summary: "feat: one".to_string(),
                         date: crate::util::time::format_log_time(0, 0),
@@ -849,15 +849,15 @@ mod tests {
                 .join("\n\n");
             state.commit_headers.finish(
                 commit,
-                Ok(std::sync::Arc::new(crate::git::CommitHeader {
+                Ok(std::sync::Arc::new(crate::git::log::CommitHeader {
                     id: commit,
-                    author: crate::git::Signature {
+                    author: crate::git::log::Signature {
                         name: "Test".to_string(),
                         email: "test@example.com".to_string(),
                         date: crate::util::time::format_log_time(0, 0),
                         when: (0, 0),
                     },
-                    committer: crate::git::Signature {
+                    committer: crate::git::log::Signature {
                         name: "Test".to_string(),
                         email: "test@example.com".to_string(),
                         date: crate::util::time::format_log_time(0, 0),
@@ -956,8 +956,8 @@ mod tests {
     /// content there is none of.
     #[test]
     fn the_bar_of_a_diff_that_fits_shows_the_content_not_the_overscroll_room() {
-        use crate::git::CommitDiff;
-        use crate::git::{DiffKind, FileStatus};
+        use crate::git::diff::CommitDiff;
+        use crate::git::diff::{DiffKind, FileStatus};
         use crate::tui::pane_manager::Window;
         use crate::tui::state::{AppState, DiffViewState};
         let id = [7u8; 20];
@@ -965,11 +965,11 @@ mod tests {
         let mut state = AppState::blank_for_test();
         let diff = CommitDiff {
             summary: String::new(),
-            lines: std::sync::Arc::new(vec![crate::git::DiffLine {
+            lines: std::sync::Arc::new(vec![crate::git::diff::DiffLine {
                 kind: DiffKind::Context,
                 text: "one".to_string(),
             }]),
-            files: vec![crate::git::DiffFile {
+            files: vec![crate::git::diff::DiffFile {
                 path: "x".to_string(),
                 status: FileStatus::Modified,
                 lines: 0..1,

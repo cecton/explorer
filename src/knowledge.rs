@@ -545,26 +545,27 @@ fn grep_symbols(root: &camino::Utf8Path, names: &[&str]) -> Result<Vec<String>, 
     for name in names {
         writeln!(patterns, "{name}").map_err(|e| e.to_string())?;
     }
-    let output = std::process::Command::new("git")
-        .current_dir(root)
-        // `--untracked`: a turn that writes code and its entry in one commit would otherwise
-        // find its own new symbols missing.
-        .args(["grep", "--untracked", "-F", "-w", "-o", "-h", "-f"])
-        .arg(patterns.path())
-        // The store's own refs name every symbol it lists, so it is not searched.
-        .args(["--", "."])
-        .arg(format!(":(exclude){DIR}"))
-        .output()
-        .map_err(|e| format!("git grep: {e}"))?;
-    // Exit status 1 is no match: no file holds any of them, which is no failure.
-    if !matches!(output.status.code(), Some(0 | 1)) {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("git grep: {}", stderr.trim()));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| line.trim().to_string())
-        .collect())
+    let patterns = camino::Utf8Path::from_path(patterns.path())
+        .ok_or_else(|| "git grep: the pattern file's path is not UTF-8".to_string())?;
+    let exclude = format!(":(exclude){DIR}");
+    // `--untracked`: a turn that writes code and its entry in one commit would otherwise
+    // find its own new symbols missing. The store's own refs name every symbol it lists, so
+    // it is not searched. Exit status 1 is no match, which is no failure.
+    let args = [
+        "grep",
+        "--untracked",
+        "-F",
+        "-w",
+        "-o",
+        "-h",
+        "-f",
+        patterns.as_str(),
+        "--",
+        ".",
+        &exclude,
+    ];
+    let (_, stdout) = crate::git::exit_code(root, &args, &[0, 1])?;
+    Ok(stdout.lines().map(|line| line.trim().to_string()).collect())
 }
 
 /// Whether `name` is one segment of a knowledge id.

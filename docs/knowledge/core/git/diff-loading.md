@@ -1,10 +1,12 @@
 ---
 title: Loading a commit diff: files, sides and binary lines
 summary: How load_commit_diff turns a commit into classified lines plus one DiffFile per path, reads each side by its mode, and words binary files.
-refs: src/git.rs, load_commit_diff, Sides, DiffFile, CommitChanges, binary_line
+refs: src/git/diff.rs, load_commit_diff, diff_trees, Sides, DiffFile, CommitChanges, CommitDiff, binary_line
 ---
 
-**Files come from the tree diff, not the text.** `load_commit_diff` returns `CommitChanges`: the lines `classify_diff` classified and one `DiffFile` per changed path (path, status, its `lines` range with the `diff --git` line first, added/removed counts, binary). The files are built while the diff is written, from the tree diff, because a path holding ` b/` would split a `diff --git` line wrongly if it were parsed back. Only `diff --git` is a `FileHeader`.
+**A commit's diff is a tree-to-tree diff.** `load_commit_diff` finds the commit and its first parent's tree (the empty tree for a root commit) and hands both to `diff_trees(repo, from, to)`, which does the work and knows nothing of commits. `CommitDiff` is what a diff window holds: the summary that names it, plus the lines and files.
+
+**Files come from the tree diff, not the text.** `diff_trees` returns `CommitChanges`: the lines `classify_diff` classified and one `DiffFile` per changed path (path, status, its `lines` range with the `diff --git` line first, added/removed counts, binary). The files are built while the diff is written, from the tree diff, because a path holding ` b/` would split a `diff --git` line wrongly if it were parsed back. Only `diff --git` is a `FileHeader`.
 
 **Files come in path order.** gix walks the trees breadth-first, listing a tree's own files before any of its subdirectories, so the changes are sorted by full path, byte by byte, before the loop: the order of `git diff` and `git show --stat`, uppercase before lowercase. The sort happens on the changes, not on the built files, because each file's `lines` range follows the one before it.
 

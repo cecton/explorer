@@ -51,8 +51,8 @@ pub(crate) enum DiffRow {
 /// Files a reader seldom wants line by line: generated lockfiles, the knowledge base, and
 /// files that are only going away. A binary file is a few label lines around its `Binary
 /// files differ` line; folding would hide that line and save nothing, so it stays open.
-fn folded_by_default(file: &crate::git::DiffFile) -> bool {
-    use crate::git::FileStatus;
+fn folded_by_default(file: &crate::git::diff::DiffFile) -> bool {
+    use crate::git::diff::FileStatus;
     !file.binary
         && (file.status == FileStatus::Deleted
             || file.path.rsplit('/').next() == Some("Cargo.lock")
@@ -61,7 +61,7 @@ fn folded_by_default(file: &crate::git::DiffFile) -> bool {
 
 pub(crate) fn diff_rows(
     line_count: usize,
-    files: &[crate::git::DiffFile],
+    files: &[crate::git::diff::DiffFile],
     collapsed: &std::collections::HashSet<usize>,
 ) -> Vec<DiffRow> {
     let mut rows = Vec::new();
@@ -84,7 +84,7 @@ pub(crate) fn diff_rows(
 }
 
 pub(crate) fn default_collapsed(
-    files: &[crate::git::DiffFile],
+    files: &[crate::git::diff::DiffFile],
 ) -> std::collections::HashSet<usize> {
     files
         .iter()
@@ -124,7 +124,7 @@ fn diff_extent(rows: &[DiffRow], page: usize) -> usize {
         .map_or(extent, |last| extent.max(last + page))
 }
 
-fn line_at(rows: &[DiffRow], files: &[crate::git::DiffFile], at: usize) -> Option<usize> {
+fn line_at(rows: &[DiffRow], files: &[crate::git::diff::DiffFile], at: usize) -> Option<usize> {
     match rows.get(at)? {
         DiffRow::Line(line) => Some(*line),
         DiffRow::Header(file) => Some(files[*file].lines.start),
@@ -186,7 +186,7 @@ impl CommitDiffPaneComponent {
     fn current_path<'a>(
         state: &crate::tui::state::AppState,
         id: [u8; 20],
-        diff: &'a crate::git::CommitDiff,
+        diff: &'a crate::git::diff::CommitDiff,
     ) -> Option<&'a str> {
         use crate::tui::pane_manager::Window;
         let view = state.diff_views.get(&id)?;
@@ -214,7 +214,7 @@ impl CommitDiffPaneComponent {
         id: [u8; 20],
         summary: String,
     ) {
-        use crate::git::CommitDiff;
+        use crate::git::diff::CommitDiff;
         use crate::signal::AppSignal;
         if !state.commit_diffs.begin(id) {
             return;
@@ -222,7 +222,7 @@ impl CommitDiffPaneComponent {
         match state.repo.clone() {
             Some(repo) => {
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::git::load_commit_diff(&repo, id).map(|changes| {
+                    let result = crate::git::diff::load_commit_diff(&repo, id).map(|changes| {
                         Arc::new(CommitDiff {
                             summary,
                             lines: Arc::new(changes.lines),
@@ -266,7 +266,7 @@ impl CommitDiffPaneComponent {
     fn view(
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
-    ) -> Option<Arc<crate::git::CommitDiff>> {
+    ) -> Option<Arc<crate::git::diff::CommitDiff>> {
         use crate::tui::state::CommitLoad;
         use crate::tui::state::DiffViewState;
         let diff = match state.commit_diffs.get(id) {
@@ -871,10 +871,10 @@ impl CommitDiffPaneComponent {
 /// `diff --git` line is shown as its file's header, not as itself, so nothing in it is a
 /// match to land on.
 pub(crate) fn diff_matches(
-    lines: &[crate::git::DiffLine],
+    lines: &[crate::git::diff::DiffLine],
     search: &crate::tui::state::TextSearch,
 ) -> Vec<(usize, usize, usize)> {
-    use crate::git::DiffKind;
+    use crate::git::diff::DiffKind;
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if line.kind == DiffKind::FileHeader {
@@ -1014,10 +1014,10 @@ impl CommitDiffPaneComponent {
 
 /// The colors of the diff row kinds.
 fn kind_color(
-    kind: crate::git::DiffKind,
+    kind: crate::git::diff::DiffKind,
     theme: &crate::tui::theme::HelixTheme,
 ) -> crate::tui::theme::Color {
-    use crate::git::DiffKind;
+    use crate::git::diff::DiffKind;
     match kind {
         DiffKind::FileHeader | DiffKind::File => theme.color_for_scope("function"),
         DiffKind::Hunk => theme.color_for_scope("diff.delta"),
@@ -1028,8 +1028,8 @@ fn kind_color(
 }
 
 pub(crate) struct DiffView<'a> {
-    pub lines: &'a [crate::git::DiffLine],
-    pub files: &'a [crate::git::DiffFile],
+    pub lines: &'a [crate::git::diff::DiffLine],
+    pub files: &'a [crate::git::diff::DiffFile],
     pub rows: &'a [DiffRow],
     pub collapsed: &'a std::collections::HashSet<usize>,
     pub search: Option<&'a crate::tui::state::TextSearch>,
@@ -1198,13 +1198,13 @@ fn fold_marker(folded: bool) -> &'static str {
 }
 
 fn header_runs(
-    file: &crate::git::DiffFile,
+    file: &crate::git::diff::DiffFile,
     folded: bool,
     current: bool,
     theme: &crate::tui::theme::HelixTheme,
 ) -> Vec<(String, TuiStyle)> {
-    use crate::git::DiffKind;
-    use crate::git::FileStatus;
+    use crate::git::diff::DiffKind;
+    use crate::git::diff::FileStatus;
     let readable = |color| readable_on(theme, current, color);
     let name = readable(kind_color(DiffKind::FileHeader, theme)) + new_style!(bold);
     let text = readable(theme.ui.text);
@@ -1256,7 +1256,7 @@ fn wrap_runs(runs: &[(String, TuiStyle)], pane_width: usize) -> Vec<Vec<(String,
 
 /// The `N files changed, X insertions(+), Y deletions(-)` line under the stat rows, with
 /// git's wording: a part with nothing to count is left out.
-fn total_text(files: &[crate::git::DiffFile]) -> String {
+fn total_text(files: &[crate::git::diff::DiffFile]) -> String {
     let plural = |count: usize, one: &str, many: &str| {
         format!("{count} {}", if count == 1 { one } else { many })
     };
@@ -1289,7 +1289,7 @@ struct StatLayout {
 impl StatLayout {
     const FIXED: usize = 2 + 3 + 1;
 
-    fn new(files: &[crate::git::DiffFile], pane_width: usize) -> Self {
+    fn new(files: &[crate::git::diff::DiffFile], pane_width: usize) -> Self {
         use crate::tui::widgets::text_layout::display_width;
         let most_changed = files
             .iter()
@@ -1349,12 +1349,12 @@ impl StatLayout {
     /// `current`: the row is on top, where Enter opens its file.
     fn runs(
         &self,
-        file: &crate::git::DiffFile,
+        file: &crate::git::diff::DiffFile,
         folded: bool,
         current: bool,
         theme: &crate::tui::theme::HelixTheme,
     ) -> Vec<(String, TuiStyle)> {
-        use crate::git::DiffKind;
+        use crate::git::diff::DiffKind;
         let readable = |color| readable_on(theme, current, color);
         let text = readable(theme.ui.text);
         let name = fit_path(&file.path, self.name_width);
@@ -1482,7 +1482,7 @@ mod tests {
     fn paint_lines(
         height: usize,
         width: usize,
-        lines: &[crate::git::DiffLine],
+        lines: &[crate::git::diff::DiffLine],
         scroll: usize,
         search: Option<&crate::tui::state::TextSearch>,
     ) -> (RenderOpIRVec, usize) {
@@ -1510,7 +1510,9 @@ mod tests {
 
     /// What loading the commit that turns each file's first content into its second
     /// (`None`: the file is absent) gives, the way the window gets it.
-    fn commit_changes(files: &[(&str, Option<&str>, Option<&str>)]) -> crate::git::CommitChanges {
+    fn commit_changes(
+        files: &[(&str, Option<&str>, Option<&str>)],
+    ) -> crate::git::diff::CommitChanges {
         use crate::util::test_support::commit;
         use crate::util::test_support::git;
         use crate::util::test_support::temp_repo;
@@ -1543,18 +1545,18 @@ mod tests {
             *byte = u8::from_str_radix(&id[index * 2..index * 2 + 2], 16).unwrap();
         }
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).unwrap();
-        crate::git::load_commit_diff(&repo, bytes).unwrap()
+        crate::git::diff::load_commit_diff(&repo, bytes).unwrap()
     }
 
     /// Diff lines with no file behind them, for what only reads lines.
-    fn plain_changes(text: &str) -> crate::git::CommitChanges {
-        crate::git::CommitChanges {
-            lines: crate::git::classify_diff(text),
+    fn plain_changes(text: &str) -> crate::git::diff::CommitChanges {
+        crate::git::diff::CommitChanges {
+            lines: crate::git::diff::classify_diff(text),
             files: Vec::new(),
         }
     }
 
-    fn three_files() -> crate::git::CommitChanges {
+    fn three_files() -> crate::git::diff::CommitChanges {
         commit_changes(&[
             ("src/a.rs", Some("old\ncontext\n"), Some("new\ncontext\n")),
             ("vendor/Cargo.lock", Some("v1\n"), Some("v2\n")),
@@ -1562,11 +1564,11 @@ mod tests {
         ])
     }
 
-    fn lines_of(texts: &[&str]) -> Vec<crate::git::DiffLine> {
-        use crate::git::DiffKind;
+    fn lines_of(texts: &[&str]) -> Vec<crate::git::diff::DiffLine> {
+        use crate::git::diff::DiffKind;
         texts
             .iter()
-            .map(|text| crate::git::DiffLine {
+            .map(|text| crate::git::diff::DiffLine {
                 kind: DiffKind::Context,
                 text: (*text).to_string(),
             })
@@ -1668,7 +1670,7 @@ mod tests {
 
     #[test]
     fn a_title_names_the_commit_and_its_summary_once_the_diff_is_there() {
-        use crate::git::CommitDiff;
+        use crate::git::diff::CommitDiff;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
         let id = [7u8; 20];
@@ -1711,13 +1713,13 @@ mod tests {
 
     /// A diff window in slot 0 of a blank state, showing `id`, with `changes` as its diff.
     fn diff_in_a_frame(
-        changes: crate::git::CommitChanges,
+        changes: crate::git::diff::CommitChanges,
     ) -> (
         crate::tui::test_support::GlobalDataForTests,
         CommitDiffPaneComponent,
         [u8; 20],
     ) {
-        use crate::git::CommitDiff;
+        use crate::git::diff::CommitDiff;
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let id = [7u8; 20];
@@ -2110,8 +2112,8 @@ mod tests {
 
     #[test]
     fn lockfiles_the_knowledge_base_and_deleted_files_start_folded() {
-        use crate::git::DiffFile;
-        use crate::git::FileStatus;
+        use crate::git::diff::DiffFile;
+        use crate::git::diff::FileStatus;
         let file = |path: &str, status, binary| DiffFile {
             path: path.to_string(),
             status,
@@ -2209,8 +2211,8 @@ mod tests {
 
     #[test]
     fn a_stat_row_fits_the_pane() {
-        use crate::git::DiffFile;
-        use crate::git::FileStatus;
+        use crate::git::diff::DiffFile;
+        use crate::git::diff::FileStatus;
         use crate::tui::widgets::text_layout::display_width;
         let theme = theme();
         let files = [

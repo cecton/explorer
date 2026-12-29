@@ -22,7 +22,7 @@ pub fn open(
         match state.repo.clone() {
             Some(repo) => {
                 tokio::task::spawn_blocking(move || {
-                    let result = crate::git::load_refs(&repo).map(std::sync::Arc::new);
+                    let result = crate::git::log::load_refs(&repo).map(std::sync::Arc::new);
                     crate::signal::send(&main_tx, AppSignal::GitRefsLoaded(result));
                 });
             }
@@ -121,7 +121,7 @@ fn show(
 }
 
 /// The rows whose name holds the query, best first; an empty query lists all, HEAD first.
-pub fn run_ref_match(text: &str, refs: &[crate::git::GitRef]) -> Vec<BranchRow> {
+pub fn run_ref_match(text: &str, refs: &[crate::git::log::GitRef]) -> Vec<BranchRow> {
     use crate::util::fuzzy::Kind;
     let named = std::iter::once((BranchRow::Head, "HEAD")).chain(
         refs.iter()
@@ -141,7 +141,7 @@ pub fn render(
     painter: &mut crate::tui::widgets::fuzzy_picker::FuzzyPicker,
     list: &crate::tui::modal::ModalBox,
 ) -> RenderOpIRVec {
-    use crate::git::RefKind;
+    use crate::git::log::RefKind;
     use crate::tui::widgets::fuzzy_picker::{PickerColors, PickerRow};
     let view = crate::tui::modal::list::visible(&mut state.branch_picker, list.rows);
     let (branch_color, tag_color) = crate::tui::panes::git_log::list::ref_colors(&state.theme);
@@ -178,7 +178,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{GitRef, RefKind};
+    use crate::git::log::{GitRef, RefKind};
     use crate::tui::modal::Modal;
     use crate::tui::state::{AppState, LogSource};
     use crate::tui::test_support::key;

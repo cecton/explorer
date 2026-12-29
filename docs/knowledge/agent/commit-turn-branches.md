@@ -1,7 +1,7 @@
 ---
 title: Branches and worktrees in a commit turn
 summary: Why a commit turn may switch branches in place but never make a worktree, and how its commits are found across branches by the tips it started from.
-refs: src/git.rs, TurnStart, turn_start, commits_made, src/agent/turn/close.rs, close_commit_turn, src/tui/app/mod.rs, stop_running_turns, src/agent/claude_code.rs, DENIED_TOOLS, prompts/commit.md, prompts/subagent.md
+refs: src/git/mod.rs, TurnStart, turn_start, commits_made, src/agent/turn/close.rs, close_commit_turn, src/tui/app/mod.rs, stop_running_turns, src/agent/claude_code.rs, DENIED_TOOLS, prompts/commit.md, prompts/subagent.md
 ---
 
 A commit turn may be told to work on another branch (a PR branch, a new one). When the prompt forbade switching branches, agents made git worktrees under `/tmp` instead, each building from cold into a `target/` of its own. So the rule is the other way round: `prompts/commit.md` lets the agent `git switch` (or `git switch -c`) in the repository root and commit there, and both `prompts/commit.md` and `prompts/subagent.md` forbid worktrees and clones. `/tmp` stays fine for scratch files. The Claude backend also denies `EnterWorktree` and `Bash(git worktree add:*)` (`DENIED_TOOLS`); the Bash rule is a speed bump, not a wall.

@@ -571,7 +571,7 @@ pub(crate) fn start_turn(
         return Err(Refusal::Quota { until });
     }
 
-    let head = state.repo.as_ref().and_then(crate::git::head_id);
+    let head = state.repo.as_ref().and_then(crate::git::log::head_id);
     let start = match mode {
         Mode::Commit => crate::git::turn_start(&state.root, head.as_deref()),
         Mode::Feedback => crate::git::TurnStart::default(),

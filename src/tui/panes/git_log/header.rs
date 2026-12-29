@@ -16,8 +16,8 @@ pub(crate) enum HeaderRow {
 }
 
 pub(crate) fn header_rows(
-    header: &crate::git::CommitHeader,
-    message: &crate::git::CommitMessage,
+    header: &crate::git::log::CommitHeader,
+    message: &crate::git::message::CommitMessage,
 ) -> Vec<HeaderRow> {
     let mut rows = vec![HeaderRow::Commit, HeaderRow::Author];
     // A rebase, an amend, or a patch applied by someone else, is what makes the two
@@ -31,8 +31,11 @@ pub(crate) fn header_rows(
 }
 
 /// What clicking `row` copies.
-pub(crate) fn field_value(header: &crate::git::CommitHeader, row: HeaderRow) -> Option<String> {
-    let message = crate::git::split_message(&header.message);
+pub(crate) fn field_value(
+    header: &crate::git::log::CommitHeader,
+    row: HeaderRow,
+) -> Option<String> {
+    let message = crate::git::message::split_message(&header.message);
     Some(match row {
         HeaderRow::Commit => hex::encode(header.id),
         HeaderRow::Author => format!("{} <{}>", header.author.name, header.author.email),
@@ -56,7 +59,7 @@ pub(crate) fn spawn_flash_end(main_tx: crate::signal::MainTx) {
 pub(crate) fn header_of(
     state: &crate::tui::state::AppState,
     id: [u8; 20],
-) -> Option<Arc<crate::git::CommitHeader>> {
+) -> Option<Arc<crate::git::log::CommitHeader>> {
     use crate::tui::state::CommitLoad;
     match state.commit_headers.get(id) {
         Some(CommitLoad::Ready(header)) => Some(Arc::clone(header)),
@@ -76,9 +79,9 @@ pub(crate) struct Detail<'a> {
     pub(crate) gap: usize,
     pub(crate) block: &'a [HeaderRow],
     pub(crate) block_rows: usize,
-    pub(crate) header: Option<&'a crate::git::CommitHeader>,
-    pub(crate) message: Option<&'a crate::git::CommitMessage>,
-    pub(crate) refs: &'a [crate::git::GitRef],
+    pub(crate) header: Option<&'a crate::git::log::CommitHeader>,
+    pub(crate) message: Option<&'a crate::git::message::CommitMessage>,
+    pub(crate) refs: &'a [crate::git::log::GitRef],
     pub(crate) body: &'a [crate::tui::widgets::markdown::MdLine],
     /// Rows the detail area owns.
     pub(crate) rows: usize,
@@ -189,7 +192,10 @@ pub(crate) fn paint_detail(
 
 /// The columns the labels of the block take: the widest one, capped, so a long trailer
 /// token overflows by a space rather than pushing every value across the pane.
-pub(crate) fn label_width(block: &[HeaderRow], message: &crate::git::CommitMessage) -> usize {
+pub(crate) fn label_width(
+    block: &[HeaderRow],
+    message: &crate::git::message::CommitMessage,
+) -> usize {
     let width_of = crate::tui::widgets::text_layout::display_width;
     block
         .iter()
@@ -211,7 +217,7 @@ pub(crate) fn label_width(block: &[HeaderRow], message: &crate::git::CommitMessa
 /// `Label: name <email>` from the label column, with the date at half the pane's width.
 pub(crate) fn signature_runs(
     label: &str,
-    sig: &crate::git::Signature,
+    sig: &crate::git::log::Signature,
     labels: usize,
     pane_width: usize,
     theme: &crate::tui::theme::HelixTheme,
@@ -260,7 +266,7 @@ pub(crate) enum Flash {
 fn commit_labels<'a>(
     pane_width: usize,
     hash: &str,
-    refs: &'a [crate::git::GitRef],
+    refs: &'a [crate::git::log::GitRef],
 ) -> (usize, crate::tui::panes::git_log::list::Labels<'a>) {
     let width_of = crate::tui::widgets::text_layout::display_width;
     let spare = pane_width
@@ -277,9 +283,9 @@ pub(crate) fn paint_block_row(
     origin: VPPos,
     row: usize,
     pane_width: usize,
-    header: &crate::git::CommitHeader,
-    message: &crate::git::CommitMessage,
-    refs: &[crate::git::GitRef],
+    header: &crate::git::log::CommitHeader,
+    message: &crate::git::message::CommitMessage,
+    refs: &[crate::git::log::GitRef],
     kind: HeaderRow,
     labels: usize,
     flash: Flash,
@@ -378,11 +384,11 @@ mod tests {
     /// of its own only when it is someone else or another time than the author.
     #[test]
     fn the_header_block_opens_with_the_commit_row_and_ends_with_the_subject() {
-        use crate::git::Signature;
+        use crate::git::log::Signature;
         let author = signature("test", "test@example.com", (0, 0));
         let rows_of = |committer: Signature| {
             crate::tui::panes::git_log::header::header_rows(
-                &crate::git::CommitHeader {
+                &crate::git::log::CommitHeader {
                     id: [7u8; 20],
                     author: author.clone(),
                     committer,
@@ -475,7 +481,7 @@ mod tests {
     #[test]
     fn the_label_column_is_the_longest_label_capped() {
         let header = header_with(signature("t", "t@e", (0, 0)), "feat: one\n");
-        let message = crate::git::split_message(&header.message);
+        let message = crate::git::message::split_message(&header.message);
         let rows = crate::tui::panes::git_log::header::header_rows(&header, &message);
         assert_eq!(
             crate::tui::panes::git_log::header::label_width(&rows, &message),
@@ -487,7 +493,7 @@ mod tests {
             "Committer:".len()
         );
 
-        let long = crate::git::CommitMessage {
+        let long = crate::git::message::CommitMessage {
             trailers: vec![("X-Enormously-Long-Token".to_string(), "v".to_string())],
             ..message.clone()
         };
@@ -503,14 +509,14 @@ mod tests {
     /// them for part of what was copied.
     #[test]
     fn a_copied_value_is_marked_but_its_label_and_neighbours_are_not() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let theme =
             crate::tui::theme::HelixTheme::from_name("adwaita-light").expect("bundled theme");
         let header = header_with(
             signature("Test", "test@example.com", (0, 0)),
             "feat: one\n\nBody.\n\nSigned-off-by: A\n",
         );
-        let message = crate::git::split_message(&header.message);
+        let message = crate::git::message::split_message(&header.message);
         let refs = [git_ref(RefKind::Branch, "main")];
         let styled = |kind: crate::tui::panes::git_log::header::HeaderRow, flash: Flash| {
             let mut ops = RenderOpIRVec::new();
@@ -581,11 +587,11 @@ mod tests {
     /// refs stay on the pane's background, so the flash reads as one name.
     #[test]
     fn a_copied_ref_is_marked_but_the_hash_and_the_other_refs_are_not() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let theme =
             crate::tui::theme::HelixTheme::from_name("adwaita-light").expect("bundled theme");
         let header = header_with(signature("Test", "test@example.com", (0, 0)), "feat: one\n");
-        let message = crate::git::split_message(&header.message);
+        let message = crate::git::message::split_message(&header.message);
         let refs = [
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),

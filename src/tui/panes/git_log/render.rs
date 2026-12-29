@@ -163,12 +163,12 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 Some(CommitLoad::Failed(error)) => Some(error.clone()),
                 _ => None,
             });
-            let commit_refs: &[crate::git::GitRef] = selected_id
+            let commit_refs: &[crate::git::log::GitRef] = selected_id
                 .and_then(|id| entries.as_ref().and_then(|history| history.refs.get(&id)))
                 .map_or(&[][..], Vec::as_slice);
             let message = header
                 .as_ref()
-                .map(|header| crate::git::split_message(&header.message));
+                .map(|header| crate::git::message::split_message(&header.message));
             let block = match (header.as_ref(), message.as_ref()) {
                 (Some(header), Some(message)) => {
                     crate::tui::panes::git_log::header::header_rows(header, message)

@@ -391,7 +391,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
         // Only a commit turn moves HEAD, and only one runs at a time: a feedback turn records
         // the HEAD it read, so a commit landing beside it is not mistaken for its own.
         let head_after = match request.mode {
-            Mode::Commit => request.repo.as_ref().and_then(crate::git::head_id),
+            Mode::Commit => request.repo.as_ref().and_then(crate::git::log::head_id),
             Mode::Feedback => request.head.clone(),
         };
         // Whatever a turn left uncommitted is discarded, however it ended.

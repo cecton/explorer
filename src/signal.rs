@@ -84,31 +84,31 @@ pub enum AppSignal {
     /// hot-reload `cargo.*` settings, so applying this sends `LspInput::Restart` and the
     /// worker replaces its own process, keeping the old one on a failed handshake.
     SetCargoFeatures(crate::lsp::CargoFeatureSelection),
-    /// Result of an async `git::load_log` run for git log window `id`.
+    /// Result of an async `git::log::load_log` run for git log window `id`.
     GitLogLoaded {
         id: usize,
-        result: Result<Arc<crate::git::LogHistory>, String>,
+        result: Result<Arc<crate::git::log::LogHistory>, String>,
     },
     /// Result of the whole-history walk a `/` filter needed for git log window `id`,
     /// carrying the walk number it was started under.
     GitLogIndexLoaded {
         id: usize,
         walk: u64,
-        result: Result<Arc<crate::git::LogHistory>, String>,
+        result: Result<Arc<crate::git::log::LogHistory>, String>,
     },
     /// The sessions the session picker lists, listed off the main thread.
     SessionsLoaded(Arc<Vec<crate::session_daemon::SessionEntry>>),
-    /// Result of an async `git::load_refs` run (branch picker list).
-    GitRefsLoaded(Result<Arc<Vec<crate::git::GitRef>>, String>),
-    /// Result of an async `git::load_commit_diff` run for `id`.
+    /// Result of an async `git::log::load_refs` run (branch picker list).
+    GitRefsLoaded(Result<Arc<Vec<crate::git::log::GitRef>>, String>),
+    /// Result of an async `git::diff::load_commit_diff` run for `id`.
     CommitDiffLoaded {
         id: [u8; 20],
-        result: Result<Arc<crate::git::CommitDiff>, String>,
+        result: Result<Arc<crate::git::diff::CommitDiff>, String>,
     },
-    /// Result of an async `git::load_commit_header` run for `id`.
+    /// Result of an async `git::log::load_commit_header` run for `id`.
     CommitHeaderLoaded {
         id: [u8; 20],
-        result: Result<Arc<crate::git::CommitHeader>, String>,
+        result: Result<Arc<crate::git::log::CommitHeader>, String>,
     },
     /// Result of an async `git::repo_status` check.
     RepoStatusLoaded(Result<crate::git::RepoStatus, String>),

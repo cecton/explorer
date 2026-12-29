@@ -1,7 +1,7 @@
 ---
 title: The private /tmp of a sandboxed turn
 summary: Why `--tmp` mounts a directory over `/tmp` instead of setting `TMPDIR`, and when Explorer makes one.
-refs: src/sandbox.rs, src/agent/workspace.rs, Sandbox, src/git.rs, is_ignored
+refs: src/sandbox.rs, src/agent/workspace.rs, Sandbox, src/git/mod.rs, is_ignored
 ---
 
 `sandbox-exec --tmp <dir>` shows `<dir>` at `/tmp` inside the namespace, so what an agent leaves in `/tmp` stays out of the user's own and is deleted with the turn. Explorer passes `<root>/target/explorer/<pid>-<node>.tmp`, a sibling of the copy for a feedback turn with one and the same name for a turn in place (`Sandbox::in_place`: a commit, or a feedback turn without a copy); `Sandbox::release` deletes it in the background and `sweep` removes the leftovers of dead processes, like copies.

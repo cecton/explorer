@@ -91,8 +91,8 @@ Layers, each importing only from itself or below:
 
 - No module-level `use` except `use std::…`, `core::`, `alloc::` and
   `use r3bl_tui::*;` (mark that line `#[allow(clippy::wildcard_imports)]`). In
-  signatures, fields and consts, spell paths out: `crate::git::RefKind`.
-- Inside a function, import types (`use crate::git::RefKind;`) in the narrowest
+  signatures, fields and consts, spell paths out: `crate::git::log::RefKind`.
+- Inside a function, import types (`use crate::git::log::RefKind;`) in the narrowest
   block; call functions and constants by full path (`crate::loader::find_git_root()`).
 - Import the enum, never a single variant; no other globs (not even `use Enum::*`).
 - Always `crate::…`, never `super::`/`self::`, except `use super::*;` in test modules.

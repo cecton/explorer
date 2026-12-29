@@ -280,7 +280,7 @@ fn surface_size(window_size: VPSize) -> VPSize {
 /// Stops the running turns, recording each as a turn that ends on its own would.
 fn stop_running_turns(state: &crate::tui::state::AppState) {
     use crate::agent::Mode;
-    let head_now = state.repo.as_ref().and_then(crate::git::head_id);
+    let head_now = state.repo.as_ref().and_then(crate::git::log::head_id);
     for (node, handle) in &state.running_turns {
         handle.cancel();
         let reply = handle.live.lock().reply.clone();

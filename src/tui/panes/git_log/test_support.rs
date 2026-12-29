@@ -1,8 +1,8 @@
 //! The fixtures the git log's tests share: a log of summaries, its header, and a
 //! window whose selection is on one commit.
 
-pub(crate) fn entry_with_summary(summary: &str) -> crate::git::LogEntry {
-    use crate::git::LogEntry;
+pub(crate) fn entry_with_summary(summary: &str) -> crate::git::log::LogEntry {
+    use crate::git::log::LogEntry;
     LogEntry {
         id: [0u8; 20],
         summary: summary.to_string(),
@@ -20,16 +20,16 @@ pub(crate) fn window_with_source(
     }
 }
 
-pub(crate) fn git_ref(kind: crate::git::RefKind, name: &str) -> crate::git::GitRef {
-    use crate::git::GitRef;
+pub(crate) fn git_ref(kind: crate::git::log::RefKind, name: &str) -> crate::git::log::GitRef {
+    use crate::git::log::GitRef;
     GitRef {
         kind,
         name: name.to_string(),
     }
 }
 
-pub(crate) fn signature(name: &str, email: &str, when: (i64, i32)) -> crate::git::Signature {
-    crate::git::Signature {
+pub(crate) fn signature(name: &str, email: &str, when: (i64, i32)) -> crate::git::log::Signature {
+    crate::git::log::Signature {
         name: name.to_string(),
         email: email.to_string(),
         date: crate::util::time::format_log_time(when.0, when.1),
@@ -38,10 +38,10 @@ pub(crate) fn signature(name: &str, email: &str, when: (i64, i32)) -> crate::git
 }
 
 pub(crate) fn header_with(
-    author: crate::git::Signature,
+    author: crate::git::log::Signature,
     message: &str,
-) -> crate::git::CommitHeader {
-    crate::git::CommitHeader {
+) -> crate::git::log::CommitHeader {
+    crate::git::log::CommitHeader {
         id: [7u8; 20],
         committer: author.clone(),
         author,
@@ -53,7 +53,7 @@ pub(crate) fn header_with(
 /// no walk of its own.
 pub(crate) fn window_of(summaries: &[&str]) -> crate::tui::state::GitLogWindowState {
     use crate::tui::state::CommitLoad;
-    let history = std::sync::Arc::new(crate::git::LogHistory {
+    let history = std::sync::Arc::new(crate::git::log::LogHistory {
         entries: summaries
             .iter()
             .map(|summary| entry_with_summary(summary))
@@ -73,10 +73,10 @@ pub(crate) fn window_of(summaries: &[&str]) -> crate::tui::state::GitLogWindowSt
 /// by: the fixtures give every commit the same id, which no repository has.
 pub(crate) fn two_named_commits() -> crate::tui::state::GitLogWindowState {
     use crate::tui::state::CommitLoad;
-    let history = std::sync::Arc::new(crate::git::LogHistory {
+    let history = std::sync::Arc::new(crate::git::log::LogHistory {
         entries: [("docs: one", [1u8; 20]), ("feat: two", [2u8; 20])]
             .into_iter()
-            .map(|(summary, id)| crate::git::LogEntry {
+            .map(|(summary, id)| crate::git::log::LogEntry {
                 id,
                 summary: summary.to_string(),
                 date: crate::util::time::format_log_time(0, 0),
@@ -105,7 +105,7 @@ pub(crate) fn log_in_a_frame() -> (
 
 /// `log_in_a_frame`, with `refs` on the commit's history: the labels the `commit` row shows.
 pub(crate) fn log_with_refs_in_a_frame(
-    refs: &[crate::git::GitRef],
+    refs: &[crate::git::log::GitRef],
 ) -> (
     crate::tui::test_support::GlobalDataForTests,
     crate::tui::panes::git_log::GitLogPaneComponent,
@@ -127,8 +127,8 @@ pub(crate) fn log_with_refs_in_a_frame(
     state.git_logs.insert(
         0,
         GitLogWindowState {
-            list: Some(Arc::new(crate::git::LogHistory {
-                entries: vec![crate::git::LogEntry {
+            list: Some(Arc::new(crate::git::log::LogHistory {
+                entries: vec![crate::git::log::LogEntry {
                     id,
                     summary: "feat: one".to_string(),
                     date: crate::util::time::format_log_time(0, 0),
@@ -157,8 +157,8 @@ pub(crate) fn log_with_refs_in_a_frame(
     )
 }
 
-pub(crate) fn message_with(trailers: usize) -> crate::git::CommitMessage {
-    crate::git::CommitMessage {
+pub(crate) fn message_with(trailers: usize) -> crate::git::message::CommitMessage {
+    crate::git::message::CommitMessage {
         summary: "feat: one".to_string(),
         body: "Body.".to_string(),
         trailers: (0..trailers)

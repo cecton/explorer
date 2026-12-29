@@ -11,7 +11,7 @@ pub(crate) struct LogArea {
 
 /// What a frame paints in the log's rows, one entry per row.
 pub(crate) struct LogRows<'a> {
-    pub(crate) history: &'a crate::git::LogHistory,
+    pub(crate) history: &'a crate::git::log::LogHistory,
     pub(crate) scroll: usize,
     pub(crate) selected: usize,
     pub(crate) entries: &'a [usize],
@@ -126,7 +126,7 @@ pub(crate) fn paint_log_rows(
             pane_width,
         );
 
-        let type_span = crate::git::commit_type_prefix(&summary).map(|(ty, len)| {
+        let type_span = crate::git::message::commit_type_prefix(&summary).map(|(ty, len)| {
             (
                 summary.char_indices().take_while(|(b, _)| *b < len).count(),
                 commit_type_color(theme, ty),
@@ -181,8 +181,8 @@ pub(crate) fn selected_summary(win: &crate::tui::state::GitLogWindowState) -> Op
 
 pub(crate) fn selected_entry<'a>(
     win: &crate::tui::state::GitLogWindowState,
-    history: &'a crate::git::LogHistory,
-) -> Option<&'a crate::git::LogEntry> {
+    history: &'a crate::git::log::LogHistory,
+) -> Option<&'a crate::git::log::LogEntry> {
     let entry_idx = match win.filtered.as_ref() {
         Some(matches) => *matches.get(win.selected)?,
         None if win.selected < history.entries.len() => win.selected,
@@ -227,7 +227,7 @@ pub(crate) fn spawn_header_load(
     match state.repo.clone() {
         Some(repo) => {
             tokio::task::spawn_blocking(move || {
-                let result = crate::git::load_commit_header(&repo, id).map(Arc::new);
+                let result = crate::git::log::load_commit_header(&repo, id).map(Arc::new);
                 crate::signal::send(&main_tx, AppSignal::CommitHeaderLoaded { id, result });
             });
         }
@@ -245,7 +245,7 @@ pub(crate) fn spawn_header_load(
 
 /// The entries of `entries` whose summary holds the query, best match first. Only the
 /// indices: the chars a painted row highlights are matched again, for that row alone.
-pub(crate) fn run_log_match(text: &str, entries: &[crate::git::LogEntry]) -> Vec<usize> {
+pub(crate) fn run_log_match(text: &str, entries: &[crate::git::log::LogEntry]) -> Vec<usize> {
     use crate::util::fuzzy::Kind;
     crate::util::fuzzy::ranked(
         Kind::Plain,
@@ -310,7 +310,7 @@ pub(crate) fn index_pending(win: &crate::tui::state::GitLogWindowState) -> bool 
 
 /// Whether the index stops at the cap, so an old match may sit past its end.
 pub(crate) fn index_truncated(
-    load: &crate::tui::state::CommitLoad<Arc<crate::git::LogHistory>>,
+    load: &crate::tui::state::CommitLoad<Arc<crate::git::log::LogHistory>>,
 ) -> bool {
     use crate::tui::state::CommitLoad;
     matches!(load, CommitLoad::Ready(index) if index.truncated)
@@ -379,7 +379,7 @@ pub(crate) fn apply_filter(win: &mut crate::tui::state::GitLogWindowState, follo
 }
 
 /// The row `id` sits on in `history`, when it is there.
-fn row_of(history: Option<&Arc<crate::git::LogHistory>>, id: [u8; 20]) -> Option<usize> {
+fn row_of(history: Option<&Arc<crate::git::log::LogHistory>>, id: [u8; 20]) -> Option<usize> {
     history?.entries.iter().position(|entry| entry.id == id)
 }
 
@@ -391,7 +391,7 @@ fn row_of(history: Option<&Arc<crate::git::LogHistory>>, id: [u8; 20]) -> Option
 pub(crate) fn log_loaded(
     state: &mut crate::tui::state::AppState,
     id: usize,
-    result: &Result<Arc<crate::git::LogHistory>, String>,
+    result: &Result<Arc<crate::git::log::LogHistory>, String>,
 ) {
     let Some(win) = state.git_logs.get_mut(&id) else {
         return;
@@ -419,7 +419,7 @@ pub(crate) fn index_loaded(
     state: &mut crate::tui::state::AppState,
     id: usize,
     walk: u64,
-    result: &Result<Arc<crate::git::LogHistory>, String>,
+    result: &Result<Arc<crate::git::log::LogHistory>, String>,
 ) {
     use crate::tui::state::CommitLoad;
     let Some(win) = state.git_logs.get_mut(&id) else {
@@ -454,7 +454,7 @@ pub(crate) fn history_changed(state: &crate::tui::state::AppState, main_tx: crat
     }
     if let Some(repo) = state.repo.clone() {
         tokio::task::spawn_blocking(move || {
-            let result = crate::git::load_refs(&repo).map(Arc::new);
+            let result = crate::git::log::load_refs(&repo).map(Arc::new);
             crate::signal::send(&main_tx, AppSignal::GitRefsLoaded(result));
         });
     }
@@ -463,7 +463,7 @@ pub(crate) fn history_changed(state: &crate::tui::state::AppState, main_tx: crat
 /// Keeps refs read without error, and refreshes the branch picker when it is open.
 pub(crate) fn refs_loaded(
     state: &mut crate::tui::state::AppState,
-    result: &Result<Arc<Vec<crate::git::GitRef>>, String>,
+    result: &Result<Arc<Vec<crate::git::log::GitRef>>, String>,
 ) {
     use crate::tui::modal::Modal;
     if let Ok(refs) = result {
@@ -513,7 +513,10 @@ pub(crate) fn commit_type_color(
     theme.color_for_scope(scope)
 }
 
-pub(crate) fn log_row_parts(entry: &crate::git::LogEntry, pane_width: usize) -> (String, String) {
+pub(crate) fn log_row_parts(
+    entry: &crate::git::log::LogEntry,
+    pane_width: usize,
+) -> (String, String) {
     let gap = "   ";
     let max_width = pane_width.saturating_sub(1);
     let summary_max = max_width
@@ -530,18 +533,18 @@ pub(crate) const HEAD_BADGE: &str = "HEAD";
 pub(crate) enum LabelKind {
     Head,
     Separator,
-    Ref(crate::git::RefKind),
+    Ref(crate::git::log::RefKind),
     /// The `...` standing for the refs that did not fit: styled like a ref of that kind, but
     /// separate from them, since it is not a name a click can copy.
-    Ellipsis(crate::git::RefKind),
+    Ellipsis(crate::git::log::RefKind),
 }
 
 /// The labels a log row draws at its right edge: the `HEAD` badge when HEAD sits on that
 /// commit, the refs that fit in what is left of `spare`, and an ellipsis for the rest.
 pub(crate) struct Labels<'a> {
     pub(crate) head: bool,
-    pub(crate) shown: Vec<&'a crate::git::GitRef>,
-    pub(crate) ellipsis: Option<crate::git::RefKind>,
+    pub(crate) shown: Vec<&'a crate::git::log::GitRef>,
+    pub(crate) ellipsis: Option<crate::git::log::RefKind>,
 }
 
 impl Labels<'_> {
@@ -602,7 +605,7 @@ impl Labels<'_> {
         bg: crate::tui::theme::Color,
         flash: Option<usize>,
     ) -> Vec<(String, TuiStyle)> {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let (branch_fg, tag_fg) = ref_colors(theme);
         let mut runs = Vec::new();
         let mut shown = 0;
@@ -640,7 +643,7 @@ pub(crate) struct RefSpan {
 pub(crate) fn row_labels<'a>(
     at_head: bool,
     spare: usize,
-    refs: &'a [crate::git::GitRef],
+    refs: &'a [crate::git::log::GitRef],
 ) -> Labels<'a> {
     let badge_width = crate::tui::widgets::text_layout::display_width(HEAD_BADGE);
     let head = at_head && spare >= badge_width;
@@ -658,10 +661,13 @@ pub(crate) fn row_labels<'a>(
 
 pub(crate) fn layout_refs(
     available: usize,
-    refs: &[crate::git::GitRef],
-) -> (Vec<&crate::git::GitRef>, Option<crate::git::RefKind>) {
-    use crate::git::GitRef;
-    use crate::git::RefKind;
+    refs: &[crate::git::log::GitRef],
+) -> (
+    Vec<&crate::git::log::GitRef>,
+    Option<crate::git::log::RefKind>,
+) {
+    use crate::git::log::GitRef;
+    use crate::git::log::RefKind;
     if available == 0 || refs.is_empty() {
         return (Vec::new(), None);
     }
@@ -698,7 +704,7 @@ mod tests {
 
     #[test]
     fn layout_refs_shows_all_when_they_fit() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),
@@ -710,7 +716,7 @@ mod tests {
 
     #[test]
     fn layout_refs_drops_tags_first_with_tag_ellipsis() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),
@@ -724,7 +730,7 @@ mod tests {
 
     #[test]
     fn layout_refs_shows_nothing_when_ellipsis_does_not_fit() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [git_ref(RefKind::Branch, "main")];
         let (shown, ellipsis) = crate::tui::panes::git_log::list::layout_refs(2, &refs);
         assert!(shown.is_empty());
@@ -733,7 +739,7 @@ mod tests {
 
     #[test]
     fn row_labels_puts_the_head_badge_before_the_refs_that_fit() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),
@@ -757,7 +763,7 @@ mod tests {
 
     #[test]
     fn row_labels_never_take_more_columns_than_they_are_given() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [
             git_ref(RefKind::Branch, "feature-a"),
             git_ref(RefKind::Tag, "v1.0"),
@@ -783,7 +789,7 @@ mod tests {
 
     #[test]
     fn layout_refs_counts_columns_of_wide_names() {
-        use crate::git::{GitRef, RefKind};
+        use crate::git::log::{GitRef, RefKind};
         let refs: Vec<GitRef> = ["抵抵抵", "抵抵"]
             .iter()
             .map(|name| GitRef {
@@ -804,7 +810,7 @@ mod tests {
     /// two names, and the ellipsis for the refs that did not fit, cover no span.
     #[test]
     fn ref_spans_cover_the_ref_names_and_nothing_between_them() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let refs = [
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),
@@ -857,7 +863,7 @@ mod tests {
     #[test]
     fn a_filter_looks_past_the_end_of_the_list() {
         use crate::tui::state::CommitLoad;
-        let old = Arc::new(crate::git::LogHistory {
+        let old = Arc::new(crate::git::log::LogHistory {
             entries: (0..3)
                 .map(|i| entry_with_summary(&format!("feat: {i}")))
                 .collect(),
@@ -893,7 +899,7 @@ mod tests {
     #[test]
     fn clearing_the_query_brings_the_list_back() {
         use crate::tui::state::CommitLoad;
-        let old = Arc::new(crate::git::LogHistory {
+        let old = Arc::new(crate::git::log::LogHistory {
             entries: vec![entry_with_summary("feat: old")],
             truncated: false,
             refs: std::collections::HashMap::new(),
@@ -932,7 +938,7 @@ mod tests {
     fn a_reload_drops_the_index_it_replaces() {
         use crate::tui::state::CommitLoad;
         let mut win = window_of(&["docs: one"]);
-        win.index = Some(CommitLoad::Ready(Arc::new(crate::git::LogHistory {
+        win.index = Some(CommitLoad::Ready(Arc::new(crate::git::log::LogHistory {
             entries: vec![entry_with_summary("feat: old")],
             truncated: false,
             refs: std::collections::HashMap::new(),
@@ -941,7 +947,7 @@ mod tests {
         win.query.set_text("feat");
         crate::tui::panes::git_log::list::apply_filter(&mut win, Follow::Commit);
 
-        let reloaded = Arc::new(crate::git::LogHistory {
+        let reloaded = Arc::new(crate::git::log::LogHistory {
             entries: vec![entry_with_summary("feat: new")],
             truncated: false,
             refs: std::collections::HashMap::new(),
@@ -976,7 +982,7 @@ mod tests {
         crate::tui::panes::git_log::list::log_loaded(
             &mut state,
             0,
-            &Ok(Arc::new(crate::git::LogHistory {
+            &Ok(Arc::new(crate::git::log::LogHistory {
                 entries: vec![entry_with_summary("feat: new")],
                 truncated: false,
                 refs: std::collections::HashMap::new(),
@@ -984,7 +990,7 @@ mod tests {
             })),
         );
         // The reload dropped the index, and the next frame started another walk.
-        let stale = Arc::new(crate::git::LogHistory {
+        let stale = Arc::new(crate::git::log::LogHistory {
             entries: vec![entry_with_summary("feat: old")],
             truncated: false,
             refs: std::collections::HashMap::new(),
@@ -1027,7 +1033,7 @@ mod tests {
             &mut state,
             0,
             walk,
-            &Ok(Arc::new(crate::git::LogHistory {
+            &Ok(Arc::new(crate::git::log::LogHistory {
                 entries: vec![entry_with_summary("feat: old")],
                 truncated: false,
                 refs: std::collections::HashMap::new(),
@@ -1155,13 +1161,13 @@ mod tests {
         let mut win = two_named_commits();
         // A history longer than the list: the commit the query matches is older than the list.
         let mut entries = win.list.as_ref().expect("the list").entries.clone();
-        entries.push(crate::git::LogEntry {
+        entries.push(crate::git::log::LogEntry {
             id: [9u8; 20],
             summary: "feat: old".to_string(),
             date: crate::util::time::format_log_time(0, 0),
         });
         win.index = Some(CommitLoad::Ready(std::sync::Arc::new(
-            crate::git::LogHistory {
+            crate::git::log::LogHistory {
                 entries,
                 truncated: false,
                 refs: std::collections::HashMap::new(),
@@ -1269,10 +1275,10 @@ mod tests {
     /// Two commits one query matches, so a ranking has a second row to put on top.
     fn two_feats() -> crate::tui::state::GitLogWindowState {
         use crate::tui::state::CommitLoad;
-        let history = std::sync::Arc::new(crate::git::LogHistory {
+        let history = std::sync::Arc::new(crate::git::log::LogHistory {
             entries: [("feat: a", [1u8; 20]), ("feat: b", [2u8; 20])]
                 .into_iter()
-                .map(|(summary, id)| crate::git::LogEntry {
+                .map(|(summary, id)| crate::git::log::LogEntry {
                     id,
                     summary: summary.to_string(),
                     date: crate::util::time::format_log_time(0, 0),

@@ -137,7 +137,7 @@ impl GitLogPaneComponent {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::GitLogWindowState;
         use crate::tui::state::LogSource;
-        let source = match state.repo.as_ref().and_then(crate::git::head_branch) {
+        let source = match state.repo.as_ref().and_then(crate::git::log::head_branch) {
             Some(branch) => LogSource::Branch(branch),
             None => LogSource::Head,
         };
@@ -209,8 +209,8 @@ impl GitLogPaneComponent {
         match repo {
             Some(repo) => {
                 tokio::task::spawn_blocking(move || {
-                    let result =
-                        crate::git::load_log(&repo, arg.as_deref(), LOG_LIST_LIMIT).map(Arc::new);
+                    let result = crate::git::log::load_log(&repo, arg.as_deref(), LOG_LIST_LIMIT)
+                        .map(Arc::new);
                     crate::signal::send(&main_tx, AppSignal::GitLogLoaded { id, result });
                 });
             }
@@ -252,9 +252,12 @@ impl GitLogPaneComponent {
         match state.repo.clone() {
             Some(repo) => {
                 tokio::task::spawn_blocking(move || {
-                    let result =
-                        crate::git::load_log(&repo, arg.as_deref(), crate::git::MAX_LOG_ENTRIES)
-                            .map(Arc::new);
+                    let result = crate::git::log::load_log(
+                        &repo,
+                        arg.as_deref(),
+                        crate::git::log::MAX_LOG_ENTRIES,
+                    )
+                    .map(Arc::new);
                     crate::signal::send(
                         &main_tx,
                         AppSignal::GitLogIndexLoaded { id, walk, result },
@@ -392,7 +395,9 @@ impl GitLogPaneComponent {
             .commit_headers
             .get(drag.commit)
             .and_then(|load| match load {
-                CommitLoad::Ready(header) => Some(crate::git::split_message(&header.message).body),
+                CommitLoad::Ready(header) => {
+                    Some(crate::git::message::split_message(&header.message).body)
+                }
                 _ => None,
             })?;
         body.get(lo..hi)
@@ -485,7 +490,7 @@ impl GitLogPaneComponent {
                 .as_ref()
                 .is_some_and(crate::tui::panes::git_log::list::index_truncated)
         {
-            title.push_str(&format!(" ({}+)", crate::git::MAX_LOG_ENTRIES));
+            title.push_str(&format!(" ({}+)", crate::git::log::MAX_LOG_ENTRIES));
         }
         if !win.query.text().is_empty() {
             title.push_str(&format!(" — {}", win.query.text()));
@@ -611,8 +616,8 @@ mod tests {
         // The log has to point at the commit whose header the test loads.
         let mut win = window_of(&["feat: one"]);
         let id = [7u8; 20];
-        win.list = Some(Arc::new(crate::git::LogHistory {
-            entries: vec![crate::git::LogEntry {
+        win.list = Some(Arc::new(crate::git::log::LogHistory {
+            entries: vec![crate::git::log::LogEntry {
                 id,
                 summary: "feat: one".to_string(),
                 date: crate::util::time::format_log_time(0, 0),
@@ -748,7 +753,7 @@ mod tests {
     /// name and marks that ref run, while a click left of the labels still copies the hash.
     #[tokio::test]
     async fn a_click_on_a_ref_copies_its_name_not_the_hash() {
-        use crate::git::RefKind;
+        use crate::git::log::RefKind;
         let (mut global, mut component, id) = log_with_refs_in_a_frame(&[
             git_ref(RefKind::Branch, "main"),
             git_ref(RefKind::Tag, "v1.0"),

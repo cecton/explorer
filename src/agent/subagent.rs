@@ -350,7 +350,7 @@ impl Subagents {
                 let head = gix::ThreadSafeRepository::open(root.as_std_path())
                     .ok()
                     .as_ref()
-                    .and_then(crate::git::head_id);
+                    .and_then(crate::git::log::head_id);
                 Notes {
                     root: &root,
                     head: head.as_deref(),

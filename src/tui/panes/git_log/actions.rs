@@ -280,7 +280,7 @@ pub(crate) fn push_branch(
         LogSource::Head => state
             .detached_from
             .clone()
-            .or_else(|| state.repo.as_ref().and_then(crate::git::head_branch)),
+            .or_else(|| state.repo.as_ref().and_then(crate::git::log::head_branch)),
     }
 }
 
@@ -411,7 +411,7 @@ pub(crate) fn detach_to(
         return Some("HEAD is detached outside Explorer".to_string());
     }
     let origin = match state.repo.as_ref() {
-        Some(repo) => crate::git::head_branch(repo),
+        Some(repo) => crate::git::log::head_branch(repo),
         None => None,
     };
     if let Err(error) = crate::git::detach(&state.root, &hex::encode(id)) {
@@ -456,7 +456,7 @@ pub(crate) fn return_from_detached(
     let left = state
         .repo
         .as_ref()
-        .and_then(crate::git::head_commit_id)
+        .and_then(crate::git::log::head_commit_id)
         .map(hex::encode);
     // The tree is cleaned first: a switch with changes in it fails, and the changes are
     // exactly what coming back is meant to drop.

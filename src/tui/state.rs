@@ -37,10 +37,10 @@ pub struct CopyFlash {
 #[derive(Clone, Default)]
 pub struct GitLogWindowState {
     /// The newest commits of the source, what the list shows again once the filter clears.
-    pub list: Option<Arc<crate::git::LogHistory>>,
+    pub list: Option<Arc<crate::git::log::LogHistory>>,
     /// The whole history, walked when a `/` filter needs to look past the newest commits.
     /// Dropped whenever the history moves: a filter never searches a history that aged.
-    pub index: Option<crate::tui::state::CommitLoad<Arc<crate::git::LogHistory>>>,
+    pub index: Option<crate::tui::state::CommitLoad<Arc<crate::git::log::LogHistory>>>,
     /// Counts the index walks this window started. A walk landing under another count
     /// than the window's was dropped while it ran, and its history is the stale one.
     pub index_walk: u64,
@@ -76,7 +76,7 @@ pub struct GitLogWindowState {
 impl GitLogWindowState {
     /// The history the window is drawn from: the newest commits, or the whole history once
     /// a `/` filter looked past their end. Every index kept in here points into it.
-    pub fn shown(&self) -> Option<&Arc<crate::git::LogHistory>> {
+    pub fn shown(&self) -> Option<&Arc<crate::git::log::LogHistory>> {
         use crate::tui::state::CommitLoad;
         match &self.index {
             Some(CommitLoad::Ready(index)) if self.filtered.is_some() => Some(index),
@@ -718,7 +718,7 @@ pub struct AppState {
     pub root: camino::Utf8PathBuf,
     /// Shared git repository handle, opened once at startup and cheaply cloned
     /// for each background git operation instead of re-opening `root` every
-    /// time. `None` only if opening fails (e.g. permissions) — git.rs call
+    /// time. `None` only if opening fails (e.g. permissions) — git call
     /// sites already handle this gracefully via `Result<_, String>`.
     pub repo: Option<gix::ThreadSafeRepository>,
     /// Pane stack, sizes, layout, and focus state.
@@ -748,9 +748,9 @@ pub struct AppState {
     /// Git log windows keyed by their unique ID.
     pub git_logs: HashMap<usize, GitLogWindowState>,
     /// Cached flat list of all branches and tags for the branch picker.
-    pub git_refs: Option<Arc<Vec<crate::git::GitRef>>>,
+    pub git_refs: Option<Arc<Vec<crate::git::log::GitRef>>>,
     /// The diff of each commit a diff window shows, keyed by commit object id.
-    pub commit_diffs: CommitCache<Arc<crate::git::CommitDiff>>,
+    pub commit_diffs: CommitCache<Arc<crate::git::diff::CommitDiff>>,
     /// The search of each diff window, by commit. In memory only: a search is dropped with
     /// the window, as a file preview's is.
     pub diff_searches: HashMap<[u8; 20], DiffSearchState>,
@@ -758,7 +758,7 @@ pub struct AppState {
     /// drops whole; not saved with the session.
     pub diff_views: HashMap<[u8; 20], DiffViewState>,
     /// The header of each commit a log shows, keyed by commit object id.
-    pub commit_headers: CommitCache<Arc<crate::git::CommitHeader>>,
+    pub commit_headers: CommitCache<Arc<crate::git::log::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.
     pub terminal_to_preview: HashMap<usize, crate::loader::FileKey>,
     /// Agent conversation tree, read at startup.
@@ -1222,7 +1222,7 @@ pub struct DiffViewState {
 }
 
 impl DiffViewState {
-    pub fn new(diff: &crate::git::CommitDiff) -> Self {
+    pub fn new(diff: &crate::git::diff::CommitDiff) -> Self {
         let collapsed = crate::tui::panes::commit_diff_pane::default_collapsed(&diff.files);
         let rows = crate::tui::panes::commit_diff_pane::diff_rows(
             diff.lines.len(),
@@ -1257,7 +1257,12 @@ impl DiffViewState {
     }
 
     /// `false` when `file` already was in that state, and the rows stayed as they were.
-    pub fn set_folded(&mut self, diff: &crate::git::CommitDiff, file: usize, folded: bool) -> bool {
+    pub fn set_folded(
+        &mut self,
+        diff: &crate::git::diff::CommitDiff,
+        file: usize,
+        folded: bool,
+    ) -> bool {
         let changed = if folded {
             self.collapsed.insert(file)
         } else {
