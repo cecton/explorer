@@ -190,7 +190,7 @@ impl CommitDiffPaneComponent {
     ) -> Option<&'a str> {
         use crate::tui::pane_manager::Window;
         let view = state.diff_views.get(&id)?;
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         fold_target(view.rows(), scroll).map(|file| diff.files[file].path.as_str())
     }
 
@@ -293,14 +293,13 @@ impl CommitDiffPaneComponent {
     fn scroll_to_row(state: &mut crate::tui::state::AppState, id: [u8; 20], row: usize) {
         use crate::tui::pane_manager::Window;
         let window = Window::CommitDiff(id);
-        let page = state.pane_manager.window_page_size(&window).max(1);
+        let page = state.pane_manager.scroll(&window).page_size.max(1);
         let Some(view) = state.diff_views.get(&id) else {
             return;
         };
         let extent = diff_extent(view.rows(), page);
-        state.pane_manager.set_window_scroll_max(&window, extent);
-        state.pane_manager.set_window_scroll(&window, row);
-        state.pane_manager.clamp_scroll(&window);
+        state.pane_manager.scroll_mut(&window).scroll_max = extent;
+        state.pane_manager.scroll_mut(&window).scroll_to(row);
     }
 
     fn set_folded(
@@ -313,7 +312,7 @@ impl CommitDiffPaneComponent {
         let Some(diff) = Self::view(state, id) else {
             return;
         };
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         let Some(view) = state.diff_views.get_mut(&id) else {
             return;
         };
@@ -365,7 +364,7 @@ impl CommitDiffPaneComponent {
     /// last file can still be read.
     fn step_file(state: &mut crate::tui::state::AppState, id: [u8; 20], forward: bool) -> bool {
         use crate::tui::pane_manager::Window;
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         let Some(view) = Self::seeded_view(state, id) else {
             return false;
         };
@@ -390,7 +389,7 @@ impl CommitDiffPaneComponent {
     /// The file of the stat row on top, the one Enter opens.
     fn top_stat(state: &crate::tui::state::AppState, id: [u8; 20]) -> Option<usize> {
         use crate::tui::pane_manager::Window;
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         match state
             .diff_views
             .get(&id)
@@ -430,7 +429,7 @@ impl CommitDiffPaneComponent {
     pub(crate) fn folds_apply(state: &crate::tui::state::AppState, id: [u8; 20]) -> bool {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::CommitLoad;
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         matches!(state.commit_diffs.get(id), Some(CommitLoad::Ready(_)))
             && state
                 .diff_views
@@ -440,7 +439,7 @@ impl CommitDiffPaneComponent {
 
     fn fold_current(state: &mut crate::tui::state::AppState, id: [u8; 20], folded: Option<bool>) {
         use crate::tui::pane_manager::Window;
-        let scroll = state.pane_manager.window_scroll(&Window::CommitDiff(id));
+        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         let Some(file) =
             Self::seeded_view(state, id).and_then(|view| fold_target(view.rows(), scroll))
         else {
@@ -749,8 +748,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
             self.content_origin = (origin.row_index.as_usize(), origin.col_index.as_usize());
             self.content_width = pane_width;
             self.hits.clear();
-            state.pane_manager.clamp_scroll(&window);
-            let scroll = state.pane_manager.window_scroll(&window);
+            state.pane_manager.scroll_mut(&window).clamp();
+            let scroll = state.pane_manager.scroll(&window).offset;
 
             let pane_bg = state.theme.ui.background;
             let mut render_ops = RenderOpIRVec::new();
@@ -828,15 +827,16 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
             // A page is the list rows painted and the blank rows under its end, not the
             // screen rows: a wrapped line is one row of the list however many it takes, and
             // paging by screen rows would skip diff lines.
-            state
-                .pane_manager
-                .set_window_page_size(&window, painted.max(1));
-            let extent = state.diff_views.get_mut(&id).map_or(0, |view| {
+            let page_size = painted.max(1);
+            let scroll_max = state.diff_views.get_mut(&id).map_or(0, |view| {
                 view.set_shown(shown);
-                diff_extent(view.rows(), painted.max(1))
+                diff_extent(view.rows(), page_size)
             });
-            state.pane_manager.set_window_scroll_max(&window, extent);
-            state.pane_manager.set_window_scroll(&window, scroll);
+            *state.pane_manager.scroll_mut(&window) = crate::tui::widgets::scrollbar::Scroll {
+                offset: scroll,
+                page_size,
+                scroll_max,
+            };
 
             global_data.pipeline.push(ZOrder::Normal, render_ops);
         });
@@ -945,7 +945,7 @@ impl CommitDiffPaneComponent {
         };
         let lines = Arc::clone(&diff.lines);
         let window = Window::CommitDiff(id);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.scroll(&window).offset;
         // A match the reader has scrolled away from is not where `n` goes on from: it
         // looks ahead of the view instead, as less and vim do.
         let current_in_view = state
@@ -1795,15 +1795,14 @@ mod tests {
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
         let window = Window::CommitDiff([7u8; 20]);
-        state.pane_manager.set_window_page_size(&window, 4);
-        state
-            .pane_manager
-            .set_window_scroll_max(&window, crate::tui::pane_manager::scroll_extent(20, 4));
+        state.pane_manager.scroll_mut(&window).page_size = 4;
+        state.pane_manager.scroll_mut(&window).scroll_max =
+            crate::tui::pane_manager::scroll_extent(20, 4);
         assert!(state.pane_manager.scroll_for_input(
             &window,
             &crate::tui::test_support::key(Key::SpecialKey(SpecialKey::PageDown))
         ));
-        assert_eq!(state.pane_manager.window_scroll(&window), 4);
+        assert_eq!(state.pane_manager.scroll(&window).offset, 4);
     }
 
     /// A diff window in slot 0 of a blank state, showing `id`, with `changes` as its diff.
@@ -1835,10 +1834,12 @@ mod tests {
         // manager holds a window's scroll extent and page, and clamps a jump to them.
         state
             .pane_manager
-            .set_window_page_size(&Window::CommitDiff(id), 3);
+            .scroll_mut(&Window::CommitDiff(id))
+            .page_size = 3;
         state
             .pane_manager
-            .set_window_scroll_max(&Window::CommitDiff(id), 40);
+            .scroll_mut(&Window::CommitDiff(id))
+            .scroll_max = 40;
         // The rows a frame had on screen, so `n` knows the match it left is still in view.
         CommitDiffPaneComponent::view(&mut state, id);
         if let Some(view) = state.diff_views.get_mut(&id) {
@@ -1895,7 +1896,7 @@ mod tests {
         assert_eq!(search.current, Some((4, 5)));
         let window = Window::CommitDiff(id);
         // Under the stat row, the total, a blank, the header and three diff lines.
-        assert_eq!(global.state.pane_manager.window_scroll(&window), 7);
+        assert_eq!(global.state.pane_manager.scroll(&window).offset, 7);
 
         send(
             &mut component,
@@ -1911,7 +1912,7 @@ mod tests {
             Some((5, 5))
         );
         // Past the last match: back to the first.
-        global.state.pane_manager.set_window_scroll(&window, 3);
+        global.state.pane_manager.scroll_mut(&window).offset = 3;
         send(
             &mut component,
             &mut global,
@@ -2185,7 +2186,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .window_scroll(&Window::CommitDiff(id))
+            .scroll(&Window::CommitDiff(id))
+            .offset
     }
 
     fn press(
@@ -2428,7 +2430,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 1);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 1;
         press(&mut component, &mut global, space.clone());
         assert_eq!(
             *global.state.diff_views[&id].collapsed(),
@@ -2442,7 +2445,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 8);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 8;
         press(&mut component, &mut global, space.clone());
         assert!(global.state.diff_views[&id].is_folded(0));
         assert_eq!(
@@ -2475,7 +2479,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 3);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 3;
         press(&mut component, &mut global, left.clone());
         assert_eq!(
             collapsed(&global),
@@ -2487,7 +2492,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 8);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 8;
         press(&mut component, &mut global, right.clone());
         assert_eq!(collapsed(&global), std::collections::HashSet::from([1]));
         assert_eq!(scroll_of(&global, id), 8, "an open file stays as it is");
@@ -2515,7 +2521,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 5);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 5;
         assert_eq!(
             title(&global),
             format!("commit {short} feat: one"),
@@ -2525,7 +2532,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 0);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 0;
         assert!(
             title(&global).ends_with(" - src/a.rs"),
             "a stat row names its file"
@@ -2533,7 +2541,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 3);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 3;
         assert!(
             !title(&global).contains(" - "),
             "the total row names no file: {}",
@@ -2548,7 +2557,8 @@ mod tests {
             global
                 .state
                 .pane_manager
-                .set_window_scroll(&Window::CommitDiff(id), scroll);
+                .scroll_mut(&Window::CommitDiff(id))
+                .offset = scroll;
             assert!(title(&global).starts_with(&format!("commit {short}")));
             assert!(
                 title(&global).ends_with(&format!(" - {path}")),
@@ -2821,16 +2831,15 @@ mod tests {
         let mut state = AppState::blank_for_test();
         let window = Window::CommitDiff([7u8; 20]);
         let (_, painted) = paint_lines(3, 10, &lines[..2], 0, None);
-        state.pane_manager.set_window_page_size(&window, painted);
-        state
-            .pane_manager
-            .set_window_scroll_max(&window, crate::tui::pane_manager::scroll_extent(3, painted));
+        state.pane_manager.scroll_mut(&window).page_size = painted;
+        state.pane_manager.scroll_mut(&window).scroll_max =
+            crate::tui::pane_manager::scroll_extent(3, painted);
         state.pane_manager.scroll_for_input(
             &window,
             &crate::tui::test_support::key(Key::SpecialKey(SpecialKey::PageDown)),
         );
         assert_eq!(
-            state.pane_manager.window_scroll(&window),
+            state.pane_manager.scroll(&window).offset,
             1,
             "the cut line is the next page's first"
         );
@@ -2866,7 +2875,8 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 6);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 6;
         press(&mut component, &mut global, key('n'));
         assert_eq!(
             current(&global),
@@ -2987,13 +2997,15 @@ mod tests {
         global
             .state
             .pane_manager
-            .set_window_scroll(&Window::CommitDiff(id), 0);
+            .scroll_mut(&Window::CommitDiff(id))
+            .offset = 0;
         render_sized(&mut component, &mut global, 10, 3);
         assert_eq!(
             global
                 .state
                 .pane_manager
-                .window_page_size(&Window::CommitDiff(id)),
+                .scroll(&Window::CommitDiff(id))
+                .page_size,
             2,
             "the match's line is cut"
         );

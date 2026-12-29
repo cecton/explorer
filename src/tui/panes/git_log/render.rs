@@ -41,7 +41,6 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             self.list_rows = list_rows;
             let window = Window::GitLog(window_id);
             let state = &mut global_data.state;
-            state.pane_manager.set_window_page_size(&window, list_rows);
 
             // A flash ends on its own clock: the tick that would repaint for it is a whole
             // second away, so the copy asks for the frame that turns it off. The notice of a
@@ -77,17 +76,14 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .get(&window_id)
                 .map(crate::tui::panes::git_log::list::visible_len)
                 .unwrap_or(0);
-            state.pane_manager.set_window_scroll_max(&window, visible);
-            state.pane_manager.clamp_scroll(&window);
-
-            let mut scroll = state.pane_manager.window_scroll(&window);
+            let mut scroll = state.pane_manager.fit_scroll(&window, list_rows, visible);
             if visible > 0 && list_rows > 0 {
                 if selected < scroll {
                     scroll = selected;
                 } else if selected >= scroll + list_rows {
                     scroll = selected + 1 - list_rows;
                 }
-                state.pane_manager.set_window_scroll(&window, scroll);
+                state.pane_manager.scroll_mut(&window).offset = scroll;
             }
 
             // One entry per painted row, and the chars the query matched in it: the filter

@@ -78,8 +78,8 @@ pub(crate) fn body_start(doc: &Doc) -> usize {
 pub(crate) fn start_view(state: &mut crate::tui::state::AppState, id: usize) {
     use crate::tui::pane_manager::Window;
     let window = Window::Discussion(id);
-    state.pane_manager.set_window_scroll(&window, 0);
-    state.pane_manager.set_window_scroll_max(&window, 0);
+    state.pane_manager.scroll_mut(&window).offset = 0;
+    state.pane_manager.scroll_mut(&window).scroll_max = 0;
 }
 
 /// The document of `discussion` at `width`, laid out again only where its texts, the width

@@ -330,7 +330,7 @@ impl FilePreviewComponent {
         }
 
         let window = Window::FilePreview(key);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.scroll(&window).offset;
         let Some(search) = state.previews.get(&key).and_then(|p| p.search.as_ref()) else {
             return;
         };
@@ -626,7 +626,7 @@ impl FilePreviewComponent {
         row: usize,
     ) -> usize {
         use crate::tui::pane_manager::Window;
-        let scroll = state.pane_manager.window_scroll(&Window::FilePreview(key));
+        let scroll = state.pane_manager.scroll(&Window::FilePreview(key)).offset;
         let rel_y = row.saturating_sub(self.content_origin_row);
         (scroll + rel_y + 1).clamp(1, line_count(state, key).max(1))
     }
@@ -645,7 +645,7 @@ impl FilePreviewComponent {
         use crate::tui::pane_manager::Window;
         use unicode_segmentation::UnicodeSegmentation;
         let window = Window::FilePreview(key);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.scroll(&window).offset;
 
         let total_lines = data.line_starts.len();
         let (content_start_col, content_width) = text_columns(self.content_col_count, total_lines);
@@ -912,10 +912,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
             global_data
                 .state
                 .pane_manager
-                .set_window_page_size(&window, visible_rows);
-            global_data
-                .state
-                .pane_manager
                 .set_window_page_width(&window, bounds.col_width.as_usize());
 
             if global_data.state.shows_markdown(file_key) {
@@ -929,11 +925,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 let data = file.data.read();
                 data.line_starts.len()
             };
-            global_data.state.pane_manager.set_window_scroll_max(
+            let scroll = global_data.state.pane_manager.fit_scroll(
                 &window,
+                visible_rows,
                 crate::tui::pane_manager::scroll_extent(total_lines, visible_rows),
             );
-            global_data.state.pane_manager.clamp_scroll(&window);
 
             let state = &global_data.state;
             let mut render_ops = RenderOpIRVec::new();
@@ -942,7 +938,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
             let file = &snapshot[file_key.0];
 
             let data = file.data.read();
-            let scroll = state.pane_manager.window_scroll(&window);
             let colored_guard = file.colored_lines.lock();
 
             let ui = &state.theme.ui;
@@ -1160,7 +1155,7 @@ impl FilePreviewComponent {
             let width = state.pane_manager.window_page_width(&window);
             Self::layout_rendered(state, key, width);
         }
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.scroll(&window).offset;
         let files = state.files.load();
         let data = files[key.0].data.read();
         let lines = state
@@ -1189,7 +1184,7 @@ impl FilePreviewComponent {
         drop(data);
         state.preview_mut(key).view = chosen;
         state.text_selection = None;
-        state.pane_manager.set_window_scroll(&window, target);
+        state.pane_manager.scroll_mut(&window).offset = target;
         state.mark_session_dirty();
     }
 
@@ -1252,22 +1247,19 @@ impl FilePreviewComponent {
         let origin = current_box.style_adjusted_bounds.origin_pos;
         let bounds = current_box.style_adjusted_bounds.bounds_size;
         let (rows, width) = (bounds.row_height.as_usize(), bounds.col_width.as_usize());
+        let window = Window::FilePreview(key);
         if rows == 0 || width == 0 {
+            global_data.state.pane_manager.scroll_mut(&window).page_size = rows;
             return;
         }
         let state = &mut global_data.state;
-        let window = Window::FilePreview(key);
         let line_count = Self::layout_rendered(state, key, width);
         let files = Arc::clone(&state.files);
         let snapshot = files.load();
         let file = &snapshot[key.0];
         let data = file.data.read();
         let marks = Self::rendered_marks(&data, state.highlights(key));
-        state
-            .pane_manager
-            .set_window_scroll_max(&window, line_count);
-        state.pane_manager.clamp_scroll(&window);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.fit_scroll(&window, rows, line_count);
         self.markdown.set_geometry(origin, rows, width);
 
         let theme = &state.theme;
@@ -1307,7 +1299,7 @@ impl FilePreviewComponent {
         key: crate::loader::FileKey,
     ) -> bool {
         use crate::tui::pane_manager::Window;
-        let scroll = state.pane_manager.window_scroll(&Window::FilePreview(key));
+        let scroll = state.pane_manager.scroll(&Window::FilePreview(key)).offset;
         // A file changed since the last frame has a stale layout until that frame: the offsets
         // of this press must name the text as it is now.
         let width = state
@@ -1488,7 +1480,7 @@ pub(crate) fn scroll_to_ranges(
 ) {
     use crate::tui::pane_manager::Window;
     let window = Window::FilePreview(key);
-    let page_size = state.pane_manager.window_page_size(&window);
+    let page_size = state.pane_manager.scroll(&window).page_size;
     let page_width = state.pane_manager.window_page_width(&window);
     if state.shows_markdown(key) {
         let files = state.files.load();
@@ -1503,8 +1495,8 @@ pub(crate) fn scroll_to_ranges(
         });
         state
             .pane_manager
-            .set_window_scroll(&window, row.unwrap_or(0).saturating_sub(page_size / 5));
-        state.pane_manager.clamp_scroll(&window);
+            .scroll_mut(&window)
+            .scroll_to(row.unwrap_or(0).saturating_sub(page_size / 5));
         return;
     }
     let target = {
@@ -1517,8 +1509,7 @@ pub(crate) fn scroll_to_ranges(
             page_size,
         )
     };
-    state.pane_manager.set_window_scroll(&window, target);
-    state.pane_manager.clamp_scroll(&window);
+    state.pane_manager.scroll_mut(&window).scroll_to(target);
 }
 
 /// The first line to show for `ranges`: their whole span if its rows fit the page, else the first.
@@ -2460,18 +2451,16 @@ mod tests {
         let window = Window::FilePreview(crate::loader::FileKey(0));
         let mut manager = PaneManager::new();
         manager.push_window(window, Side::After);
-        manager.set_window_page_size(&window, page_size);
-        manager.set_window_scroll_max(
-            &window,
-            crate::tui::pane_manager::scroll_extent(lines, page_size),
-        );
+        manager.scroll_mut(&window).page_size = page_size;
+        manager.scroll_mut(&window).scroll_max =
+            crate::tui::pane_manager::scroll_extent(lines, page_size);
         let end = InputEvent::Keyboard(KeyPress::Plain {
             key: Key::SpecialKey(SpecialKey::End),
         });
         manager.scroll_for_input(&window, &end);
         (
-            manager.window_scroll(&window),
-            manager.window_scroll_state(&window).scroll_max,
+            manager.scroll(&window).offset,
+            manager.scroll(&window).scroll_max,
         )
     }
 
@@ -3097,7 +3086,7 @@ mod markdown_tests {
         let (_dir, mut component, mut data) = rig(&content);
         paint(&mut component, &mut data);
         let window = Window::FilePreview(FileKey(0));
-        data.state.pane_manager.set_window_scroll(&window, 10_000);
+        data.state.pane_manager.scroll_mut(&window).offset = 10_000;
         paint(&mut component, &mut data);
         let rows = data.state.previews[&FileKey(0)]
             .rendered
@@ -3105,7 +3094,7 @@ mod markdown_tests {
             .unwrap()
             .lines
             .len();
-        assert_eq!(data.state.pane_manager.window_scroll(&window), rows - 10);
+        assert_eq!(data.state.pane_manager.scroll(&window).offset, rows - 10);
     }
 
     #[test]
@@ -3293,7 +3282,7 @@ mod markdown_tests {
         let (_dir, mut component, mut data) = rig("# Title\n\nalpha beta\ngamma delta\n");
         data.state.preview_mut(FileKey(0)).view = Some(PreviewView::Source);
         paint(&mut component, &mut data);
-        data.state.pane_manager.set_window_scroll(&window, 3);
+        data.state.pane_manager.scroll_mut(&window).offset = 3;
 
         component.set_view(&mut data.state, FileKey(0), PreviewView::Rendered);
 
@@ -3306,7 +3295,7 @@ mod markdown_tests {
             .iter()
             .position(|line| line.spans.iter().any(|span| span.text.contains("alpha")))
             .unwrap();
-        assert_eq!(data.state.pane_manager.window_scroll(&window), paragraph);
+        assert_eq!(data.state.pane_manager.scroll(&window).offset, paragraph);
     }
 
     #[test]
@@ -3323,11 +3312,11 @@ mod markdown_tests {
             .lines
             .len()
             - 1;
-        data.state.pane_manager.set_window_scroll(&window, last_row);
+        data.state.pane_manager.scroll_mut(&window).offset = last_row;
 
         component.set_view(&mut data.state, FileKey(0), PreviewView::Source);
 
-        assert_eq!(data.state.pane_manager.window_scroll(&window), 24);
+        assert_eq!(data.state.pane_manager.scroll(&window).offset, 24);
     }
 
     #[test]
@@ -3338,11 +3327,9 @@ mod markdown_tests {
         let (_dir, mut component, mut data) = rig(&content);
         data.state.preview_mut(FileKey(0)).view = Some(PreviewView::Source);
         paint(&mut component, &mut data);
-        data.state
-            .pane_manager
-            .set_window_scroll(&window, usize::MAX);
+        data.state.pane_manager.scroll_mut(&window).offset = usize::MAX;
         paint(&mut component, &mut data);
-        assert!(data.state.pane_manager.window_scroll(&window) > 0);
+        assert!(data.state.pane_manager.scroll(&window).offset > 0);
 
         component.set_view(&mut data.state, FileKey(0), PreviewView::Rendered);
 
@@ -3355,6 +3342,6 @@ mod markdown_tests {
             .iter()
             .rposition(|line| line.spans.iter().any(|span| span.text.contains("alpha")))
             .unwrap();
-        assert_eq!(data.state.pane_manager.window_scroll(&window), last_text);
+        assert_eq!(data.state.pane_manager.scroll(&window).offset, last_text);
     }
 }

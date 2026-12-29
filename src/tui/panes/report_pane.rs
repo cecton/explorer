@@ -65,7 +65,7 @@ impl ReportComponent {
     ) -> bool {
         use crate::tui::pane_manager::Window;
         let window = Window::Report(id);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let scroll = state.pane_manager.scroll(&window).offset;
         let Some(source) = Self::source_of(&state.reports, id, scroll) else {
             return false;
         };
@@ -128,7 +128,7 @@ impl ReportComponent {
             .map_or(0, |report| report.revision + 1);
         crate::tui::focus::focus_window(state, window);
         // The text is new, so it is read from its top, not from where the last one was left.
-        state.pane_manager.set_window_scroll(&window, 0);
+        state.pane_manager.scroll_mut(&window).offset = 0;
         // A selection made on the old text names offsets that now point elsewhere.
         if state
             .text_selection
@@ -234,10 +234,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
             };
             let lines_len = Self::lines(report, width, &state.theme).len();
             let window = Window::Report(id);
-            state.pane_manager.set_window_page_size(&window, rows);
-            state.pane_manager.set_window_scroll_max(&window, lines_len);
-            state.pane_manager.clamp_scroll(&window);
-            let scroll = state.pane_manager.window_scroll(&window);
+            let scroll = state.pane_manager.fit_scroll(&window, rows, lines_len);
             self.view.set_geometry(origin, rows, width);
 
             let theme = &state.theme;
@@ -319,7 +316,7 @@ mod tests {
         assert_eq!(again, first);
         assert_eq!(state.reports[&first].markdown, "# again");
         assert_eq!(
-            state.pane_manager.window_scroll(&Window::Report(first)),
+            state.pane_manager.scroll(&Window::Report(first)).offset,
             0,
             "a replaced report is read from its top"
         );

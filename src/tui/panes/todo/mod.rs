@@ -120,7 +120,7 @@ impl TodoComponent {
             .as_usize()
             .saturating_sub(self.doc_origin.0)
             .min(self.doc_rows.saturating_sub(1));
-        state.pane_manager.window_scroll(&Window::Todo(id)) + row
+        state.pane_manager.scroll(&Window::Todo(id)).offset + row
     }
 
     /// The text and source offset under a screen position, clamped to the text area.
@@ -339,7 +339,8 @@ impl TodoComponent {
         use crate::tui::pane_manager::Window;
         let page = state
             .pane_manager
-            .window_page_size(&Window::Todo(id))
+            .scroll(&Window::Todo(id))
+            .page_size
             .max(1);
         let Some(mut shown) = state.todo_windows.remove(&id) else {
             return;
@@ -385,8 +386,8 @@ impl TodoComponent {
         };
         shown.cursor = block;
         let window = Window::Todo(id);
-        let page = state.pane_manager.window_page_size(&window).max(1);
-        let scroll = state.pane_manager.window_scroll(&window);
+        let page = state.pane_manager.scroll(&window).page_size.max(1);
+        let scroll = state.pane_manager.scroll(&window).offset;
         let target = if first < scroll {
             first
         } else if first + rows > scroll + page {
@@ -394,8 +395,7 @@ impl TodoComponent {
         } else {
             scroll
         };
-        state.pane_manager.set_window_scroll(&window, target);
-        state.pane_manager.clamp_scroll(&window);
+        state.pane_manager.scroll_mut(&window).scroll_to(target);
     }
 
     /// Opens what the block cursor is on: a child's window or a linked conversation.
@@ -671,12 +671,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
             self.doc_rows = rows;
             self.doc_width = text_width;
 
-            state.pane_manager.set_window_page_size(&window, rows);
-            state
-                .pane_manager
-                .set_window_scroll_max(&window, line_count);
-            state.pane_manager.clamp_scroll(&window);
-            let mut scroll = state.pane_manager.window_scroll(&window);
+            let mut scroll = state.pane_manager.fit_scroll(&window, rows, line_count);
             if let Some((first, count)) = edit_at {
                 let target = if first < scroll {
                     first
@@ -685,9 +680,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 } else {
                     scroll
                 };
-                state.pane_manager.set_window_scroll(&window, target);
-                state.pane_manager.clamp_scroll(&window);
-                scroll = state.pane_manager.window_scroll(&window);
+                state.pane_manager.scroll_mut(&window).scroll_to(target);
+                scroll = state.pane_manager.scroll(&window).offset;
             }
 
             let theme = &state.theme;
@@ -1606,7 +1600,8 @@ mod edit_tests {
         use crate::tui::pane_manager::Window;
         f.state
             .pane_manager
-            .set_window_page_size(&Window::Todo(f.id), 20);
+            .scroll_mut(&Window::Todo(f.id))
+            .page_size = 20;
         TodoComponent::begin_edit(&mut f.state, f.id, TodoEditTarget::Body);
         TodoComponent::refresh_layout(&mut f.state, f.id, 60);
         let layout = f.state.todo_windows[&f.id].layout.as_ref().unwrap();

@@ -487,7 +487,7 @@ mod tests {
             .expect("a header row");
         assert!(super::hints(&state).1.contains("Enter:Open"));
         assert!(super::hints(&state).1.contains("Space:Toggle"));
-        state.pane_manager.set_window_scroll(&window, header);
+        state.pane_manager.scroll_mut(&window).offset = header;
         assert!(!super::hints(&state).1.contains("Enter:Open"));
         assert!(super::hints(&state).1.contains("Space:Toggle"));
         let total = state.diff_views[&id]
@@ -495,7 +495,7 @@ mod tests {
             .iter()
             .position(|row| *row == DiffRow::Total)
             .expect("a total row");
-        state.pane_manager.set_window_scroll(&window, total);
+        state.pane_manager.scroll_mut(&window).offset = total;
         assert!(!super::hints(&state).1.contains("Space:Toggle"));
     }
 

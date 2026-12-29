@@ -603,7 +603,7 @@ fn file_description(state: &crate::tui::state::AppState, key: crate::loader::Fil
     if state.shows_markdown(key) {
         return format!("file {path}, {total} lines, rendered as markdown");
     }
-    let top = state.pane_manager.window_scroll(&Window::FilePreview(key)) + 1;
+    let top = state.pane_manager.scroll(&Window::FilePreview(key)).offset + 1;
     format!("file {path}, {total} lines, line {top} at the top")
 }
 
@@ -649,7 +649,8 @@ fn commit_description(state: &crate::tui::state::AppState, commit: [u8; 20]) -> 
     }
     let scroll = state
         .pane_manager
-        .window_scroll(&Window::CommitDiff(commit));
+        .scroll(&Window::CommitDiff(commit))
+        .offset;
     let file = match (
         state.commit_diffs.get(commit),
         state.diff_views.get(&commit),

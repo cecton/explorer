@@ -690,28 +690,26 @@ impl PaneManager {
 }
 
 impl PaneManager {
-    /// Current scroll offset for `window`.
-    pub fn window_scroll(&self, window: &Window) -> usize {
-        self.window_states
-            .get(window)
-            .map(|s| s.scroll.offset)
-            .unwrap_or(0)
-    }
-
-    /// The whole scroll of `window`: offset, page size and content height.
-    pub fn window_scroll_state(&self, window: &Window) -> crate::tui::widgets::scrollbar::Scroll {
+    /// The scroll of `window`: offset, page size and content height.
+    pub fn scroll(&self, window: &Window) -> crate::tui::widgets::scrollbar::Scroll {
         self.window_states
             .get(window)
             .map(|s| s.scroll)
             .unwrap_or_default()
     }
 
-    /// Rendered page size for `window`.
-    pub fn window_page_size(&self, window: &Window) -> usize {
-        self.window_states
-            .get(window)
-            .map(|s| s.scroll.page_size)
-            .unwrap_or(0)
+    pub fn scroll_mut(&mut self, window: &Window) -> &mut crate::tui::widgets::scrollbar::Scroll {
+        &mut self.window_states.entry(*window).or_default().scroll
+    }
+
+    /// Records what a paint of `window` shows, `page_size` rows of `scroll_max`, and answers
+    /// the offset brought back within them: the content can shrink between two paints.
+    pub fn fit_scroll(&mut self, window: &Window, page_size: usize, scroll_max: usize) -> usize {
+        let scroll = self.scroll_mut(window);
+        scroll.page_size = page_size;
+        scroll.scroll_max = scroll_max;
+        scroll.clamp();
+        scroll.offset
     }
 
     /// Number of columns of `window` at its last paint.
@@ -722,32 +720,8 @@ impl PaneManager {
             .unwrap_or(0)
     }
 
-    /// Sets the scroll offset for `window`.
-    pub fn set_window_scroll(&mut self, window: &Window, scroll: usize) {
-        self.window_states.entry(*window).or_default().scroll.offset = scroll;
-    }
-
-    /// Sets the rendered page size for `window`.
-    pub fn set_window_page_size(&mut self, window: &Window, page_size: usize) {
-        self.window_states
-            .entry(*window)
-            .or_default()
-            .scroll
-            .page_size = page_size;
-    }
-
-    /// Sets the number of columns of `window` at its last paint.
     pub fn set_window_page_width(&mut self, window: &Window, page_width: usize) {
         self.window_states.entry(*window).or_default().page_width = page_width;
-    }
-
-    /// Sets the total content height for `window`.
-    pub fn set_window_scroll_max(&mut self, window: &Window, scroll_max: usize) {
-        self.window_states
-            .entry(*window)
-            .or_default()
-            .scroll
-            .scroll_max = scroll_max;
     }
 
     #[cfg(test)]
@@ -784,8 +758,9 @@ impl PaneManager {
     /// Up/Down and Shift+Up/Down by a row, PageUp/PageDown by a page, Home/End and Ctrl+A/Ctrl+E to the
     /// ends, the wheel by `WHEEL_STEP`.
     pub fn scroll_for_input(&mut self, window: &Window, input_event: &InputEvent) -> bool {
-        let current = self.window_scroll(window);
-        let page = self.window_page_size(window).max(1);
+        let scroll = self.scroll(window);
+        let current = scroll.offset;
+        let page = scroll.page_size.max(1);
         let target = match input_event {
             InputEvent::Keyboard(KeyPress::Plain { key }) => match key {
                 Key::SpecialKey(SpecialKey::Up) => current.saturating_sub(1),
@@ -830,17 +805,8 @@ impl PaneManager {
             },
             _ => return false,
         };
-        self.set_window_scroll(window, target);
-        self.clamp_scroll(window);
+        self.scroll_mut(window).scroll_to(target);
         true
-    }
-
-    /// Clamps `window`'s scroll offset so the visible page stays within the content.
-    pub fn clamp_scroll(&mut self, window: &Window) {
-        let Some(state) = self.window_states.get_mut(window) else {
-            return;
-        };
-        state.scroll.clamp();
     }
 }
 
@@ -932,8 +898,8 @@ mod tests {
         use crate::tui::test_support::key;
         let window = Window::GitLog(1);
         let mut manager = make_manager(&[window]);
-        manager.set_window_page_size(&window, 10);
-        manager.set_window_scroll_max(&window, 100);
+        manager.scroll_mut(&window).page_size = 10;
+        manager.scroll_mut(&window).scroll_max = 100;
         let wheel = |kind| {
             InputEvent::Mouse(MouseInput {
                 pos: VPPos::default(),
@@ -942,21 +908,21 @@ mod tests {
             })
         };
         assert!(manager.scroll_for_input(&window, &key(Key::SpecialKey(SpecialKey::Down))));
-        assert_eq!(manager.window_scroll(&window), 1);
+        assert_eq!(manager.scroll(&window).offset, 1);
         assert!(manager.scroll_for_input(&window, &key(Key::SpecialKey(SpecialKey::PageDown))));
-        assert_eq!(manager.window_scroll(&window), 11);
+        assert_eq!(manager.scroll(&window).offset, 11);
         assert!(manager.scroll_for_input(&window, &wheel(MouseInputKind::ScrollUp)));
-        assert_eq!(manager.window_scroll(&window), 11 - WHEEL_STEP);
+        assert_eq!(manager.scroll(&window).offset, 11 - WHEEL_STEP);
         assert!(manager.scroll_for_input(&window, &key(Key::SpecialKey(SpecialKey::End))));
-        assert_eq!(manager.window_scroll(&window), 90);
+        assert_eq!(manager.scroll(&window).offset, 90);
         assert!(manager.scroll_for_input(&window, &key(Key::SpecialKey(SpecialKey::Down))));
-        assert_eq!(manager.window_scroll(&window), 90);
+        assert_eq!(manager.scroll(&window).offset, 90);
         let ctrl_a = InputEvent::Keyboard(KeyPress::WithModifiers {
             key: Key::Character('a'),
             mask: ModifierKeysMask::new().with_ctrl(),
         });
         assert!(manager.scroll_for_input(&window, &ctrl_a));
-        assert_eq!(manager.window_scroll(&window), 0);
+        assert_eq!(manager.scroll(&window).offset, 0);
         assert!(!manager.scroll_for_input(&window, &key(Key::Character('x'))));
         let shift = |key| {
             InputEvent::Keyboard(KeyPress::WithModifiers {
@@ -965,10 +931,10 @@ mod tests {
             })
         };
         assert!(manager.scroll_for_input(&window, &shift(SpecialKey::Down)));
-        assert_eq!(manager.window_scroll(&window), 1);
+        assert_eq!(manager.scroll(&window).offset, 1);
         assert!(manager.scroll_for_input(&window, &shift(SpecialKey::Up)));
         assert!(manager.scroll_for_input(&window, &shift(SpecialKey::Up)));
-        assert_eq!(manager.window_scroll(&window), 0);
+        assert_eq!(manager.scroll(&window).offset, 0);
         assert!(!manager.scroll_for_input(&window, &shift(SpecialKey::Left)));
         let combo = |mask| {
             InputEvent::Keyboard(KeyPress::WithModifiers {
@@ -985,7 +951,7 @@ mod tests {
             &combo(ModifierKeysMask::new().with_shift().with_alt())
         ));
         assert!(!manager.scroll_for_input(&window, &combo(ModifierKeysMask::new().with_alt())));
-        assert_eq!(manager.window_scroll(&window), 0);
+        assert_eq!(manager.scroll(&window).offset, 0);
     }
 
     #[test]

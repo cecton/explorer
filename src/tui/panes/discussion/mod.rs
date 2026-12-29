@@ -133,7 +133,8 @@ impl DiscussionComponent {
             .saturating_sub(origin_col + bands.side);
         let scroll = state
             .pane_manager
-            .window_scroll(&Window::Discussion(window_id));
+            .scroll(&Window::Discussion(window_id))
+            .offset;
         let doc_row = bands.doc_row(row, self.body_start, scroll);
         crate::tui::document::locate(&cache.doc, doc_row, col)
     }
@@ -247,8 +248,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             .pending
             .iter()
             .any(|entry| entry.window == id);
-        let scroll = state.pane_manager.window_scroll(&window);
-        let page = state.pane_manager.window_page_size(&window).max(1);
+        let scroll = state.pane_manager.scroll(&window).offset;
+        let page = state.pane_manager.scroll(&window).page_size.max(1);
 
         let target = match &input_event {
             InputEvent::Keyboard(KeyPress::Plain {
@@ -370,8 +371,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 return Ok(EventPropagation::Propagate);
             }
         };
-        state.pane_manager.set_window_scroll(&window, target);
-        state.pane_manager.clamp_scroll(&window);
+        state.pane_manager.scroll_mut(&window).scroll_to(target);
         Ok(EventPropagation::ConsumedRender)
     }
 
@@ -520,7 +520,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
 
             let body_lines = doc.len() - body_start;
             let max_scroll = body_lines.saturating_sub(bands.body_rows);
-            let previous = state.pane_manager.window_scroll_state(&window);
+            let previous = state.pane_manager.scroll(&window);
             // The view rides the bottom of the body across anything that changes how much
             // of it fits, `previous` being the previous frame's scroll and `at_end` its
             // bottom. A running turn rides it from its first frame, where the body still
@@ -664,13 +664,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 );
             }
 
-            state
-                .pane_manager
-                .set_window_page_size(&window, bands.body_rows);
-            state
-                .pane_manager
-                .set_window_scroll_max(&window, body_lines);
-            state.pane_manager.set_window_scroll(&window, scroll);
+            *state.pane_manager.scroll_mut(&window) = crate::tui::widgets::scrollbar::Scroll {
+                offset: scroll,
+                page_size: bands.body_rows,
+                scroll_max: body_lines,
+            };
             if let Some(discussion) = state.discussions.get_mut(&window_id) {
                 discussion.draft.render(
                     &mut input_ops,
@@ -1023,7 +1021,7 @@ mod tests {
         let scroll = global_data
             .state
             .pane_manager
-            .window_scroll_state(&Window::Discussion(0));
+            .scroll(&Window::Discussion(0));
         assert_eq!(scroll.page_size, rows);
         let body_lines = global_data.state.discussions[&0].doc_cache.doc.len() - 1;
         assert_eq!(scroll.scroll_max, body_lines, "the prompt is not scrolled");
@@ -1125,7 +1123,7 @@ mod tests {
         let scroll = |global_data: &GlobalData<
             crate::tui::state::AppState,
             crate::signal::AppSignal,
-        >| global_data.state.pane_manager.window_scroll(&window);
+        >| global_data.state.pane_manager.scroll(&window).offset;
 
         type_into(
             &mut component,

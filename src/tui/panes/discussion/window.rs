@@ -246,7 +246,8 @@ pub(crate) fn turn_finished(
                     discussion.thinking.clear();
                     state
                         .pane_manager
-                        .set_window_scroll(&Window::Discussion(*id), 0);
+                        .scroll_mut(&Window::Discussion(*id))
+                        .offset = 0;
                 }
             }
         }

@@ -149,8 +149,7 @@ fn scroll_to(
         | Window::Report(_)
         | Window::Todo(_)
         | Window::Discussion(_) => {
-            state.pane_manager.set_window_scroll(window, target);
-            state.pane_manager.clamp_scroll(window);
+            state.pane_manager.scroll_mut(window).scroll_to(target);
             if matches!(window, Window::FilePreview(_)) {
                 state.mark_session_dirty();
             }
@@ -219,7 +218,7 @@ fn scroll_metrics(
             scroll_max: scrollback_len + buffer_height,
         });
     }
-    let mut scroll = state.pane_manager.window_scroll_state(window);
+    let mut scroll = state.pane_manager.scroll(window);
     // A commit diff scrolls past its content to bring the last file header to the top, even
     // when the diff fits; the bar shows the content alone, not that room.
     if let Window::CommitDiff(id) = window
@@ -934,7 +933,7 @@ mod tests {
         );
         let window = Window::GitLog(fixture.id);
         assert_eq!(
-            state.pane_manager.window_scroll(&window),
+            state.pane_manager.scroll(&window).offset,
             0,
             "the list did not move"
         );
@@ -986,9 +985,9 @@ mod tests {
         };
         state.diff_views.insert(id, DiffViewState::new(&diff));
         let rows = state.diff_views[&id].rows().len();
-        state.pane_manager.set_window_page_size(&window, 24);
+        state.pane_manager.scroll_mut(&window).page_size = 24;
         // What the window itself allows: past the content, until the header is on top.
-        state.pane_manager.set_window_scroll_max(&window, rows + 24);
+        state.pane_manager.scroll_mut(&window).scroll_max = rows + 24;
         let fits = scroll_metrics(&state, &window).expect("a diff has metrics");
         assert_eq!(
             fits.scroll_max, rows,
@@ -1000,7 +999,7 @@ mod tests {
             "nothing scrolls, so the thumb fills the track"
         );
 
-        state.pane_manager.set_window_page_size(&window, 2);
+        state.pane_manager.scroll_mut(&window).page_size = 2;
         let tall = scroll_metrics(&state, &window).expect("a diff has metrics");
         assert_eq!(
             tall.scroll_max,
@@ -1067,7 +1066,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            global_data.state.pane_manager.window_scroll(&left),
+            global_data.state.pane_manager.scroll(&left).offset,
             0,
             "the press landed on the thumb"
         );
@@ -1083,7 +1082,7 @@ mod tests {
             "the press after the lost release clicks the text"
         );
         assert_eq!(
-            global_data.state.pane_manager.window_scroll(&left),
+            global_data.state.pane_manager.scroll(&left).offset,
             0,
             "and does not scroll what the bar scrolls"
         );

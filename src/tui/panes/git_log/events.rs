@@ -289,7 +289,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 if row < self.list_rows {
-                    let scroll = pane_manager.window_scroll(&Window::GitLog(window_id));
+                    let scroll = pane_manager.scroll(&Window::GitLog(window_id)).offset;
                     if Self::move_selection(
                         win,
                         scroll + row,
