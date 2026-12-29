@@ -365,7 +365,6 @@ mod tests {
 
     fn slot(window: Window) -> PaneSlot {
         PaneSlot {
-            slot: 0,
             window,
             box_: FlexBox::default(),
         }

@@ -116,7 +116,8 @@ fn render_panes(
         .pane_manager
         .visible()
         .iter()
-        .map(|slot| (slot.slot, slot.box_))
+        .map(|slot| slot.box_)
+        .enumerate()
         .collect();
     for (slot, box_) in boxes {
         let pane_id = crate::tui::pane_component::pane_id(slot);

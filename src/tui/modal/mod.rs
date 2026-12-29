@@ -600,7 +600,6 @@ mod tests {
 
     fn pane(window: Window, col: u16, width: u16) -> crate::tui::pane_manager::PaneSlot {
         crate::tui::pane_manager::PaneSlot {
-            slot: 0,
             window,
             box_: crate::tui::test_support::frame_box_at(col, 0, width, 30),
         }

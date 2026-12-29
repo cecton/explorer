@@ -112,8 +112,6 @@ pub enum Side {
 /// A positioned pane produced by the layout engine.
 #[derive(Clone, Debug)]
 pub struct PaneSlot {
-    /// Zero-based position in the visible pane layout.
-    pub slot: usize,
     /// Window rendered in this slot.
     pub window: Window,
     /// Computed layout box for the pane.
@@ -186,10 +184,7 @@ impl PaneManager {
             }
             self.clamp_view_start();
         }
-        let focused = self
-            .focused_window
-            .as_ref()
-            .and_then(|focused| self.window_stack.iter().position(|w| w == focused));
+        let focused = self.focused_pos();
         self.return_focus = None;
         let at = match (focused, side) {
             (Some(pos), Side::After) => self
@@ -284,23 +279,14 @@ impl PaneManager {
         });
         let was_focused = self.focused_window.as_ref() == Some(window);
         if was_focused {
-            match return_to
-                .or_else(|| self.window_stack.get(pos).copied())
-                .or_else(|| {
-                    pos.checked_sub(1)
-                        .and_then(|p| self.window_stack.get(p))
-                        .copied()
-                }) {
+            match return_to.or_else(|| self.neighbour(pos, window)) {
                 Some(next) => self.set_focus(next),
                 None => self.focused_window = None,
             }
         }
         self.clamp_view_start();
-        if was_focused
-            && let Some(focused) = self.focused_window
-            && let Some(at) = self.window_stack.iter().position(|w| *w == focused)
-        {
-            self.reveal(at);
+        if was_focused {
+            self.reveal_focused();
         }
     }
 
@@ -316,21 +302,11 @@ impl PaneManager {
         }
         if self.focused_window.as_ref() == Some(window) {
             self.return_focus = None;
-            // Focus the pane that took the sent pane's place.
-            self.focused_window = self
-                .window_stack
-                .get(pos)
-                .filter(|&&w| w != *window)
-                .or_else(|| pos.checked_sub(1).and_then(|p| self.window_stack.get(p)))
-                .copied();
+            self.focused_window = self.neighbour(pos, window);
         }
         self.clamp_view_start();
         // Signal handlers read the focused slot without laying out first.
-        if let Some(focused) = self.focused_window
-            && let Some(at) = self.window_stack.iter().position(|w| *w == focused)
-        {
-            self.reveal(at);
-        }
+        self.reveal_focused();
     }
 
     /// Replaces `old` with `new` at the same position in the stack, preserving window state
@@ -361,17 +337,8 @@ impl PaneManager {
         if self.return_focus.is_some_and(|(_, from)| from == *old) {
             self.return_focus = None;
         }
-        let moved = self.window_states.remove(old);
-        match (moved, self.window_states.contains_key(&new)) {
-            (Some(_), true) => {}
-            (Some(state), false) => {
-                self.window_states.insert(new, state);
-            }
-            (None, false) => {
-                self.window_states.entry(new).or_default();
-            }
-            (None, true) => {}
-        }
+        let moved = self.window_states.remove(old).unwrap_or_default();
+        self.window_states.entry(new).or_insert(moved);
         if self.focused_window.as_ref() == Some(old) {
             self.set_focus(new);
         }
@@ -447,13 +414,11 @@ impl PaneManager {
         self.surface_rows = surface_size.row_height.as_u16();
         self.surface_cols = surface_size.col_width.as_u16();
         self.clamp_view_start();
-        let focused = self
-            .focused_window
-            .and_then(|focused| self.window_stack.iter().position(|w| *w == focused));
+        let focused = self.focused_pos();
         if let Some(pos) = focused {
             self.reveal(pos);
         }
-        let mut slots = self.layout(surface_size);
+        let mut slots = self.layout();
         if let Some(pos) = focused
             && !slots
                 .iter()
@@ -471,7 +436,7 @@ impl PaneManager {
                 .map(|(start, _)| start);
             if let Some(start) = fitting {
                 self.view_start = start;
-                slots = self.layout(surface_size);
+                slots = self.layout();
             }
         }
         self.visible = slots;
@@ -479,8 +444,7 @@ impl PaneManager {
 
     /// The slot of the focused window, when the view shows it.
     pub fn focused_slot(&self) -> Option<usize> {
-        let focused = self.focused_window.as_ref()?;
-        let pos = self.window_stack.iter().position(|w| w == focused)?;
+        let pos = self.focused_pos()?;
         let slot = pos.checked_sub(self.view_start)?;
         (slot < self.visible.len()).then_some(slot)
     }
@@ -493,16 +457,34 @@ impl PaneManager {
         if len == 0 {
             return;
         }
-        let current = self
-            .focused_window
-            .and_then(|f| self.window_stack.iter().position(|w| *w == f))
-            .unwrap_or(self.view_start);
+        let current = self.focused_pos().unwrap_or(self.view_start);
         let next = match current.checked_add_signed(direction as isize) {
             Some(next) if next < len => next,
             _ => return,
         };
         self.set_focus(self.window_stack[next]);
         self.reveal(next);
+    }
+
+    fn focused_pos(&self) -> Option<usize> {
+        let focused = self.focused_window?;
+        self.window_stack.iter().position(|w| *w == focused)
+    }
+
+    fn reveal_focused(&mut self) {
+        if let Some(pos) = self.focused_pos() {
+            self.reveal(pos);
+        }
+    }
+
+    /// The window that takes the place of one gone from `pos`: the one now there, else the
+    /// one before it, never `gone` itself (`send_to_back` moved it to the end).
+    fn neighbour(&self, pos: usize, gone: &Window) -> Option<Window> {
+        self.window_stack
+            .get(pos)
+            .filter(|w| *w != gone)
+            .or_else(|| pos.checked_sub(1).and_then(|p| self.window_stack.get(p)))
+            .copied()
     }
 
     /// Keeps `view_start` a window at the top of a column: the stack's packing changes with
@@ -570,6 +552,9 @@ impl PaneManager {
             .into_iter()
             .filter(|(column_start, _)| *column_start >= start)
         {
+            // A column is drawn whole or not at all: one cut at `MAX_PANES` would leave its
+            // bottom panes on screen with nothing drawn in their box, and a window Tab reached
+            // there could never be shown.
             if drawn == cols || (drawn > 0 && panes + count > MAX_PANES) {
                 break;
             }
@@ -591,15 +576,16 @@ impl PaneManager {
         let mut start = 0;
         while start < self.window_stack.len() {
             // A column always advances: a zero-length one would loop here forever.
-            let count = self.column_at(start, self.surface_rows).len().max(1);
+            let count = self.column_at(start).len().max(1);
             columns.push((start, count));
             start += count;
         }
         columns
     }
 
-    /// The rows `window` asks for on a surface of `surface_rows`.
-    fn requested_rows(&self, window: &Window, surface_rows: u16) -> u16 {
+    /// The rows `window` asks for on the surface.
+    fn requested_rows(&self, window: &Window) -> u16 {
+        let surface_rows = self.surface_rows;
         let pane_size = self
             .window_states
             .get(window)
@@ -614,11 +600,12 @@ impl PaneManager {
     ///
     /// A column always holds at least one pane, even on a surface of no rows yet (before the
     /// first frame): `columns` walks the stack by column length, so an empty one would stall.
-    fn column_at(&self, start: usize, surface_rows: u16) -> Vec<(Window, u16)> {
+    fn column_at(&self, start: usize) -> Vec<(Window, u16)> {
+        let surface_rows = self.surface_rows;
         let mut panes: Vec<(Window, u16)> = Vec::new();
         let mut used_rows: u16 = 0;
         for window in self.window_stack.get(start..).unwrap_or_default() {
-            let requested_rows = self.requested_rows(window, surface_rows);
+            let requested_rows = self.requested_rows(window);
             let remaining_rows = surface_rows.saturating_sub(used_rows);
             if !panes.is_empty()
                 && (remaining_rows == 0
@@ -639,41 +626,26 @@ impl PaneManager {
         panes
     }
 
-    /// Lays the visible panes out into columns and rows, from `view_start` on.
-    ///
-    /// The columns are those of `column_grid`.
-    /// Within each column, panes are stacked top-to-bottom using their requested
-    /// `PaneSize`. The last pane in each column is stretched to fill any remaining
-    /// vertical space in that column.
-    fn layout(&self, surface_size: VPSize) -> Vec<PaneSlot> {
-        let surface_cols = surface_size.col_width.as_u16();
-        let surface_rows = surface_size.row_height.as_u16();
-        if surface_rows == 0 || surface_cols == 0 {
+    /// Lays the panes `drawn_range` draws from `view_start` into the columns of
+    /// `column_grid`, each column stacked as `column_at` sizes it.
+    fn layout(&self) -> Vec<PaneSlot> {
+        if self.surface_rows == 0 || self.surface_cols == 0 {
             return Vec::new();
         }
-
-        let grid = column_grid(surface_cols);
-        let cols = grid.len();
-
-        let mut slots: Vec<PaneSlot> = Vec::with_capacity(MAX_PANES);
-        let mut start = self.view_start.min(self.window_stack.len());
-        let mut col: usize = 0;
-        while start < self.window_stack.len() && col < cols {
-            let column = self.column_at(start, surface_rows);
-            debug_assert!(!column.is_empty(), "a column always holds a pane");
-            // A column is rendered whole or not at all: a column cut at `MAX_PANES` would leave
-            // its bottom panes on screen with nothing drawn in their box, and a window Tab
-            // reached there could never be shown.
-            if !slots.is_empty() && slots.len() + column.len() > MAX_PANES {
+        let Some((mut start, end)) = self.drawn_range(self.view_start) else {
+            return Vec::new();
+        };
+        let mut slots: Vec<PaneSlot> = Vec::with_capacity(end - start);
+        for (column_start, column_width) in column_grid(self.surface_cols) {
+            if start >= end {
                 break;
             }
+            let column = self.column_at(start);
             let mut used_rows: u16 = 0;
             for (window, rows) in &column {
-                let (column_start, column_width) = grid[col];
                 let origin = vp_col(column_start as u16) + vp_row(self.surface_top + used_rows);
                 let size = vp_width(column_width as u16) + vp_height(*rows);
                 slots.push(PaneSlot {
-                    slot: slots.len(),
                     window: *window,
                     box_: FlexBox {
                         style_adjusted_bounds: VPBoundingBox::new(origin, size),
@@ -683,7 +655,6 @@ impl PaneManager {
                 used_rows += rows;
             }
             start += column.len();
-            col += 1;
         }
         slots
     }
@@ -867,6 +838,13 @@ mod tests {
         manager
     }
 
+    /// The layout of `manager` on a surface of `size`, without the reveal `relayout` does first.
+    fn layout(manager: &mut PaneManager, size: VPSize) -> Vec<PaneSlot> {
+        manager.surface_rows = size.row_height.as_u16();
+        manager.surface_cols = size.col_width.as_u16();
+        manager.layout()
+    }
+
     fn size(cols: u16, rows: u16) -> VPSize {
         vp_width(cols) + vp_height(rows)
     }
@@ -956,8 +934,8 @@ mod tests {
 
     #[test]
     fn single_full_pane_uses_full_height() {
-        let manager = make_manager(&[Window::Report(0)]);
-        let slots = manager.layout(size(80, 24));
+        let mut manager = make_manager(&[Window::Report(0)]);
+        let slots = layout(&mut manager, size(80, 24));
         assert_eq!(slots.len(), 1);
         assert_eq!(
             slots[0]
@@ -972,8 +950,8 @@ mod tests {
 
     #[test]
     fn two_columns_for_wide_surface() {
-        let manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
-        let slots = manager.layout(size(240, 24));
+        let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
+        let slots = layout(&mut manager, size(240, 24));
         assert_eq!(slots.len(), 2);
         assert_eq!(
             slots[0]
@@ -1001,7 +979,7 @@ mod tests {
         for state in manager.window_states.values_mut() {
             state.pane_size = PaneSize::Half;
         }
-        let slots = manager.layout(size(80, 24));
+        let slots = layout(&mut manager, size(80, 24));
         assert_eq!(slots.len(), 2);
         assert_eq!(
             slots[0]
@@ -1042,7 +1020,7 @@ mod tests {
             .get_mut(&Window::Terminal(0))
             .unwrap()
             .pane_size = PaneSize::Full;
-        let slots = manager.layout(size(200, 24));
+        let slots = layout(&mut manager, size(200, 24));
         assert_eq!(slots.len(), 3);
         // First column: full height.
         assert_eq!(
@@ -1096,7 +1074,7 @@ mod tests {
                 .unwrap()
                 .pane_size = PaneSize::Quarter;
         }
-        let slots = manager.layout(size(80, 24));
+        let slots = layout(&mut manager, size(80, 24));
         assert_eq!(slots.len(), 4);
         for slot in &slots {
             assert_eq!(
@@ -1131,7 +1109,7 @@ mod tests {
             .get_mut(&Window::GitLog(1))
             .unwrap()
             .pane_size = PaneSize::Half;
-        let slots = manager.layout(size(80, 24));
+        let slots = layout(&mut manager, size(80, 24));
         assert_eq!(slots.len(), 2);
         assert_eq!(
             slots[0]
@@ -1167,7 +1145,7 @@ mod tests {
         }
         // 4 × 25% on a 2-column surface: all 4 panes fit in column 0 at
         // 3 rows each, leaving column 1 empty.
-        let slots = manager.layout(size(200, 12));
+        let slots = layout(&mut manager, size(200, 12));
         assert_eq!(slots.len(), 4);
         for slot in &slots {
             assert_eq!(
@@ -1209,7 +1187,7 @@ mod tests {
             .unwrap()
             .pane_size = PaneSize::Half;
         // 4% leftover (2 rows) on 47-row surface — absorbed into last pane.
-        let slots = manager.layout(size(80, 47));
+        let slots = layout(&mut manager, size(80, 47));
         assert_eq!(slots.len(), 3);
         assert_eq!(
             slots[0]
@@ -2279,8 +2257,8 @@ mod tests {
 
     #[test]
     fn layout_zero_surface_returns_empty() {
-        let manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
-        let slots = manager.layout(size(0, 0));
+        let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
+        let slots = layout(&mut manager, size(0, 0));
         assert!(slots.is_empty());
     }
 
@@ -2288,7 +2266,7 @@ mod tests {
     fn layout_narrow_surface_uses_one_column() {
         let mut manager = make_manager(&[Window::Report(0), Window::GitLog(1)]);
         set_all_pane_sizes(&mut manager, PaneSize::Half);
-        let slots = manager.layout(size(80, 24));
+        let slots = layout(&mut manager, size(80, 24));
         assert_eq!(slots.len(), 2);
         for slot in &slots {
             assert_eq!(
@@ -2311,7 +2289,7 @@ mod tests {
                 Window::Terminal(2),
             ]);
             set_all_pane_sizes(&mut manager, PaneSize::Full);
-            let slots = manager.layout(size(width, 24));
+            let slots = layout(&mut manager, size(width, 24));
             let mut origins: Vec<u16> = slots
                 .iter()
                 .map(|s| s.box_.style_adjusted_bounds.origin_pos.col_index.as_u16())
@@ -2342,7 +2320,7 @@ mod tests {
                 .unwrap()
                 .pane_size = PaneSize::Quarter;
         }
-        let slots = manager.layout(size(400, 64));
+        let slots = layout(&mut manager, size(400, 64));
         assert_eq!(slots.len(), MAX_PANES);
     }
 
@@ -2438,7 +2416,6 @@ mod tests {
                             assert!(view < count, "{cols}x{rows}, {count}");
                             assert!(!manager.visible().is_empty(), "{cols}x{rows}, {count}");
                             for (idx, slot) in manager.visible().iter().enumerate() {
-                                assert_eq!(slot.slot, idx, "{cols}x{rows}, {count} panes");
                                 assert_eq!(manager.slot_window(idx), Some(slot.window));
                                 assert_eq!(manager.window_stack[view + idx], slot.window);
                             }
@@ -2535,7 +2512,7 @@ mod tests {
                 .pane_size = PaneSize::Third;
         }
         // Six columns of three thirds: five fit in `MAX_PANES`, the sixth does not.
-        let slots = manager.layout(size(600, 24));
+        let slots = layout(&mut manager, size(600, 24));
         assert_eq!(slots.len(), MAX_PANES - 1);
         let mut columns: Vec<u16> = slots
             .iter()
