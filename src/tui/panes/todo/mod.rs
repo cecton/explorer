@@ -526,12 +526,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
-                    key: Key::SpecialKey(SpecialKey::Esc),
-                }) => {
-                    crate::tui::focus::close_window(state, window);
-                    return Ok(EventPropagation::ConsumedRender);
-                }
-                InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::SpecialKey(SpecialKey::Backspace),
                 }) => {
                     crate::tui::focus::send_to_back(state, window);
@@ -2048,6 +2042,18 @@ mod edit_tests {
             pos: vp_col((GUTTER + 1) as u16) + vp_row(row as u16),
             maybe_modifier_keys: modifier,
         })
+    }
+
+    #[tokio::test]
+    async fn esc_on_a_todo_window_neither_closes_it_nor_is_swallowed() {
+        let f = fixture();
+        let id = f.id;
+        let (_dir, mut component, mut global_data) = handled(f);
+        let propagation = component
+            .handle_event(&mut global_data, esc(), &mut HasFocus::default())
+            .unwrap();
+        assert_eq!(propagation, EventPropagation::Propagate);
+        assert!(global_data.state.todo_windows.contains_key(&id));
     }
 
     #[tokio::test]

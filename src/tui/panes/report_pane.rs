@@ -192,12 +192,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
             let state = &mut global_data.state;
             match input_event {
                 InputEvent::Keyboard(KeyPress::Plain {
-                    key: Key::SpecialKey(SpecialKey::Esc),
-                }) => {
-                    crate::tui::focus::close_window(state, window);
-                    return Ok(EventPropagation::ConsumedRender);
-                }
-                InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::SpecialKey(SpecialKey::Backspace),
                 }) => {
                     crate::tui::focus::send_to_back(state, window);
@@ -340,9 +334,8 @@ mod tests {
         assert!(session.panes.is_empty(), "{:?}", session.panes.len());
     }
 
-    /// A report is read and gone: closing its window leaves nothing in `AppState`.
     #[test]
-    fn esc_closes_the_window_and_drops_the_report() {
+    fn esc_leaves_the_report_window_open() {
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
@@ -350,17 +343,17 @@ mod tests {
         let mut global_data = crate::tui::test_support::global_data(state);
         let mut component = ReportComponent::new(crate::tui::pane_component::pane_id(0));
 
-        let closed = component
+        let pressed = component
             .handle_event(
                 &mut global_data,
                 key(Key::SpecialKey(SpecialKey::Esc)),
                 &mut HasFocus::default(),
             )
             .unwrap();
-        assert_eq!(closed, EventPropagation::ConsumedRender);
-        assert!(!global_data.state.reports.contains_key(&id));
+        assert_eq!(pressed, EventPropagation::Propagate);
+        assert!(global_data.state.reports.contains_key(&id));
         assert!(
-            !global_data
+            global_data
                 .state
                 .pane_manager
                 .window_stack

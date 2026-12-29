@@ -204,18 +204,18 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                         CommitDiffPaneComponent::folds_apply(state, *id),
                     ) {
                         (true, _) => {
-                            "Up/Down:File  Enter:Open  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                            "Up/Down:File  Enter:Open  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
                         }
                         (false, true) => {
-                            "Up/Down:File  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                            "Up/Down:File  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
                         }
                         (false, false) => {
-                            "Up/Down:File  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Close"
+                            "Up/Down:File  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
                         }
                     }
                 }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
-                Some(Window::Report(_)) => "Bksp:Send to back  Esc:Close",
+                Some(Window::Report(_)) => "Bksp:Send to back",
                 Some(Window::Todo(id)) if state.todo_drafts.contains_key(id) => {
                     "Enter:Create  Shift+Enter:New line  Esc:Discard"
                 }
@@ -236,7 +236,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                     "d:Delete the comment  any other key:Cancel"
                 }
                 Some(Window::Todo(_)) => {
-                    "Bksp:Send to back  Up/Down:Block  Enter:Open  Shift+Enter:Open before  e:Edit  c:Comment  d d:Delete  n,N:New sub-item  Esc:Close"
+                    "Bksp:Send to back  Up/Down:Block  Enter:Open  Shift+Enter:Open before  e:Edit  c:Comment  d d:Delete  n,N:New sub-item"
                 }
                 Some(Window::Terminal(_)) if !state.terminal_grabbed => {
                     "Bksp:Send to back  Enter:grab"

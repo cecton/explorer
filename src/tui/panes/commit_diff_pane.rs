@@ -652,8 +652,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                 return Ok(EventPropagation::ConsumedRender);
             }
 
-            // Esc clears the search before it closes the window: a reader who means to
-            // drop the highlights must not lose the diff with them.
             if let InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Esc),
             }) = input_event
@@ -663,14 +661,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                     .is_some_and(|search| search.search.is_some())
             {
                 state.diff_searches.remove(&id);
-                return Ok(EventPropagation::ConsumedRender);
-            }
-
-            if let InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::SpecialKey(SpecialKey::Esc),
-            }) = input_event
-            {
-                crate::tui::focus::close_window(state, window);
                 return Ok(EventPropagation::ConsumedRender);
             }
 
@@ -1867,9 +1857,8 @@ mod tests {
         assert!(state.search.is_none(), "no search ran while typing");
     }
 
-    /// Esc drops the highlights first, and only closes the window once there are none.
     #[tokio::test]
-    async fn esc_clears_the_search_before_it_closes_the_window() {
+    async fn esc_clears_the_search_and_leaves_the_window_open() {
         use crate::tui::pane_manager::Window;
         let (mut global, mut component, id) = diff_in_a_frame(plain_changes("+ a match\n"));
         let esc = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Esc));
@@ -1914,16 +1903,17 @@ mod tests {
             "the window is still there"
         );
 
-        component
+        let second = component
             .handle_event(&mut global, esc, &mut HasFocus::default())
             .unwrap();
+        assert_eq!(second, EventPropagation::Propagate);
         assert!(
-            !global
+            global
                 .state
                 .pane_manager
                 .window_stack
                 .contains(&Window::CommitDiff(id)),
-            "the second Esc closes the window"
+            "a second Esc leaves the window open"
         );
     }
 
