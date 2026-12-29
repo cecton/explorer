@@ -712,89 +712,9 @@ fn selection(state: &crate::tui::state::AppState) -> Option<Selection> {
             },
             None => SelectedText::Copied(None),
         },
-        _ => SelectedText::Copied(copied(state, selection)),
+        _ => SelectedText::Copied(crate::tui::selection::text_of(state, selection)),
     };
     Some(Selection { window, text })
-}
-
-/// The text a selection covers in a window other than a terminal.
-fn copied(
-    state: &crate::tui::state::AppState,
-    selection: &crate::tui::selection::TextSelection,
-) -> Option<String> {
-    use crate::tui::pane_manager::Window;
-    use crate::tui::selection::SelPoint;
-    let ordered = |a: usize, b: usize| (a.min(b), a.max(b));
-    match (selection.window, selection.start, selection.end) {
-        (
-            Window::FilePreview(key),
-            SelPoint::Preview {
-                line_idx: start_line,
-                byte_offset: start_byte,
-            },
-            SelPoint::Preview {
-                line_idx: end_line,
-                byte_offset: end_byte,
-            },
-        ) => state.files.load().get(key.0).and_then(|file| {
-            let data = file.data.read();
-            let at =
-                |line: usize, byte: usize| data.line_starts.get(line).copied().unwrap_or(0) + byte;
-            data.extract_text(at(start_line, start_byte), at(end_line, end_byte))
-        }),
-        (
-            Window::FilePreview(key),
-            SelPoint::Markdown { offset: start },
-            SelPoint::Markdown { offset: end },
-        ) => state
-            .files
-            .load()
-            .get(key.0)
-            .and_then(|file| file.data.read().extract_text(start, end)),
-        (
-            Window::Report(id),
-            SelPoint::Markdown { offset: start },
-            SelPoint::Markdown { offset: end },
-        ) => state.reports.get(&id).and_then(|report| {
-            let (lo, hi) = ordered(start, end);
-            crate::tui::document::slice_of(&report.markdown, lo, hi)
-        }),
-        (
-            Window::Discussion(id),
-            SelPoint::Discussion {
-                part,
-                offset: start,
-            },
-            SelPoint::Discussion {
-                part: end_part,
-                offset: end,
-            },
-        ) if part == end_part => state.discussions.get(&id).and_then(|discussion| {
-            let (lo, hi) = ordered(start, end);
-            let text = crate::tui::panes::discussion::document::part_text(discussion, part);
-            crate::tui::document::slice_of(&text, lo, hi)
-        }),
-        (
-            Window::Todo(id),
-            SelPoint::Todo {
-                part,
-                offset: start,
-            },
-            SelPoint::Todo {
-                part: end_part,
-                offset: end,
-            },
-        ) if part == end_part => state
-            .todo_windows
-            .get(&id)
-            .and_then(|window| window.layout.as_ref())
-            .and_then(|layout| layout.text(part))
-            .and_then(|text| {
-                let (lo, hi) = ordered(start, end);
-                crate::tui::document::slice_of(text, lo, hi)
-            }),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

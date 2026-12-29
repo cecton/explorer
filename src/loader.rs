@@ -62,6 +62,13 @@ impl FileData {
         crate::util::text::word_bounds(&self.content, cursor_byte)
     }
 
+    /// The index of the line holding `byte`, the last line for a byte past the end.
+    pub fn line_of(&self, byte: usize) -> usize {
+        self.line_starts
+            .partition_point(|&start| start <= byte)
+            .saturating_sub(1)
+    }
+
     /// The byte range of a line, clamped to the last one: a selection made before the file
     /// was rewritten under it can name a line the new content does not have.
     pub fn line_bounds(&self, line_idx: usize) -> (usize, usize) {

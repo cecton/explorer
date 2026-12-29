@@ -464,27 +464,14 @@ impl FilePreviewComponent {
                             let bounds = data.word_bounds(cursor_byte);
                             state.text_selection = Some(TextSelection {
                                 window: Window::FilePreview(key),
-                                start: SelPoint::Preview {
-                                    line_idx,
-                                    byte_offset: bounds.0,
-                                },
-                                end: SelPoint::Preview {
-                                    line_idx,
-                                    byte_offset: bounds.0,
-                                },
+                                start: SelPoint::Preview { offset: bounds.0 },
+                                end: SelPoint::Preview { offset: bounds.0 },
                                 click_anchor: Some(SelPoint::Preview {
-                                    line_idx,
-                                    byte_offset: cursor_byte,
+                                    offset: cursor_byte,
                                 }),
                                 click_word: Some((
-                                    SelPoint::Preview {
-                                        line_idx,
-                                        byte_offset: bounds.0,
-                                    },
-                                    SelPoint::Preview {
-                                        line_idx,
-                                        byte_offset: bounds.1,
-                                    },
+                                    SelPoint::Preview { offset: bounds.0 },
+                                    SelPoint::Preview { offset: bounds.1 },
                                 )),
                             });
                             self.text_drag_active = true;
@@ -520,14 +507,8 @@ impl FilePreviewComponent {
                             let bounds = data.line_bounds(line_idx);
                             state.text_selection = Some(TextSelection {
                                 window: Window::FilePreview(key),
-                                start: SelPoint::Preview {
-                                    line_idx,
-                                    byte_offset: bounds.0,
-                                },
-                                end: SelPoint::Preview {
-                                    line_idx,
-                                    byte_offset: bounds.1,
-                                },
+                                start: SelPoint::Preview { offset: bounds.0 },
+                                end: SelPoint::Preview { offset: bounds.1 },
                                 click_anchor: None,
                                 click_word: None,
                             });
@@ -557,49 +538,28 @@ impl FilePreviewComponent {
 
                 if let (
                     Some(SelPoint::Preview {
-                        line_idx: anchor_line,
-                        byte_offset: anchor_byte,
+                        offset: anchor_byte,
                     }),
                     Some((
-                        SelPoint::Preview {
-                            byte_offset: word_start,
-                            ..
-                        },
-                        SelPoint::Preview {
-                            byte_offset: word_end,
-                            ..
-                        },
+                        SelPoint::Preview { offset: word_start },
+                        SelPoint::Preview { offset: word_end },
                     )),
                 ) = (sel.click_anchor, sel.click_word)
-                    && anchor_line == line_idx
+                    && data.line_of(anchor_byte) == line_idx
                 {
+                    let cur = data.word_bounds(cursor_byte);
                     if cursor_byte >= anchor_byte {
-                        sel.start = SelPoint::Preview {
-                            line_idx,
-                            byte_offset: word_start,
-                        };
-                        let cur = data.word_bounds(cursor_byte);
-                        sel.end = SelPoint::Preview {
-                            line_idx,
-                            byte_offset: cur.1,
-                        };
+                        sel.start = SelPoint::Preview { offset: word_start };
+                        sel.end = SelPoint::Preview { offset: cur.1 };
                     } else {
-                        let cur = data.word_bounds(cursor_byte);
-                        sel.start = SelPoint::Preview {
-                            line_idx,
-                            byte_offset: cur.0,
-                        };
-                        sel.end = SelPoint::Preview {
-                            line_idx,
-                            byte_offset: word_end,
-                        };
+                        sel.start = SelPoint::Preview { offset: cur.0 };
+                        sel.end = SelPoint::Preview { offset: word_end };
                     }
                     return true;
                 }
 
                 sel.end = SelPoint::Preview {
-                    line_idx,
-                    byte_offset: cursor_byte,
+                    offset: cursor_byte,
                 };
                 return true;
             }
@@ -616,37 +576,11 @@ impl FilePreviewComponent {
             }
             MouseInputKind::MouseUp(Button::Left) if self.text_drag_active => {
                 let state = &mut global_data.state;
-                if let Some(ref sel) = state.text_selection
+                if let Some(sel) = &state.text_selection
                     && sel.window == Window::FilePreview(key)
+                    && let Some(text) = crate::tui::selection::text_of(state, sel)
                 {
-                    let snapshot = state.files.load();
-                    let file = &snapshot[key.0];
-                    let data = file.data.read();
-                    let (start_byte, end_byte) = match (sel.start, sel.end) {
-                        (
-                            SelPoint::Preview {
-                                line_idx: s_line,
-                                byte_offset: s_byte,
-                            },
-                            SelPoint::Preview {
-                                line_idx: e_line,
-                                byte_offset: e_byte,
-                            },
-                        ) => {
-                            if s_line == e_line {
-                                let (lo, hi) = (s_byte.min(e_byte), s_byte.max(e_byte));
-                                (lo, hi)
-                            } else {
-                                let s_bounds = data.line_bounds(s_line.min(e_line));
-                                let e_bounds = data.line_bounds(s_line.max(e_line));
-                                (s_bounds.0, e_bounds.1)
-                            }
-                        }
-                        _ => (0, 0),
-                    };
-                    if let Some(text) = data.extract_text(start_byte, end_byte) {
-                        crate::util::clipboard::copy(text);
-                    }
+                    crate::util::clipboard::copy(text);
                 }
                 state.text_selection = None;
                 self.text_drag_active = false;
@@ -1024,7 +958,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
             let line_num_style = ui.line_number.on(pane_bg);
             let hl_line_num_style = ui.selection_fg.on(ui.line_number_bg);
 
-            let selected = selected_lines(state, &window);
+            let selected = selected_lines(state, &window, &data);
 
             // The symbol highlight ranges of this file, once per frame rather than once per
             // wrapped sub-row: absolute byte ranges with the colour of their group.
@@ -1246,9 +1180,7 @@ impl FilePreviewComponent {
                 .skip(scroll)
                 .find_map(first_src)
                 .or_else(|| lines.iter().rev().find_map(first_src))
-                .map_or(0, |byte| {
-                    data.line_starts.partition_point(|&start| start <= byte) - 1
-                }),
+                .map_or(0, |byte| data.line_of(byte)),
             (_, None) => 0,
         };
         // The default is left unset, so a preview holding nothing else can be dropped.
@@ -1461,10 +1393,12 @@ impl SelectedLines {
     }
 }
 
-/// The lines selected in `window`, or `None` when the text selection is another window's.
+/// The lines selected in `window`, or `None` when the text selection is not a source
+/// selection of that window.
 fn selected_lines(
     state: &crate::tui::state::AppState,
     window: &crate::tui::pane_manager::Window,
+    data: &crate::loader::FileData,
 ) -> Option<SelectedLines> {
     use crate::tui::selection::SelPoint;
     let selection = state
@@ -1472,23 +1406,16 @@ fn selected_lines(
         .as_ref()
         .filter(|selection| selection.window == *window)?;
     let (start, end) = match (selection.start, selection.end) {
-        (
-            SelPoint::Preview {
-                line_idx: start_line,
-                byte_offset: start_byte,
-            },
-            SelPoint::Preview {
-                line_idx: end_line,
-                byte_offset: end_byte,
-            },
-        ) => ((start_line, start_byte), (end_line, end_byte)),
-        _ => ((0, 0), (0, 0)),
+        (SelPoint::Preview { offset: start }, SelPoint::Preview { offset: end }) => {
+            (start.min(end), start.max(end))
+        }
+        _ => return None,
     };
-    let within_line = (start.0 == end.0).then(|| (start.1.min(end.1), start.1.max(end.1)));
+    let (first, last) = (data.line_of(start), data.line_of(end));
     Some(SelectedLines {
-        first: start.0.min(end.0),
-        last: start.0.max(end.0),
-        within_line,
+        first,
+        last,
+        within_line: (first == last).then_some((start, end)),
     })
 }
 
@@ -2615,11 +2542,8 @@ mod mouse_tests {
             .map(|sel| (sel.start, sel.end))
     }
 
-    fn at(line_idx: usize, byte_offset: usize) -> crate::tui::selection::SelPoint {
-        SelPoint::Preview {
-            line_idx,
-            byte_offset,
-        }
+    fn at(offset: usize) -> crate::tui::selection::SelPoint {
+        SelPoint::Preview { offset }
     }
 
     /// A symbol highlight whose origin is the bytes `start..end` of the file.
@@ -2647,10 +2571,10 @@ mod mouse_tests {
     fn a_click_selects_the_word_under_it() {
         let (_dir, mut component, mut data) = rig("alpha beta\ngamma\n");
         assert!(down(&mut component, &mut data, 0, 7));
-        assert_eq!(selection(&data), Some((at(0, 6), at(0, 6))));
+        assert_eq!(selection(&data), Some((at(6), at(6))));
         let sel = data.state.text_selection.as_ref().unwrap();
-        assert_eq!(sel.click_anchor, Some(at(0, 7)));
-        assert_eq!(sel.click_word, Some((at(0, 6), at(0, 10))));
+        assert_eq!(sel.click_anchor, Some(at(7)));
+        assert_eq!(sel.click_word, Some((at(6), at(10))));
         assert!(component.text_drag_active);
         assert!(data.state.mouse_drag_active);
     }
@@ -2679,10 +2603,10 @@ mod mouse_tests {
             )
         };
         assert!(component.handle_mouse(&mut data, drag(8), FileKey(0)));
-        assert_eq!(selection(&data), Some((at(0, 6), at(0, 10))));
+        assert_eq!(selection(&data), Some((at(6), at(10))));
         // Back to the first word: it joins the clicked one.
         assert!(component.handle_mouse(&mut data, drag(1), FileKey(0)));
-        assert_eq!(selection(&data), Some((at(0, 0), at(0, 10))));
+        assert_eq!(selection(&data), Some((at(0), at(10))));
     }
 
     #[test]
@@ -2696,7 +2620,7 @@ mod mouse_tests {
             None,
         );
         assert!(component.handle_mouse(&mut data, drag, FileKey(0)));
-        assert_eq!(selection(&data), Some((at(0, 6), at(1, 13))));
+        assert_eq!(selection(&data), Some((at(6), at(13))));
     }
 
     #[test]
@@ -2739,7 +2663,7 @@ mod mouse_tests {
         assert!(down(&mut component, &mut data, 0, 7));
         assert!(quick_down(&mut component, &mut data, 0, 7));
         assert!(quick_down(&mut component, &mut data, 0, 7));
-        assert_eq!(selection(&data), Some((at(0, 0), at(0, 10))));
+        assert_eq!(selection(&data), Some((at(0), at(10))));
         let sel = data.state.text_selection.as_ref().unwrap();
         assert_eq!((sel.click_anchor, sel.click_word), (None, None));
         assert!(component.text_drag_active);
@@ -2860,7 +2784,7 @@ mod mouse_tests {
     #[test]
     fn a_selection_inside_a_line_paints_just_its_text_selected() {
         let (_dir, mut component, mut data) = rig("alpha beta\ngamma\n");
-        select(&mut data, at(0, 6), at(0, 10));
+        select(&mut data, at(6), at(10));
         let selected = data.state.theme.ui.selection.tui();
         let painted = painted(&mut component, &mut data);
         assert!(
@@ -2884,7 +2808,7 @@ mod mouse_tests {
     #[test]
     fn a_selection_across_lines_paints_each_whole_line_selected() {
         let (_dir, mut component, mut data) = rig("alpha beta\ngamma\ndelta\n");
-        select(&mut data, at(1, 11), at(0, 6));
+        select(&mut data, at(11), at(6));
         let selected = data.state.theme.ui.selection.tui();
         let painted = painted(&mut component, &mut data);
         for text in ["alpha beta", "gamma"] {
@@ -2905,7 +2829,7 @@ mod mouse_tests {
     fn a_selection_of_another_window_paints_nothing_selected() {
         use crate::tui::pane_manager::Window;
         let (_dir, mut component, mut data) = rig("alpha beta\n");
-        select(&mut data, at(0, 0), at(0, 5));
+        select(&mut data, at(0), at(5));
         data.state.text_selection.as_mut().unwrap().window = Window::FilePreview(FileKey(9));
         let selected = data.state.theme.ui.selection.tui();
         let painted = painted(&mut component, &mut data);
@@ -2993,19 +2917,21 @@ mod mouse_tests {
         use crate::tui::pane_manager::Window;
         let (_dir, _component, mut data) = rig("a\nb\nc\n");
         let window = Window::FilePreview(FileKey(0));
-        assert!(selected_lines(&data.state, &window).is_none());
-        select(&mut data, at(2, 4), at(0, 1));
-        let lines = selected_lines(&data.state, &window).unwrap();
+        let files = data.state.files.load();
+        let file = files[0].data.read();
+        assert!(selected_lines(&data.state, &window, &file).is_none());
+        select(&mut data, at(4), at(1));
+        let lines = selected_lines(&data.state, &window, &file).unwrap();
         assert!(lines.covers_whole(0) && lines.covers_whole(1) && lines.covers_whole(2));
         assert!(!lines.covers_whole(3));
         assert_eq!(lines.bytes_in(0), None);
-        select(&mut data, at(1, 9), at(1, 7));
-        let lines = selected_lines(&data.state, &window).unwrap();
+        select(&mut data, at(3), at(2));
+        let lines = selected_lines(&data.state, &window, &file).unwrap();
         assert!(
             !lines.covers_whole(1),
             "a selection inside a line is not whole"
         );
-        assert_eq!(lines.bytes_in(1), Some((7, 9)));
+        assert_eq!(lines.bytes_in(1), Some((2, 3)));
         assert_eq!(lines.bytes_in(0), None);
     }
 }

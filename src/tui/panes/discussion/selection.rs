@@ -191,24 +191,10 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     /// The text a plain drag covers, when it still stands: the source text between its
     /// offsets, in the text the drag began in.
     pub(crate) fn selected_text(&self, state: &crate::tui::state::AppState) -> Option<String> {
-        use crate::tui::selection::SelPoint;
-        use crate::tui::selection::TextSelection;
         let drag = self.drag.as_ref()?;
         if !matches!(drag.kind, DragKind::Select) || !drag.still_stands(state) {
             return None;
         }
-        let (lo, hi) = match state.text_selection.as_ref()? {
-            TextSelection {
-                start: SelPoint::Discussion { offset: lo, .. },
-                end: SelPoint::Discussion { offset: hi, .. },
-                ..
-            } => (*lo, *hi),
-            _ => return None,
-        };
-        let text = crate::tui::panes::discussion::document::part_text(
-            state.discussions.get(&drag.window_id)?,
-            drag.part,
-        );
-        crate::tui::document::slice_of(&text, lo, hi)
+        crate::tui::selection::text_of(state, state.text_selection.as_ref()?)
     }
 }

@@ -661,20 +661,13 @@ mod tests {
                 .unwrap()
         }
 
-        fn selection(&self) -> Option<(usize, usize, usize, usize)> {
+        fn selection(&self) -> Option<(usize, usize)> {
             use crate::tui::selection::SelPoint;
             let sel = self.global_data.state.text_selection.as_ref()?;
             match (sel.start, sel.end) {
-                (
-                    SelPoint::Preview {
-                        line_idx: sl,
-                        byte_offset: sb,
-                    },
-                    SelPoint::Preview {
-                        line_idx: el,
-                        byte_offset: eb,
-                    },
-                ) => Some((sl, sb, el, eb)),
+                (SelPoint::Preview { offset: start }, SelPoint::Preview { offset: end }) => {
+                    Some((start, end))
+                }
                 _ => None,
             }
         }
@@ -1161,20 +1154,20 @@ mod tests {
         ));
         assert_eq!(
             fixture.selection(),
-            Some((0, 4, 0, 4)),
+            Some((4, 4)),
             "a click starts the selection at the start of its word"
         );
         assert!(fixture.global_data.state.mouse_drag_active);
         fixture.mouse(drag, 0, 11);
         assert_eq!(
             fixture.selection(),
-            Some((0, 4, 0, 14)),
+            Some((4, 14)),
             "from the clicked word to the end of the one under the pointer"
         );
         fixture.mouse(drag, 1, 3);
         assert_eq!(
             fixture.selection(),
-            Some((0, 4, 1, 15 + 3)),
+            Some((4, 15 + 3)),
             "another line: from the clicked word to the pointer"
         );
     }
@@ -1201,11 +1194,11 @@ mod tests {
                 needs_rebuild: false,
             });
         fixture.mouse(down, 0, 5);
-        assert_eq!(fixture.selection(), Some((0, 4, 0, 4)), "first click");
+        assert_eq!(fixture.selection(), Some((4, 4)), "first click");
         fixture.mouse(down, 0, 5);
         assert_eq!(
             fixture.selection(),
-            Some((0, 4, 0, 4)),
+            Some((4, 4)),
             "the second click leaves the selection alone"
         );
         assert!(
@@ -1213,11 +1206,7 @@ mod tests {
             "and removes the highlight under it"
         );
         fixture.mouse(down, 0, 5);
-        assert_eq!(
-            fixture.selection(),
-            Some((0, 0, 0, 14)),
-            "the third: the line"
-        );
+        assert_eq!(fixture.selection(), Some((0, 14)), "the third: the line");
         assert!(fixture.global_data.state.mouse_drag_active);
     }
 }

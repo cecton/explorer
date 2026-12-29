@@ -166,26 +166,10 @@ impl crate::tui::panes::todo::TodoComponent {
 
     /// The text a plain drag covers, when it still stands.
     pub(crate) fn selected_text(&self, state: &crate::tui::state::AppState) -> Option<String> {
-        use crate::tui::selection::SelPoint;
-        use crate::tui::selection::TextSelection;
         let drag = self.drag.as_ref()?;
         if !matches!(drag.kind, DragKind::Select) || !drag.still_stands(state) {
             return None;
         }
-        let (lo, hi) = match state.text_selection.as_ref()? {
-            TextSelection {
-                start: SelPoint::Todo { offset: lo, .. },
-                end: SelPoint::Todo { offset: hi, .. },
-                ..
-            } => (*lo, *hi),
-            _ => return None,
-        };
-        let text = state
-            .todo_windows
-            .get(&drag.window_id)?
-            .layout
-            .as_ref()?
-            .text(drag.part)?;
-        crate::tui::document::slice_of(text, lo, hi)
+        crate::tui::selection::text_of(state, state.text_selection.as_ref()?)
     }
 }

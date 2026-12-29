@@ -27,10 +27,8 @@ pub enum TodoPart {
 pub enum SelPoint {
     /// Point inside a file preview.
     Preview {
-        /// Zero-based line index in the preview content.
-        line_idx: usize,
-        /// Byte offset within that line.
-        byte_offset: usize,
+        /// Byte offset in the file's content.
+        offset: usize,
     },
     /// Point inside a terminal pane viewport.
     Terminal {
@@ -100,9 +98,129 @@ pub(crate) fn drag_modifier_from_mouse(mouse: &MouseInput) -> Option<DragModifie
     }
 }
 
+/// The text a selection covers in a window other than a terminal.
+pub(crate) fn text_of(
+    state: &crate::tui::state::AppState,
+    selection: &crate::tui::selection::TextSelection,
+) -> Option<String> {
+    use crate::tui::pane_manager::Window;
+    let ordered = |a: usize, b: usize| (a.min(b), a.max(b));
+    match (selection.window, selection.start, selection.end) {
+        (
+            Window::FilePreview(key),
+            SelPoint::Preview { offset: start },
+            SelPoint::Preview { offset: end },
+        ) => state.files.load().get(key.0).and_then(|file| {
+            let data = file.data.read();
+            let (lo, hi) = ordered(start, end);
+            let (first, last) = (data.line_of(lo), data.line_of(hi));
+            // A drag across lines selects them whole, as the preview paints it.
+            let (lo, hi) = match first == last {
+                true => (lo, hi),
+                false => (data.line_bounds(first).0, data.line_bounds(last).1),
+            };
+            data.extract_text(lo, hi)
+        }),
+        (
+            Window::FilePreview(key),
+            SelPoint::Markdown { offset: start },
+            SelPoint::Markdown { offset: end },
+        ) => state
+            .files
+            .load()
+            .get(key.0)
+            .and_then(|file| file.data.read().extract_text(start, end)),
+        (
+            Window::Report(id),
+            SelPoint::Markdown { offset: start },
+            SelPoint::Markdown { offset: end },
+        ) => state.reports.get(&id).and_then(|report| {
+            let (lo, hi) = ordered(start, end);
+            crate::tui::document::slice_of(&report.markdown, lo, hi)
+        }),
+        (
+            Window::Discussion(id),
+            SelPoint::Discussion {
+                part,
+                offset: start,
+            },
+            SelPoint::Discussion {
+                part: end_part,
+                offset: end,
+            },
+        ) if part == end_part => state.discussions.get(&id).and_then(|discussion| {
+            let (lo, hi) = ordered(start, end);
+            let text = crate::tui::panes::discussion::document::part_text(discussion, part);
+            crate::tui::document::slice_of(&text, lo, hi)
+        }),
+        (
+            Window::Todo(id),
+            SelPoint::Todo {
+                part,
+                offset: start,
+            },
+            SelPoint::Todo {
+                part: end_part,
+                offset: end,
+            },
+        ) if part == end_part => state
+            .todo_windows
+            .get(&id)
+            .and_then(|window| window.layout.as_ref())
+            .and_then(|layout| layout.text(part))
+            .and_then(|text| {
+                let (lo, hi) = ordered(start, end);
+                crate::tui::document::slice_of(text, lo, hi)
+            }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview_selection(content: &str, start: usize, end: usize) -> Option<String> {
+        use crate::loader::FileKey;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::state::AppState;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, content).unwrap();
+        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let state =
+            AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
+        text_of(
+            &state,
+            &TextSelection {
+                window: Window::FilePreview(FileKey(0)),
+                start: SelPoint::Preview { offset: start },
+                end: SelPoint::Preview { offset: end },
+                click_anchor: None,
+                click_word: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_preview_selection_past_the_first_line_reads_its_own_bytes() {
+        let content = "alpha\nbeta\ngamma delta\n";
+        let gamma = content.find("gamma").unwrap();
+        assert_eq!(
+            preview_selection(content, gamma + 5, gamma).as_deref(),
+            Some("gamma")
+        );
+    }
+
+    #[test]
+    fn a_preview_selection_across_lines_reads_them_whole() {
+        let content = "alpha\nbeta\ngamma delta\nomega\n";
+        let delta = content.find("delta").unwrap();
+        assert_eq!(
+            preview_selection(content, 8, delta).as_deref(),
+            Some("beta\ngamma delta")
+        );
+    }
 
     #[test]
     fn a_drag_marks_with_exactly_one_modifier() {
