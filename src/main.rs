@@ -335,7 +335,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     initial_state
         .pane_manager
         .set_surface_top(tui::app::TOP_BAR_ROWS);
-    let code = crate::tui::app::run(initial_state, files, root)
+    let code = crate::tui::app::run(initial_state)
         .await
         .expect("TUI error");
     // Only the app a session runs on its pty has a daemon to hand this to.

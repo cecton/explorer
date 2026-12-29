@@ -12,8 +12,6 @@ mod tick;
 mod top_bar;
 
 pub struct AppMain {
-    files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
-    root: camino::Utf8PathBuf,
     picker_results_tx: tokio::sync::mpsc::Sender<crate::tui::modal::window_picker::PickerResultMsg>,
     picker_results_rx:
         tokio::sync::mpsc::Receiver<crate::tui::modal::window_picker::PickerResultMsg>,
@@ -34,16 +32,12 @@ pub struct AppMain {
 
 impl AppMain {
     fn new_boxed(
-        files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
-        root: camino::Utf8PathBuf,
         exit_tx: Arc<OnceLock<crate::signal::MainTx>>,
     ) -> BoxedSafeApp<crate::tui::state::AppState, crate::signal::AppSignal> {
         use crate::tui::modal::list::ModalComponents;
         let (picker_results_tx, picker_results_rx) = tokio::sync::mpsc::channel(32);
         let (terminal_event_tx, terminal_event_rx) = tokio::sync::mpsc::unbounded_channel();
         Box::new(Self {
-            files,
-            root,
             picker_results_tx,
             picker_results_rx,
             picker_generation: Arc::new(AtomicU64::new(0)),
@@ -300,15 +294,7 @@ fn stop_running_turns(state: &crate::tui::state::AppState) {
     }
 }
 
-/// Exit code of a run that asks for its session's app to start again: the daemon starts a
-/// new one on a fresh pty, the environment loaded again.
-pub(crate) const RESTART_CODE: i32 = crate::session_daemon::RESTART_CODE;
-
-pub async fn run(
-    initial_state: crate::tui::state::AppState,
-    files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
-    root: camino::Utf8PathBuf,
-) -> CommonResult<i32> {
+pub async fn run(initial_state: crate::tui::state::AppState) -> CommonResult<i32> {
     let exit_tx: Arc<OnceLock<crate::signal::MainTx>> = Arc::new(OnceLock::new());
     let exit_message: Arc<OnceLock<&'static str>> = Arc::new(OnceLock::new());
 
@@ -351,7 +337,7 @@ pub async fn run(
         crate::tui::modal::window_picker::open(&mut initial_state);
     }
 
-    let app = AppMain::new_boxed(files, root, exit_tx);
+    let app = AppMain::new_boxed(exit_tx);
     let exit_keys: &[InputEvent] = &[];
     let (global_data, _, _): (GlobalData<_, _>, _, _) =
         match TerminalWindow::main_event_loop(app, exit_keys, initial_state) {
@@ -379,7 +365,7 @@ pub async fn run(
         eprintln!("{msg}");
     }
     ok!(if global_data.state.restart_requested {
-        RESTART_CODE
+        crate::session_daemon::RESTART_CODE
     } else {
         0
     })

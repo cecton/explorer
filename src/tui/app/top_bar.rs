@@ -4,23 +4,6 @@ use r3bl_tui::*;
 /// Rows the bar takes above the panes.
 pub(crate) const HEIGHT: u16 = 1;
 
-/// What the bar says, in three slots. Only the centre is used so far.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct TopBar {
-    pub left: String,
-    pub center: String,
-    pub right: String,
-}
-
-impl TopBar {
-    pub(super) fn of(state: &crate::tui::state::AppState) -> Self {
-        Self {
-            center: state.path_style.display(&state.root),
-            ..Self::default()
-        }
-    }
-}
-
 /// The end of `text` that fits `width` cells, behind an ellipsis when something was cut: the
 /// last components of a path are the ones that tell projects apart.
 pub(super) fn cut_left(text: &str, width: usize) -> String {
@@ -53,7 +36,6 @@ pub(super) fn render_top_bar(
     let theme = &state.theme;
     let style = theme.ui.statusline_fg.on(theme.ui.statusline_bg);
     let width = size.col_width.as_usize();
-    let bar = TopBar::of(state);
     let width_of = crate::tui::widgets::text_layout::display_width;
 
     let mut ops = RenderOpIRVec::new();
@@ -63,21 +45,10 @@ pub(super) fn render_top_bar(
         ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
     };
     paint(0, &" ".repeat(width));
-
-    let side = width_of(&bar.left).max(width_of(&bar.right));
-    let margin = if side == 0 { 1 } else { side + 2 };
-    let center = cut_left(&bar.center, width.saturating_sub(2 * margin));
+    // A cell of margin on each side, so the path never touches the screen's edges.
+    let root = state.path_style.display(&state.root);
+    let center = cut_left(&root, width.saturating_sub(2));
     paint(width.saturating_sub(width_of(&center)) / 2, &center);
-    if !bar.left.is_empty() {
-        paint(
-            1,
-            &crate::tui::widgets::text_layout::truncate(&bar.left, side),
-        );
-    }
-    if !bar.right.is_empty() {
-        let right = crate::tui::widgets::text_layout::truncate(&bar.right, side);
-        paint(width.saturating_sub(width_of(&right) + 1), &right);
-    }
     ops += RenderOpCommon::ResetColor;
     pipeline.push(ZOrder::Normal, ops);
 }

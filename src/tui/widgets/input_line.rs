@@ -375,8 +375,7 @@ impl InputLine {
             }
             (Key::Character('k'), true, false, false) => self.kill_to_end(),
             (Key::Character('c'), true, false, false) => {
-                self.text.clear();
-                self.cursor = 0;
+                self.clear();
                 true
             }
             (Key::Character('u'), true, false, false) => self.kill_to_start(),
@@ -1355,9 +1354,18 @@ mod binding_tests {
     #[test]
     fn ctrl_c_clears_the_input() {
         let mut input = with("abc\ndef", 5);
+        input.selection = Some(Selection {
+            anchor: 0,
+            word: (0, 3),
+            range: (0, 3),
+        });
         assert!(input.handle_key(&ctrl('c')));
         assert_eq!(input.text(), "");
         assert_eq!(input.cursor, 0);
+        assert!(
+            input.selection.is_none(),
+            "a cleared input keeps no selection"
+        );
     }
 
     #[test]

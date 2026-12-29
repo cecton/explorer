@@ -14,4 +14,4 @@ The two flags come from git: `detached` and `dirty` are gix's answer, refreshed 
 
 Which signals repaint is a rule, not an accident. `Tick` (1 s) repaints for the countdown, a changed clock minute, a terminal with unannounced output, a queue it released, the quota hold on the queue's head lifting, or a change in how many other apps' turns an after-agents command waits for; `TurnTick` (100 ms) advances the spinner but repaints only while a turn runs **and** the conversation panel or a Discussion is visible; `Housekeeping` (5 s) never repaints — its results arrive as their own signals. A short-lived visual state ends on a task that sends `AppSignal::Redraw` when its moment passes, rather than waiting for the next `Tick`.
 
-`AppMain` owns what is not UI state: the file `ArcSwap`, the picker channels, the LSP and watcher guards and the cached modal components.
+`AppMain` owns what is not UI state: the picker channels, the LSP and watcher guards and the cached modal components. The file `ArcSwap` lives in `AppState`, which `signals.rs` and `init.rs` read.

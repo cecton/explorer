@@ -28,11 +28,7 @@ pub(super) fn handle(
                     crate::tui::panes::terminal::spawn::Request {
                         cmd: cmd.clone(),
                         cwd: Some(cwd.clone()),
-                        pane_size: None,
-                        id: None,
-                        replace_window: None,
-                        transient: false,
-                        event_tx: &app.terminal_event_tx,
+                        ..crate::tui::panes::terminal::spawn::Request::new(&app.terminal_event_tx)
                     },
                 );
             }
@@ -42,11 +38,8 @@ pub(super) fn handle(
                     crate::tui::panes::terminal::spawn::Request {
                         cmd: Some(cmd.clone()),
                         cwd: Some(cwd.clone()),
-                        pane_size: None,
-                        id: None,
-                        replace_window: None,
                         transient: true,
-                        event_tx: &app.terminal_event_tx,
+                        ..crate::tui::panes::terminal::spawn::Request::new(&app.terminal_event_tx)
                     },
                 );
             }
@@ -56,11 +49,8 @@ pub(super) fn handle(
                     crate::tui::panes::terminal::spawn::Request {
                         cmd: Some(cmd.clone()),
                         cwd: Some(cwd.clone()),
-                        pane_size: None,
-                        id: None,
                         replace_window: Some(Window::FilePreview(*file_key)),
-                        transient: false,
-                        event_tx: &app.terminal_event_tx,
+                        ..crate::tui::panes::terminal::spawn::Request::new(&app.terminal_event_tx)
                     },
                 );
             }
@@ -80,7 +70,7 @@ pub(super) fn handle(
             AppSignal::FilesChanged(changes) => {
                 // The reads already happened on the watcher thread; this is the one turn that
                 // publishes them, and it invalidates the offsets they make stale right after.
-                let touched = crate::loader::watch::swap_in(&app.files, changes);
+                let touched = crate::loader::watch::swap_in(&state.files, changes);
                 tracing::info!(
                     "FilesChanged: {} modified, {} created, {} removed",
                     touched.modified.len(),

@@ -7,7 +7,6 @@ pub(crate) struct Request<'a> {
     /// `None` starts the user's shell; `Some(cmd)` runs `sh -c cmd`.
     pub(crate) cmd: Option<String>,
     pub(crate) cwd: Option<camino::Utf8PathBuf>,
-    pub(crate) pane_size: Option<crate::tui::pane_manager::PaneSize>,
     /// The id of a terminal being restored from the session: it keeps its id and its place.
     pub(crate) id: Option<usize>,
     /// The window this terminal replaces, when it is opened over a file preview.
@@ -17,6 +16,22 @@ pub(crate) struct Request<'a> {
     pub(crate) transient: bool,
     /// Where the pane's output events go: the app shell's queue of them.
     pub(crate) event_tx: &'a tokio::sync::mpsc::UnboundedSender<(usize, PtyOutputEvent)>,
+}
+
+impl<'a> Request<'a> {
+    /// The user's shell in a new window of its own.
+    pub(crate) fn new(
+        event_tx: &'a tokio::sync::mpsc::UnboundedSender<(usize, PtyOutputEvent)>,
+    ) -> Self {
+        Self {
+            cmd: None,
+            cwd: None,
+            id: None,
+            replace_window: None,
+            transient: false,
+            event_tx,
+        }
+    }
 }
 
 fn shell_command() -> String {
@@ -30,7 +45,6 @@ pub(crate) fn open(
     let Request {
         cmd,
         cwd,
-        pane_size,
         id,
         replace_window,
         transient,
@@ -197,14 +211,6 @@ pub(crate) fn open(
             } else {
                 // A fresh terminal sits at its bottom, so the grab rule grabs it.
                 crate::tui::focus::focus_window(state, window);
-            }
-            if let Some(size) = pane_size {
-                state
-                    .pane_manager
-                    .window_states
-                    .entry(window)
-                    .or_default()
-                    .pane_size = size;
             }
             state.mark_session_dirty();
         }

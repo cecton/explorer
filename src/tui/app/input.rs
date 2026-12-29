@@ -147,15 +147,7 @@ fn handle_event(
             Some(Action::OpenTerminal | Action::OpenTerminalBefore) => {
                 return crate::tui::panes::terminal::spawn::open(
                     global_data,
-                    crate::tui::panes::terminal::spawn::Request {
-                        cmd: None,
-                        cwd: None,
-                        pane_size: None,
-                        id: None,
-                        replace_window: None,
-                        transient: false,
-                        event_tx: &app.terminal_event_tx,
-                    },
+                    crate::tui::panes::terminal::spawn::Request::new(&app.terminal_event_tx),
                 );
             }
             Some(Action::OpenCommandLine) => {

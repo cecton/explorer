@@ -52,8 +52,8 @@ pub(super) fn background_services(
         crate::tui::modal::session_picker::open(&mut global_data.state, notify_tx);
         return;
     }
-    let files = Arc::clone(&app.files);
-    let root = app.root.clone();
+    let files = Arc::clone(&global_data.state.files);
+    let root = global_data.state.root.clone();
 
     if crate::lsp::disabled() {
         tracing::info!("LSP worker disabled (EXPLORER_NO_LSP)");
@@ -129,11 +129,8 @@ pub(super) fn background_services(
             crate::tui::panes::terminal::spawn::Request {
                 cmd,
                 cwd,
-                pane_size: None,
                 id: Some(id),
-                replace_window: None,
-                transient: false,
-                event_tx: &app.terminal_event_tx,
+                ..crate::tui::panes::terminal::spawn::Request::new(&app.terminal_event_tx)
             },
         );
         if !global_data.state.terminal_panes.contains_key(&id) {

@@ -318,17 +318,18 @@ impl Shared {
         if !client.as_ref().is_some_and(|c| c.id == id) {
             return;
         }
+        self.apply_size(cols, rows);
+    }
+
+    /// Kept for the next app when none runs: `start_app` picks it up when it stores the pane.
+    /// Called under the client lock, so a client replaced meanwhile cannot apply its size last.
+    fn apply_size(&self, cols: u16, rows: u16) {
         *self.size.lock() = (cols, rows);
         let pane = self.pane.lock();
         let Some(pane) = pane.as_ref() else {
             return;
         };
-        let _ = pane.master.resize(portable_pty::PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        let _ = pane.master.resize(pty_size((cols, rows)));
         // The kernel signals the inner process only when the size changed, and a client that
         // attaches with the same size still needs the full repaint a resize makes.
         self.winch(pane);
@@ -350,24 +351,20 @@ impl Shared {
 
 /// The pid file goes first: once the socket is gone a new session may write its own.
 fn remove_files(config: &Config) {
-    remove_session_files(
-        &config.pid_file,
-        &config.args_file,
-        &config.build_file,
-        &config.socket,
-    );
+    let _ = std::fs::remove_file(&config.pid_file);
+    let _ = std::fs::remove_file(&config.args_file);
+    let _ = std::fs::remove_file(&config.build_file);
+    let _ = std::fs::remove_file(&config.socket);
 }
 
-fn remove_session_files(
-    pid_file: &std::path::Path,
-    args_file: &std::path::Path,
-    build_file: &std::path::Path,
-    socket: &std::path::Path,
-) {
-    let _ = std::fs::remove_file(pid_file);
-    let _ = std::fs::remove_file(args_file);
-    let _ = std::fs::remove_file(build_file);
-    let _ = std::fs::remove_file(socket);
+/// `(cols, rows)`, the order the client sends them in, as a pty size.
+fn pty_size((cols, rows): (u16, u16)) -> portable_pty::PtySize {
+    portable_pty::PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 /// What the app is started as.
@@ -565,12 +562,7 @@ fn start_app(
 ) -> Result<Started, String> {
     use crate::session_daemon::protocol::DetachReason;
     let pair = portable_pty::native_pty_system()
-        .openpty(portable_pty::PtySize {
-            rows: size.1,
-            cols: size.0,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
+        .openpty(pty_size(size))
         .map_err(|error| format!("could not open a pty: {error}"))?;
     let app = app_command(config, failed, &shared.stale_tmp);
     let Some((program, args)) = app.argv.split_first() else {
@@ -608,12 +600,7 @@ fn start_app(
             // resize: its size is only in `shared.size`.
             let current = *shared.size.lock();
             if current != size {
-                let _ = pair.master.resize(portable_pty::PtySize {
-                    rows: current.1,
-                    cols: current.0,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                });
+                let _ = pair.master.resize(pty_size(current));
             }
             *pane = Some(Pane {
                 pid: None,
@@ -929,20 +916,7 @@ fn attach(mut stream: std::os::unix::net::UnixStream, shared: &Shared, build_id:
             }
         }
         *client = Some(Attached { id, stream: writer });
-        // Under the lock too, so a client replaced in the meantime cannot apply its size last.
-        *shared.size.lock() = (cols, rows);
-        // Nothing to resize while a restart has not started its app yet: `start_app` picks
-        // this size up when it stores the pane.
-        let pane = shared.pane.lock();
-        if let Some(pane) = pane.as_ref() {
-            let _ = pane.master.resize(portable_pty::PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
-            shared.winch(pane);
-        }
+        shared.apply_size(cols, rows);
     }
     while let Ok(frame) = ToDaemon::read(&mut stream) {
         // A client that was replaced is shut down, but may still have a frame in flight.
