@@ -10,14 +10,6 @@ use std::time::{Duration, Instant};
 const REPLY_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// Opens the line of a tool call in the work log.
 pub const TOOL_LINE_PREFIX: &str = "- ";
-/// Handed out to every change of the texts a window copies, across turns: a window
-/// compares the revision of one turn against the one it holds, and a resumed turn must
-/// not reach the number its predecessor stopped at.
-static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_revision() -> u64 {
-    REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
 
 /// What a running turn has produced so far, read by Discussion windows at render time.
 #[derive(Default)]
@@ -95,7 +87,10 @@ impl LiveTurn {
 
     /// Records that a text a window copies changed.
     fn touch(&mut self) {
-        self.revision = next_revision();
+        // Process-wide, across turns: a window compares the revision of one turn against
+        // the one it holds, and a resumed turn must not reach the number its predecessor
+        // stopped at.
+        self.revision = crate::util::revision::next();
     }
 
     /// Takes what the user sent while the turn was working.

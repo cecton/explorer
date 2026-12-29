@@ -4,7 +4,7 @@ summary: What a running turn shows and records: the live state, the recorder tha
 refs: src/agent/turn/live.rs, LiveTurn, Recorder, Injector
 ---
 
-`src/agent/turn/live.rs` is what a running turn shows and records while it runs. `LiveTurn` is the state a Discussion window reads at render time: the reply as it streams, the work log, the thinking, the counters, the model, the injected messages still to send. `tokens_in` is the latest request's, `cached_in` is set once, from the first request that reports it. A process-wide `REVISION` counter moves with every change, so a window re-reads texts only when it moved, and so a resumed turn can never reuse a number.
+`src/agent/turn/live.rs` is what a running turn shows and records while it runs. `LiveTurn` is the state a Discussion window reads at render time: the reply as it streams, the work log, the thinking, the counters, the model, the injected messages still to send. `tokens_in` is the latest request's, `cached_in` is set once, from the first request that reports it. Its revision is drawn from `util::revision`, the process-wide counter the conversation tree, the todo store and live turns share, and it moves with every change, so a window re-reads texts only when it moved, and so a resumed turn can never reuse a number.
 
 `Recorder` writes the node. It appends to the transcript, writes `reply.md` at most once a second while text streams (and also when an answer ends having called tools, and when the turn finishes), moves an answer that turned out to call tools into the activity log instead of the reply, and remembers the partial answer so a replay continues from where the model stopped. Thinking is shown but never recorded, and an answer's thinking is dropped when it calls tools.
 
