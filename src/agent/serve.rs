@@ -9,9 +9,6 @@
 //! editing and running a shell are the client's own business, and serving them would put a
 //! shell behind anything able to start this process.
 
-/// The protocol every request and reply here speaks; the same version Explorer's own
-/// MCP client asks for.
-const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Names the client in Explorer's logs and in the server's own answer to `initialize`.
 const SERVER_NAME: &str = "explorer";
 
@@ -151,17 +148,10 @@ impl Server {
             .get("params")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        let reply = |result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
-        let error = |code: i64, text: String| {
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": code, "message": text},
-            })
-        };
+        let reply = |result: serde_json::Value| crate::agent::mcp::rpc_result(id.clone(), result);
         Some(match method {
             "initialize" => reply(serde_json::json!({
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": crate::agent::mcp::PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             })),
@@ -201,7 +191,7 @@ impl Server {
                     })),
                 }
             }
-            other => error(-32601, format!("{other} is not supported")),
+            other => crate::agent::mcp::rpc_unsupported(id.clone(), other),
         })
     }
 }
@@ -243,9 +233,12 @@ async fn converse(
         let Some(answer) = server.answer(&message).await else {
             continue;
         };
-        let mut written = answer.to_string();
-        written.push('\n');
-        if output.write_all(written.as_bytes()).await.is_err() || output.flush().await.is_err() {
+        if output
+            .write_all(crate::agent::wire::line(&answer).as_bytes())
+            .await
+            .is_err()
+            || output.flush().await.is_err()
+        {
             break;
         }
     }
@@ -284,7 +277,7 @@ pub fn claude_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{PROTOCOL_VERSION, SERVER_NAME, Server, claude_server, converse};
+    use super::{SERVER_NAME, Server, claude_server, converse};
     use crate::knowledge::Access;
 
     fn server() -> (
@@ -316,7 +309,10 @@ mod tests {
     async fn the_server_speaks_the_handshake_and_ignores_notifications() {
         let (_tmp, _root, server) = server();
         let reply = ask(&server, "initialize", serde_json::json!({})).await;
-        assert_eq!(reply["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(
+            reply["result"]["protocolVersion"],
+            crate::agent::mcp::PROTOCOL_VERSION
+        );
         assert_eq!(reply["result"]["serverInfo"]["name"], SERVER_NAME);
         assert!(reply["result"]["capabilities"]["tools"].is_object());
         let notification =

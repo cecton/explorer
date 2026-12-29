@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The MCP version Explorer speaks, as a client and as the `mcp-serve` server.
+pub(crate) const PROTOCOL_VERSION: &str = "2025-06-18";
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a turn waits for the servers still starting when it begins.
@@ -602,6 +603,19 @@ impl Client {
     }
 }
 
+pub(crate) fn rpc_result(id: serde_json::Value, result: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+/// The reply to a request for a method this side does not implement.
+pub(crate) fn rpc_unsupported(id: serde_json::Value, method: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32601, "message": format!("{method} is not supported")},
+    })
+}
+
 /// Writes `message` as one line in a task of its own: a call dropped midway would leave
 /// half a line on the pipe, and the next message glued to it.
 fn write_message(
@@ -609,8 +623,7 @@ fn write_message(
     message: serde_json::Value,
 ) -> tokio::task::JoinHandle<std::io::Result<()>> {
     use tokio::io::AsyncWriteExt;
-    let mut line = message.to_string();
-    line.push('\n');
+    let line = crate::agent::wire::line(&message);
     let stdin = Arc::clone(stdin);
     tokio::spawn(async move {
         let mut stdin = stdin.lock().await;
@@ -641,12 +654,8 @@ async fn read_messages(
         ) {
             (Some(method), Some(id)) => {
                 let answer = match method {
-                    "ping" => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-                    _ => serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": {"code": -32601, "message": format!("{method} is not supported")}
-                    }),
+                    "ping" => rpc_result(id, serde_json::json!({})),
+                    _ => rpc_unsupported(id, method),
                 };
                 // Not awaited: a server that stops reading must not stop the reader too.
                 drop(write_message(&stdin, answer));

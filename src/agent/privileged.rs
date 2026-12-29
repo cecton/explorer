@@ -113,12 +113,10 @@ async fn answer(stream: tokio::net::UnixStream, context: Arc<crate::agent::tools
             }
             Err(error) => Err(format!("bad request: {error}")),
         };
-        let mut written = match reply {
+        let written = crate::agent::wire::line(&match reply {
             Ok(ok) => serde_json::json!({"ok": ok}),
             Err(error) => serde_json::json!({"error": error}),
-        }
-        .to_string();
-        written.push('\n');
+        });
         if writer.write_all(written.as_bytes()).await.is_err() {
             break;
         }
@@ -143,8 +141,8 @@ pub async fn call(
         .await
         .map_err(|e| format!("the turn's tool socket is not reachable: {e}"))?;
     let (reader, mut writer) = stream.into_split();
-    let mut request = serde_json::json!({"name": name, "arguments": arguments}).to_string();
-    request.push('\n');
+    let request =
+        crate::agent::wire::line(&serde_json::json!({"name": name, "arguments": arguments}));
     writer
         .write_all(request.as_bytes())
         .await

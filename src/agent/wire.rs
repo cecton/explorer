@@ -82,9 +82,9 @@ pub enum Command {
     Finish,
 }
 
-/// Writes `value` as one line.
+/// Renders `value` as one JSON line, newline included, for a writer to send as it is.
 pub fn line<T: serde::Serialize>(value: &T) -> String {
-    let mut line = serde_json::to_string(value).expect("wire types serialize");
+    let mut line = serde_json::to_string(value).expect("a value serializes to JSON");
     line.push('\n');
     line
 }
