@@ -14,6 +14,7 @@ pub(crate) mod filter;
 pub(crate) mod input;
 pub(crate) mod layout;
 pub(crate) mod render;
+pub(crate) mod state;
 pub(crate) mod todo;
 
 #[cfg(test)]
@@ -31,7 +32,7 @@ pub struct ConversationTreeComponent {
     /// `Some` only on a head line whose node has commits.
     label_zones: Vec<Option<(usize, usize)>>,
     /// Selection as of the last render; a change re-anchors the scroll onto it.
-    shown_selection: Option<crate::tui::state::RowTarget>,
+    shown_selection: Option<crate::tui::modal::conversation_tree::state::RowTarget>,
     /// Time and row of the last click, to recognize a double click.
     last_click: Option<(Instant, usize)>,
     /// The filter's last answer, so a frame that changes neither the query nor the tree
@@ -48,7 +49,7 @@ impl ConversationTreeComponent {
     }
 
     pub(crate) fn title(state: &crate::tui::state::AppState) -> String {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         if state.tree_mode == TreeMode::Todo {
             return Self::todo_title(state);
         }
@@ -136,7 +137,7 @@ impl ConversationTreeComponent {
         focused: bool,
         state: &mut crate::tui::state::AppState,
     ) -> usize {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         if state.tree_mode == TreeMode::Todo {
             return self.render_todo_title_row(ops, pane_box, focused, state);
         }
@@ -172,8 +173,8 @@ impl ConversationTreeComponent {
         main_tx: crate::signal::MainTx,
         input_event: InputEvent,
     ) {
-        use crate::tui::state::RowTarget;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         if state.tree_mode == TreeMode::Todo {
             self.handle_todo(state, input_event);
             return;
@@ -239,7 +240,7 @@ pub(crate) fn conversations_loaded(
 }
 
 fn search_active(state: &crate::tui::state::AppState) -> bool {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
         TreeMode::Conversations => state.tree_view.search_active,
         TreeMode::Todo => state.todo_view.search_active,
@@ -249,7 +250,7 @@ fn search_active(state: &crate::tui::state::AppState) -> bool {
 fn query_mut(
     state: &mut crate::tui::state::AppState,
 ) -> &mut crate::tui::widgets::input_line::InputLine {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
         TreeMode::Conversations => &mut state.tree_view.query,
         TreeMode::Todo => &mut state.todo_view.query,
@@ -259,7 +260,7 @@ fn query_mut(
 fn scroll_mut(
     state: &mut crate::tui::state::AppState,
 ) -> &mut crate::tui::widgets::scrollbar::Scroll {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
         TreeMode::Conversations => &mut state.tree_view.scroll,
         TreeMode::Todo => &mut state.todo_view.scroll,
@@ -269,7 +270,7 @@ fn scroll_mut(
 /// Whether Esc has something of its own to end before it may close the panel: the `/`
 /// input, the filter it left applied, or a change under way.
 fn holds_esc(state: &crate::tui::state::AppState) -> bool {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
         TreeMode::Conversations => state.tree_view.search_active || state.tree_view.filtering(),
         TreeMode::Todo => {
@@ -292,7 +293,10 @@ fn switch_mode(state: &mut crate::tui::state::AppState) {
 }
 
 /// Puts `mode` in front. Each list keeps its own filter, cursor and scroll.
-fn show(state: &mut crate::tui::state::AppState, mode: crate::tui::state::TreeMode) {
+fn show(
+    state: &mut crate::tui::state::AppState,
+    mode: crate::tui::modal::conversation_tree::state::TreeMode,
+) {
     state.tree_mode = mode;
     state.tree_view.notice = None;
     state.tree_view.armed_delete = None;
@@ -369,9 +373,12 @@ impl Panel {
 
 /// Opens the panel on `mode` unarmed: Esc closes it without the tree's keys, so a `d` armed
 /// before a close must not survive into the next opening.
-pub(crate) fn open(state: &mut crate::tui::state::AppState, mode: crate::tui::state::TreeMode) {
+pub(crate) fn open(
+    state: &mut crate::tui::state::AppState,
+    mode: crate::tui::modal::conversation_tree::state::TreeMode,
+) {
     use crate::tui::modal::Modal;
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     state.tree_view.armed_delete = None;
     state.todo_view.armed_delete = None;
     state.tree_view.notice = None;
@@ -384,8 +391,8 @@ pub(crate) fn open(state: &mut crate::tui::state::AppState, mode: crate::tui::st
 
 /// A held filter lists matches flat and might not contain the node, so it is dropped here.
 fn reveal_focused_conversation(state: &mut crate::tui::state::AppState) {
+    use crate::tui::modal::conversation_tree::state::RowTarget;
     use crate::tui::pane_manager::Window;
-    use crate::tui::state::RowTarget;
     let Some(Window::Discussion(window)) = state.pane_manager.focused_window() else {
         return;
     };
@@ -463,8 +470,8 @@ fn leader_chord(
 /// before the focused window, its plain twin after it.
 fn take_chord(state: &mut crate::tui::state::AppState, action: crate::tui::keymap::Action) {
     use crate::tui::keymap::Action;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     use crate::tui::pane_manager::Side;
-    use crate::tui::state::TreeMode;
     let mode = match action {
         Action::OpenTodo | Action::OpenTodoBefore => TreeMode::Todo,
         _ => TreeMode::Conversations,
@@ -554,7 +561,7 @@ pub(crate) fn render(
     tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
     surface: VPSize,
 ) -> RenderOpIRVec {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     let mut panel = Panel::place(state.pane_manager.visible(), state.modal_origin, surface);
     panel.area.origin = panel.area.origin + vp_row(state.pane_manager.surface_top());
     state.modal_area = Some(panel.area);
@@ -750,8 +757,8 @@ mod tests {
         use crate::conversation::NodeId;
         use crate::tui::modal::conversation_tree::test_support::tree_with;
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         let (_tmp, tree) = tree_with(&["a1"]);
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.conversations.write() = tree;
@@ -984,7 +991,7 @@ mod panel_tests {
         AppState,
         crate::tui::modal::conversation_tree::ConversationTreeComponent,
     ) {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let mut state = AppState::blank_for_test();
         crate::tui::focus::focus_window(&mut state, Window::Report(1));
         open(&mut state, TreeMode::Conversations);
@@ -1015,7 +1022,7 @@ mod panel_tests {
     }
 
     fn focused_on(names: &[&str], node: &str) -> (AppState, tempfile::TempDir) {
-        use crate::tui::state::DiscussionState;
+        use crate::tui::panes::discussion::state::DiscussionState;
         let (tmp, conversations) =
             crate::tui::modal::conversation_tree::test_support::tree_with(names);
         let mut state = AppState::blank_for_test();
@@ -1036,7 +1043,7 @@ mod panel_tests {
 
     #[test]
     fn opening_from_a_conversation_selects_its_node_and_drops_a_held_filter() {
-        use crate::tui::state::{RowTarget, TreeMode};
+        use crate::tui::modal::conversation_tree::state::{RowTarget, TreeMode};
         let (mut state, _tmp) = focused_on(&["a1/b1", "a1/b2/c1", "z1"], "c1");
         state.tree_view.query.set_text("z1");
         state.session_dirty = false;
@@ -1059,7 +1066,7 @@ mod panel_tests {
 
     #[test]
     fn opening_from_another_window_leaves_the_selection_alone() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, _tree) = open_panel();
         assert!(!state.tree_view.center_selection);
         assert_eq!(state.tree_view.selected, None);
@@ -1072,7 +1079,7 @@ mod panel_tests {
 
     #[test]
     fn opening_from_a_conversation_centres_its_row() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let names: Vec<String> = (0..40).map(|i| format!("n{i:02}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, _tmp) = focused_on(&names, "n20");
@@ -1143,7 +1150,7 @@ mod panel_tests {
     #[test]
     fn the_leader_chord_that_opened_the_panel_closes_it() {
         use crate::tui::keymap::Action;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         let leader = state.keymap.leader_key;
         let c = match state.keymap.leader_key_for(Action::OpenConversations) {
@@ -1164,7 +1171,7 @@ mod panel_tests {
     #[test]
     fn each_chord_closes_its_own_list_and_switches_to_the_other() {
         use crate::tui::keymap::Action;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         state.tree_view.query.set_text("queue");
         state.tree_view.scroll.offset = 4;
@@ -1205,7 +1212,7 @@ mod panel_tests {
     #[test]
     fn a_chord_does_not_switch_while_the_search_input_is_open() {
         use crate::tui::keymap::Action;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         state.tree_view.search_active = true;
         let leader = state.keymap.leader_key;
@@ -1242,8 +1249,8 @@ mod panel_tests {
     #[test]
     fn a_chord_does_not_switch_while_a_todo_picker_is_open() {
         use crate::tui::keymap::Action;
-        use crate::tui::state::TodoPending;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         state.tree_mode = TreeMode::Todo;
         state.todo_view.pending = Some(TodoPending::Status(1));
@@ -1311,7 +1318,7 @@ mod panel_tests {
 
     #[test]
     fn a_closed_panel_reopens_with_no_delete_armed() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         state.tree_view.armed_delete = Some(crate::conversation::NodeId::new("a1"));
         send(&mut state, &mut tree, key(SpecialKey::Esc));
@@ -1411,7 +1418,7 @@ mod panel_tests {
         state: &mut AppState,
         tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
         col: u16,
-    ) -> Vec<Option<crate::tui::state::RowTarget>> {
+    ) -> Vec<Option<crate::tui::modal::conversation_tree::state::RowTarget>> {
         (3..=5)
             .map(|row| {
                 send(state, tree, press(col, row));
@@ -1530,7 +1537,7 @@ mod panel_tests {
     /// under it rather than go on dragging the bar it left behind.
     #[test]
     fn a_press_after_the_panel_closed_mid_drag_selects_a_row() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
@@ -1651,7 +1658,7 @@ mod panel_tests {
 
     #[test]
     fn tab_and_shift_tab_switch_between_the_lists() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         assert_eq!(state.tree_mode, TreeMode::Conversations);
         send(&mut state, &mut tree, key(SpecialKey::Tab));
@@ -1666,7 +1673,7 @@ mod panel_tests {
 
     #[test]
     fn each_opener_shows_its_own_list_whatever_the_last_mode_was() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         send(&mut state, &mut tree, key(SpecialKey::Tab));
         assert_eq!(state.tree_mode, TreeMode::Todo);
@@ -1682,7 +1689,7 @@ mod panel_tests {
 
     #[test]
     fn tab_does_not_switch_while_the_search_input_is_open() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
         send(&mut state, &mut tree, key(SpecialKey::Tab));
         send(

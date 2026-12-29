@@ -758,7 +758,8 @@ mod tests {
     #[test]
     fn a_click_on_the_rightmost_column_of_a_full_screen_program_reaches_it() {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::{AppState, TerminalPane};
+        use crate::tui::panes::terminal::state::TerminalPane;
+        use crate::tui::state::AppState;
         let (mut pane, mut rx) = TerminalPane::for_test(vp_width(20) + vp_height(5));
         let _unused = pane
             .ofs_buf
@@ -819,8 +820,8 @@ mod tests {
     impl GitLogFixture {
         fn new(detail_offset: usize) -> Self {
             use crate::tui::pane_manager::Window;
+            use crate::tui::panes::git_log::state::GitLogWindowState;
             use crate::tui::state::AppState;
-            use crate::tui::state::GitLogWindowState;
             let id = 0;
             let commit = [7u8; 20];
             let mut state = AppState::blank_for_test();
@@ -963,7 +964,8 @@ mod tests {
         use crate::git::diff::CommitDiff;
         use crate::git::diff::{DiffKind, FileStatus};
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::{AppState, DiffViewState};
+        use crate::tui::panes::commit_diff_pane::DiffViewState;
+        use crate::tui::state::AppState;
         let id = [7u8; 20];
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();
@@ -1184,11 +1186,8 @@ mod tests {
         let mut fixture = PreviewFixture::new();
         let down = MouseInputKind::MouseDown(Button::Left);
         // No MouseUp: it copies. The highlight keeps the second click off the language server.
-        fixture
-            .global_data
-            .state
-            .symbol_highlights
-            .push(crate::tui::state::SymbolHighlightGroup {
+        fixture.global_data.state.symbol_highlights.push(
+            crate::tui::symbols::SymbolHighlightGroup {
                 qualified_name: "beta".to_string(),
                 origin_file: crate::loader::FileKey(0),
                 origin_line: 0,
@@ -1199,7 +1198,8 @@ mod tests {
                 color: RgbValue::from_u8(255, 0, 0),
                 locations: Vec::new(),
                 needs_rebuild: false,
-            });
+            },
+        );
         fixture.mouse(down, 0, 5);
         assert_eq!(fixture.selection(), Some((4, 4)), "first click");
         fixture.mouse(down, 0, 5);

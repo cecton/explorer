@@ -18,7 +18,7 @@ pub(crate) enum DragKind {
 /// of it is dropped, and the offsets of a drag then name cells that are not painted.
 pub(crate) fn part_is_on_screen(
     state: &crate::tui::state::AppState,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
     part: crate::tui::selection::DocPart,
 ) -> bool {
     use crate::tui::selection::DocPart;

@@ -78,7 +78,7 @@ pub(crate) fn fmt_elapsed(secs: u64) -> String {
 /// has a reply.
 pub(crate) fn work_log_shown(
     tree: &crate::conversation::ConversationTree,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> bool {
     use crate::conversation::NodeStatus;
     let done = crate::tui::panes::discussion::launch::shown_meta(tree, discussion)
@@ -90,7 +90,7 @@ pub(crate) fn work_log_shown(
 /// resumes the turn, the way `/continue` does.
 pub(crate) fn resume_hint(
     state: &crate::tui::state::AppState,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> Option<String> {
     if !discussion.draft.text().trim().is_empty() {
         return None;
@@ -106,7 +106,7 @@ pub(crate) fn resume_hint(
 pub(crate) fn status_line(
     state: &crate::tui::state::AppState,
     id: usize,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> (String, Option<std::ops::Range<usize>>) {
     if !discussion.loaded {
         return ("Loading…".to_string(), None);
@@ -128,7 +128,7 @@ pub(crate) fn status_line(
 fn base_status(
     state: &crate::tui::state::AppState,
     id: usize,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> (String, Option<std::ops::Range<usize>>) {
     let queued = crate::tui::panes::discussion::queue::queue_hint(state, id);
     let Some(node) = &discussion.node else {
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_quota_hold_shows_only_on_the_head_of_the_queue() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         let until = crate::util::time::now_secs() + 3600;
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_quota_hold_ends_with_its_time() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.queued_turns = vec![PendingTurn {

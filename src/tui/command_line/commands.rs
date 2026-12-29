@@ -621,7 +621,8 @@ mod tests {
         assert_eq!(trust_outcome(&state, false), separate);
         assert_eq!(trust_outcome(&state, true), TrustOutcome::Restart);
 
-        let (pane, _rx) = crate::tui::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
+        let (pane, _rx) =
+            crate::tui::panes::terminal::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
         state
             .terminal_panes
             .insert(1, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
@@ -635,11 +636,13 @@ mod tests {
             TrustOutcome::Notice("trusted; flake.nix loads after :restart")
         );
         state.running_turns.clear();
-        state.queued_turns.push(crate::tui::state::PendingTurn {
-            window: 1,
-            parent: None,
-            hold_until: None,
-        });
+        state
+            .queued_turns
+            .push(crate::tui::panes::discussion::state::PendingTurn {
+                window: 1,
+                parent: None,
+                hold_until: None,
+            });
         assert_eq!(
             trust_outcome(&state, true),
             TrustOutcome::Notice("trusted; flake.nix loads after :restart")
@@ -654,7 +657,8 @@ mod tests {
         use crate::agent::Mode;
         let mut state = crate::tui::command_line::test_support::state_with_aliases();
         assert_eq!(restart_blockers(&state), None);
-        let (pane, _rx) = crate::tui::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
+        let (pane, _rx) =
+            crate::tui::panes::terminal::state::TerminalPane::for_test(r3bl_tui::VPSize::default());
         state
             .terminal_panes
             .insert(1, std::sync::Arc::new(parking_lot::Mutex::new(pane)));
@@ -675,7 +679,7 @@ mod tests {
             restart_blockers(&state).as_deref(),
             Some("2 agent turns running")
         );
-        let queued = |window| crate::tui::state::PendingTurn {
+        let queued = |window| crate::tui::panes::discussion::state::PendingTurn {
             window,
             parent: None,
             hold_until: None,

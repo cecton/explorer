@@ -319,7 +319,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         focused: bool,
         state: &mut crate::tui::state::AppState,
     ) -> usize {
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         use crate::tui::widgets::title_row::BarColors;
         let colors = BarColors::in_pane(focused, &state.theme);
         match &mut state.todo_view.pending {
@@ -361,7 +361,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         surface: crate::tui::theme::Color,
     ) -> RenderOpIRVec {
         use crate::tui::modal::conversation_tree::render::TreeColors;
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let total_rows = size.row_height.as_usize();
         let pane_width = size.col_width.as_usize();
         self.content_origin_row = origin.row_index.as_usize();
@@ -525,7 +525,7 @@ mod tests {
     }
 
     fn data_over(store: crate::todo::TodoStore, rows: usize) -> Data {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.todos.write() = store;
         state.tree_mode = TreeMode::Todo;
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn a_status_picker_lists_every_status_with_its_meaning() {
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let (_tmp, store, _) = todos_with(&[("Item", None, Status::Todo, Priority::P2)]);
         let mut data = data_over(store, 8);
         data.state.todo_view.pending = Some(TodoPending::Status(1));
@@ -640,7 +640,7 @@ mod tests {
     fn a_picker_on_a_short_pane_keeps_its_cursor_in_view() {
         let (_tmp, store, _) = todos_with(&[("Item", None, Status::Todo, Priority::P2)]);
         let mut data = data_over(store, 3);
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         data.state.todo_view.pending = Some(TodoPending::Status(5));
         let screen = frame(&mut ConversationTreeComponent::new(), &mut data, 60, 3);
         let texts = screen.texts();

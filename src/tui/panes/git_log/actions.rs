@@ -38,7 +38,9 @@ impl LogAction {
 }
 
 /// Why the window's last action did not happen, while the title bar still says so.
-pub(crate) fn live_notice(win: &crate::tui::state::GitLogWindowState) -> Option<&str> {
+pub(crate) fn live_notice(
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
+) -> Option<&str> {
     win.notice
         .as_ref()
         .filter(|(_, at)| at.elapsed() < crate::tui::panes::git_log::NOTICE_SHOWN_FOR)
@@ -226,7 +228,7 @@ pub(crate) fn run_action(
     main_tx: crate::signal::MainTx,
     action: LogAction,
     id: Option<[u8; 20]>,
-    source: &crate::tui::state::LogSource,
+    source: &crate::tui::panes::git_log::state::LogSource,
     window_id: usize,
 ) -> Option<String> {
     match action {
@@ -271,9 +273,9 @@ pub(crate) fn run_action(
 /// detached from. A log of a commit pushes nothing.
 pub(crate) fn push_branch(
     state: &crate::tui::state::AppState,
-    source: &crate::tui::state::LogSource,
+    source: &crate::tui::panes::git_log::state::LogSource,
 ) -> Option<String> {
-    use crate::tui::state::LogSource;
+    use crate::tui::panes::git_log::state::LogSource;
     match source {
         LogSource::Commit(_) => None,
         LogSource::Branch(branch) => Some(branch.clone()),
@@ -288,7 +290,7 @@ pub(crate) fn push_branch(
 pub(crate) fn push_row(
     state: &crate::tui::state::AppState,
     id: Option<[u8; 20]>,
-    source: &crate::tui::state::LogSource,
+    source: &crate::tui::panes::git_log::state::LogSource,
 ) -> ActionRow {
     let mut row = ActionRow {
         action: Some(LogAction::Push),
@@ -324,7 +326,7 @@ pub(crate) fn push(
     state: &mut crate::tui::state::AppState,
     main_tx: crate::signal::MainTx,
     id: Option<[u8; 20]>,
-    source: &crate::tui::state::LogSource,
+    source: &crate::tui::panes::git_log::state::LogSource,
 ) -> Option<String> {
     use crate::signal::AppSignal;
     let Some(id) = id else {

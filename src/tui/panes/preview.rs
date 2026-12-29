@@ -265,7 +265,7 @@ impl FilePreviewComponent {
         state: &mut crate::tui::state::AppState,
         key: crate::loader::FileKey,
     ) {
-        use crate::tui::state::PreviewInput;
+        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::TextSearch;
         let Some(PreviewInput::Search(input, direction)) =
             state.previews.get(&key).and_then(|p| p.input.as_ref())
@@ -705,7 +705,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
         use crate::signal::AppSignal;
         use crate::tui::command_line::CommandLine;
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::PreviewInput;
+        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
         use crate::tui::widgets::input_line::InputLine;
         throws_with_return!({
@@ -1149,10 +1149,10 @@ impl FilePreviewComponent {
         &mut self,
         state: &mut crate::tui::state::AppState,
         key: crate::loader::FileKey,
-        view: crate::tui::state::PreviewView,
+        view: crate::tui::panes::preview::PreviewView,
     ) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::PreviewView;
+        use crate::tui::panes::preview::PreviewView;
         let window = Window::FilePreview(key);
         self.cancel_drag(state);
         if view == PreviewView::Rendered {
@@ -1197,7 +1197,7 @@ impl FilePreviewComponent {
         state: &mut crate::tui::state::AppState,
         key: crate::loader::FileKey,
     ) {
-        use crate::tui::state::PreviewView;
+        use crate::tui::panes::preview::PreviewView;
         if state.shows_markdown(key) {
             self.set_view(state, key, PreviewView::Source);
         }
@@ -1347,7 +1347,7 @@ impl FilePreviewComponent {
     fn source_of<'a>(
         previews: &'a std::collections::HashMap<
             crate::loader::FileKey,
-            crate::tui::state::PreviewState,
+            crate::tui::panes::preview::PreviewState,
         >,
         key: crate::loader::FileKey,
         data: &'a crate::loader::FileData,
@@ -1643,7 +1643,7 @@ impl FilePreviewComponent {
         focused: bool,
         state: &mut crate::tui::state::AppState,
     ) -> usize {
-        use crate::tui::state::PreviewInput;
+        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
         let theme = &state.theme;
         let input = self
@@ -1800,6 +1800,92 @@ fn overlay_interval(
         }
     }
     *intervals = result;
+}
+
+/// The state of one previewed file, kept in `AppState::previews`.
+#[derive(Clone, Default)]
+pub struct PreviewState {
+    /// Regex search (vim-style `/` `?` `n` `N`), never saved; dropped when the window closes.
+    pub search: Option<crate::tui::state::TextSearch>,
+    /// The input open in the title bar; dropped when the window closes.
+    pub input: Option<PreviewInput>,
+    /// Saved by path; kept on close.
+    pub highlights: crate::tui::file_highlights::FileHighlights,
+    /// How the file is drawn once the reader has chosen; until then
+    /// [`PreviewView::default_for`] decides.
+    pub view: Option<PreviewView>,
+    /// A markdown file laid out for the rendered view, kept with the file rather than the pane
+    /// slot so a window moved to another slot is not laid out again.
+    pub(crate) rendered: Option<crate::tui::widgets::markdown::Rendered>,
+    /// The last search error and when it was set, shown in the title bar for a few
+    /// seconds; dropped when the window closes.
+    pub error: Option<(String, std::time::Instant)>,
+}
+
+impl PreviewState {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.search.is_none()
+            && self.input.is_none()
+            && self.highlights.is_empty()
+            && self.view.is_none()
+            && self.error.is_none()
+            && self.rendered.is_none()
+    }
+}
+
+/// How a file preview draws its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewView {
+    Source,
+    Rendered,
+}
+
+impl PreviewView {
+    pub fn is_markdown_path(path: &camino::Utf8Path) -> bool {
+        path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        })
+    }
+
+    pub fn default_for(path: &camino::Utf8Path) -> Self {
+        if Self::is_markdown_path(path) {
+            Self::Rendered
+        } else {
+            Self::Source
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Source => Self::Rendered,
+            Self::Rendered => Self::Source,
+        }
+    }
+}
+
+/// The input open in a file preview's title bar: the `/` `?` search.
+#[derive(Clone)]
+pub enum PreviewInput {
+    /// Prefilled with the file's active pattern; the direction is the key that opened it.
+    Search(
+        crate::tui::widgets::input_line::InputLine,
+        crate::tui::state::SearchDirection,
+    ),
+}
+
+impl PreviewInput {
+    pub fn line(&self) -> &crate::tui::widgets::input_line::InputLine {
+        match self {
+            Self::Search(line, _) => line,
+        }
+    }
+
+    pub fn line_mut(&mut self) -> &mut crate::tui::widgets::input_line::InputLine {
+        match self {
+            Self::Search(line, _) => line,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2297,7 +2383,8 @@ mod tests {
     /// click: the ranges are not painted.
     #[test]
     fn a_title_click_finds_no_range_while_the_title_shows_something_else() {
-        use crate::tui::state::{PreviewInput, SearchDirection};
+        use crate::tui::panes::preview::PreviewInput;
+        use crate::tui::state::SearchDirection;
         use crate::tui::widgets::input_line::InputLine;
         let (_dir, component, mut state) = highlighted_preview("src/main.rs");
         let key = crate::loader::FileKey(0);
@@ -2340,7 +2427,7 @@ mod tests {
     fn a_search_error_stays_with_its_file_when_the_stack_moves() {
         use crate::loader::FileKey;
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::PreviewInput;
+        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
         use crate::tui::widgets::input_line::InputLine;
         let dir = tempfile::tempdir().unwrap();
@@ -2554,8 +2641,8 @@ mod mouse_tests {
     }
 
     /// A symbol highlight whose origin is the bytes `start..end` of the file.
-    fn symbol_at(start: usize, end: usize) -> crate::tui::state::SymbolHighlightGroup {
-        use crate::tui::state::SymbolHighlightGroup;
+    fn symbol_at(start: usize, end: usize) -> crate::tui::symbols::SymbolHighlightGroup {
+        use crate::tui::symbols::SymbolHighlightGroup;
         SymbolHighlightGroup {
             qualified_name: "beta".to_string(),
             origin_file: FileKey(0),
@@ -2949,7 +3036,7 @@ mod markdown_tests {
     use crate::loader::FileKey;
     use crate::tui::file_highlights::TextMark;
     use crate::tui::pane_manager::Side;
-    use crate::tui::state::PreviewView;
+    use crate::tui::panes::preview::PreviewView;
 
     type Data = GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>;
 

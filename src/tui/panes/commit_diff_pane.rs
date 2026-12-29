@@ -258,7 +258,7 @@ impl CommitDiffPaneComponent {
     fn search_mut(
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
-    ) -> &mut crate::tui::state::DiffSearchState {
+    ) -> &mut crate::tui::panes::commit_diff_pane::DiffSearchState {
         state.diff_searches.entry(id).or_default()
     }
 
@@ -267,8 +267,8 @@ impl CommitDiffPaneComponent {
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
     ) -> Option<Arc<crate::git::diff::CommitDiff>> {
+        use crate::tui::panes::commit_diff_pane::DiffViewState;
         use crate::tui::state::CommitLoad;
-        use crate::tui::state::DiffViewState;
         let diff = match state.commit_diffs.get(id) {
             Some(CommitLoad::Ready(diff)) => Arc::clone(diff),
             _ => return None,
@@ -283,7 +283,7 @@ impl CommitDiffPaneComponent {
     fn seeded_view(
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
-    ) -> Option<&crate::tui::state::DiffViewState> {
+    ) -> Option<&crate::tui::panes::commit_diff_pane::DiffViewState> {
         Self::view(state, id)?;
         state.diff_views.get(&id)
     }
@@ -1460,6 +1460,101 @@ fn wrap_indented(text: &str, width: usize, indent: usize) -> Vec<(usize, &str)> 
 /// A pane no wider than the indent has no room for it, and shows its text from the edge.
 fn indent_for(width: usize, indent: usize) -> usize {
     if width > indent { indent } else { 0 }
+}
+
+/// The search a diff window's `/` and `?` work with, and the input being typed into it.
+#[derive(Clone, Default)]
+pub struct DiffSearchState {
+    /// The direction the input was opened in, which the title bar's prompt also names.
+    pub direction: crate::tui::state::SearchDirection,
+    /// The input being typed; `None` when the search bar is closed.
+    pub input: Option<crate::tui::widgets::input_line::InputLine>,
+    pub search: Option<crate::tui::state::TextSearch>,
+    /// The last search error and when it was set, shown in the title bar for a few seconds.
+    pub error: Option<(String, std::time::Instant)>,
+}
+
+impl DiffSearchState {
+    /// The key that opens the search bar, as the title bar shows it.
+    pub fn prompt(&self) -> &'static str {
+        use crate::tui::state::SearchDirection;
+        match self.direction {
+            SearchDirection::Backward => "?",
+            SearchDirection::Forward => "/",
+        }
+    }
+}
+
+/// Which files of a diff window are folded down to their header, by index into
+/// `CommitDiff::files`, and the list of rows that leaves visible.
+///
+/// The rows are rebuilt only when a fold changes, so a frame and a keypress read them
+/// instead of walking every diff line again.
+#[derive(Clone, Debug)]
+pub struct DiffViewState {
+    collapsed: std::collections::HashSet<usize>,
+    rows: Vec<crate::tui::panes::commit_diff_pane::DiffRow>,
+    /// The rows the last frame had on screen, a cut one included: a match on that cut row
+    /// is still one the reader sees, so `n` goes on from it.
+    shown: usize,
+}
+
+impl DiffViewState {
+    pub fn new(diff: &crate::git::diff::CommitDiff) -> Self {
+        let collapsed = crate::tui::panes::commit_diff_pane::default_collapsed(&diff.files);
+        let rows = crate::tui::panes::commit_diff_pane::diff_rows(
+            diff.lines.len(),
+            &diff.files,
+            &collapsed,
+        );
+        Self {
+            collapsed,
+            rows,
+            shown: 0,
+        }
+    }
+
+    pub fn is_folded(&self, file: usize) -> bool {
+        self.collapsed.contains(&file)
+    }
+
+    pub fn collapsed(&self) -> &std::collections::HashSet<usize> {
+        &self.collapsed
+    }
+
+    pub fn rows(&self) -> &[crate::tui::panes::commit_diff_pane::DiffRow] {
+        &self.rows
+    }
+
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    pub fn set_shown(&mut self, shown: usize) {
+        self.shown = shown;
+    }
+
+    /// `false` when `file` already was in that state, and the rows stayed as they were.
+    pub fn set_folded(
+        &mut self,
+        diff: &crate::git::diff::CommitDiff,
+        file: usize,
+        folded: bool,
+    ) -> bool {
+        let changed = if folded {
+            self.collapsed.insert(file)
+        } else {
+            self.collapsed.remove(&file)
+        };
+        if changed {
+            self.rows = crate::tui::panes::commit_diff_pane::diff_rows(
+                diff.lines.len(),
+                &diff.files,
+                &self.collapsed,
+            );
+        }
+        changed
+    }
 }
 
 #[cfg(test)]

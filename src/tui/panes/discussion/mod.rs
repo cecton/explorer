@@ -6,6 +6,7 @@ pub(crate) mod launch;
 pub(crate) mod layout;
 pub(crate) mod queue;
 pub(crate) mod selection;
+pub(crate) mod state;
 pub(crate) mod status;
 #[cfg(test)]
 mod test_support;
@@ -117,7 +118,7 @@ impl DiscussionComponent {
     fn locate(
         &self,
         state: &crate::tui::state::AppState,
-        discussion: &crate::tui::state::DiscussionState,
+        discussion: &crate::tui::panes::discussion::state::DiscussionState,
         window_id: usize,
         pos: VPPos,
     ) -> Option<(crate::tui::selection::DocPart, usize)> {
@@ -759,11 +760,11 @@ mod tests {
     ) -> (crate::tui::state::AppState, DiscussionComponent) {
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::discussion::selection::DragKind;
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::selection::DocPart;
         use crate::tui::selection::SelPoint;
         use crate::tui::selection::TextSelection;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         let mut state = AppState::blank_for_test();
         let entries: Vec<String> = work_log.iter().map(|entry| (*entry).to_string()).collect();
         state.discussions.insert(
@@ -873,76 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_takes_what_the_turn_produced_since_the_last_frame() {
-        use crate::agent::turn::live::LiveTurn;
-        use crate::tui::state::DiscussionState;
-        let mut discussion = DiscussionState {
-            reply: "one".to_string(),
-            work_log: vec!["a".to_string()],
-            ..DiscussionState::default()
-        };
-        let live = LiveTurn::for_test("one two", &["a", "b"], "thinking", "do it");
-
-        discussion.mirror(&live);
-        assert_eq!(discussion.reply, "one two");
-        assert_eq!(discussion.work_log, ["a", "b"]);
-        assert_eq!(discussion.thinking, "thinking");
-        assert_eq!(discussion.prompt, "do it");
-        assert_eq!(discussion.live_revision, Some(live.revision()));
-
-        // A frame with nothing new copies nothing and leaves the texts as they are.
-        let revision = discussion.content_revision;
-        discussion.mirror(&live);
-        assert_eq!(discussion.content_revision, revision);
-        assert_eq!(discussion.reply, "one two");
-    }
-
-    #[test]
-    fn texts_replaced_as_a_whole_are_taken_whole() {
-        use crate::agent::turn::live::LiveTurn;
-        use crate::tui::state::DiscussionState;
-        let mut discussion = DiscussionState {
-            reply: "the first reply".to_string(),
-            ..DiscussionState::default()
-        };
-        let live = LiveTurn::for_test("a different answer", &[], "", "");
-
-        discussion.mirror(&live);
-        assert_eq!(discussion.reply, "a different answer");
-        assert_eq!(
-            discussion.content_revision, 1,
-            "the layout is laid out again"
-        );
-    }
-
-    #[test]
-    fn texts_replaced_from_disk_are_taken_again_from_the_running_turn() {
-        use crate::agent::turn::live::LiveTurn;
-        use crate::tui::state::DiscussionState;
-        let mut discussion = DiscussionState::default();
-        let live = LiveTurn::for_test("answered so far", &["a", "b"], "still thinking", "do it");
-        discussion.mirror(&live);
-        assert_eq!(discussion.thinking, "still thinking");
-
-        // What `NodeContentLoaded` hands over: the reply as far as it was flushed, and
-        // the work log alone, with no thinking at all.
-        discussion.show_content(
-            "do it".to_string(),
-            "answered".to_string(),
-            vec!["a".to_string(), "b".to_string()],
-        );
-        assert!(discussion.thinking.is_empty());
-        assert_eq!(discussion.live_revision, None);
-
-        // The same revision as the last frame, since the turn wrote nothing meanwhile,
-        // and the texts it holds are the ones the window has to show again.
-        discussion.mirror(&live);
-        assert_eq!(discussion.reply, "answered so far");
-        assert_eq!(discussion.thinking, "still thinking");
-        assert_eq!(discussion.live_revision, Some(live.revision()));
-    }
-
-    #[test]
     fn a_key_leaves_the_notice_of_a_window_in_place() {
         use r3bl_tui::Key;
         let mut global_data = global_data_with_drafts(&[""]);
@@ -966,7 +897,7 @@ mod tests {
         use crate::agent::Mode;
         use crate::agent::turn::TurnHandle;
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
@@ -1033,8 +964,8 @@ mod tests {
     fn global_data_with_drafts(
         drafts: &[&str],
     ) -> GlobalData<crate::tui::state::AppState, crate::signal::AppSignal> {
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         use crate::tui::widgets::input_line::InputLine;
         let mut state = AppState::blank_for_test();
         for (id, draft) in drafts.iter().enumerate() {
@@ -1054,8 +985,8 @@ mod tests {
     #[test]
     fn the_scrollbar_spans_the_body_band_under_the_fixed_prompt() {
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         let mut state = AppState::blank_for_test();
         state.discussions.insert(
             0,
@@ -1115,8 +1046,8 @@ mod tests {
     #[test]
     fn a_discussion_moved_to_another_slot_is_not_laid_out_again() {
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         let mut state = AppState::blank_for_test();
         for id in [0, 1] {
             state.discussions.insert(
@@ -1281,8 +1212,8 @@ mod tests {
     #[test]
     fn a_window_input_holds_the_mouse_while_it_selects() {
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::state::AppState;
-        use crate::tui::state::DiscussionState;
         use crate::tui::widgets::input_line::InputLine;
         let mut state = AppState::blank_for_test();
         state.discussions.insert(

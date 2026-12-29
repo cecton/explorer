@@ -51,7 +51,7 @@ struct Selection {
 enum SelectedText {
     Copied(Option<String>),
     Terminal {
-        pane: Arc<parking_lot::Mutex<crate::tui::state::TerminalPane>>,
+        pane: Arc<parking_lot::Mutex<crate::tui::panes::terminal::state::TerminalPane>>,
         start: crate::tui::selection::SelPoint,
         end: crate::tui::selection::SelPoint,
     },
@@ -67,7 +67,7 @@ struct Shown {
 
 enum Content {
     Terminal {
-        pane: Arc<parking_lot::Mutex<crate::tui::state::TerminalPane>>,
+        pane: Arc<parking_lot::Mutex<crate::tui::panes::terminal::state::TerminalPane>>,
         grabbed: bool,
     },
     Report {
@@ -284,7 +284,7 @@ impl Request {
     fn matches(
         &self,
         id: &str,
-        pane: &parking_lot::Mutex<crate::tui::state::TerminalPane>,
+        pane: &parking_lot::Mutex<crate::tui::panes::terminal::state::TerminalPane>,
         hits: &[usize],
     ) -> String {
         let total = crate::tui::ui_tool::terminal::line_count(&pane.lock().ofs_buf);
@@ -608,7 +608,7 @@ fn file_description(state: &crate::tui::state::AppState, key: crate::loader::Fil
 }
 
 fn log_description(state: &crate::tui::state::AppState, id: usize) -> String {
-    use crate::tui::state::LogSource;
+    use crate::tui::panes::git_log::state::LogSource;
     let Some(log) = state.git_logs.get(&id) else {
         return "a git log".to_string();
     };
@@ -724,8 +724,10 @@ mod tests {
     #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
     use r3bl_tui::*;
 
-    fn terminal(bytes: &str) -> Arc<parking_lot::Mutex<crate::tui::state::TerminalPane>> {
-        use crate::tui::state::TerminalPane;
+    fn terminal(
+        bytes: &str,
+    ) -> Arc<parking_lot::Mutex<crate::tui::panes::terminal::state::TerminalPane>> {
+        use crate::tui::panes::terminal::state::TerminalPane;
         let (mut pane, _rx) = TerminalPane::for_test(vp_width(30) + vp_height(3));
         let _unused = pane.ofs_buf.apply_ansi_bytes(bytes);
         pane.cwd = camino::Utf8PathBuf::from("/repo");
@@ -735,7 +737,9 @@ mod tests {
     /// A state with two terminals, a report and a todo window, the first terminal focused.
     fn state() -> crate::tui::state::AppState {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::{AppState, ReportState, TodoWindowState};
+        use crate::tui::panes::report_pane::ReportState;
+        use crate::tui::panes::todo::state::TodoWindowState;
+        use crate::tui::state::AppState;
         let mut state = AppState::blank_for_test();
         state
             .terminal_panes
@@ -851,7 +855,7 @@ mod tests {
     fn the_discussion_of_the_asking_turn_and_of_its_ancestors_are_marked() {
         use crate::conversation::{ConversationTree, metadata};
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::DiscussionState;
+        use crate::tui::panes::discussion::state::DiscussionState;
         let (_tmp, root) = crate::util::test_support::temp_root();
         let mut tree = ConversationTree::load(&root);
         let mut create = |parent, now| {

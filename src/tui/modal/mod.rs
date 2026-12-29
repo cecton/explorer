@@ -20,8 +20,8 @@ pub enum Modal {
     WindowPicker,
     /// The theme picker, previewing each theme as the selection moves.
     ThemePicker,
-    /// The model picker, choosing for what [`crate::tui::state::ModelPickerPurpose`] names.
-    ModelPicker(crate::tui::state::ModelPickerPurpose),
+    /// The model picker, choosing for what [`crate::tui::modal::model_picker::ModelPickerPurpose`] names.
+    ModelPicker(crate::tui::modal::model_picker::ModelPickerPurpose),
     /// The branch picker of the git log window with this id: HEAD, then every branch and tag.
     BranchPicker(usize),
     /// The session picker: switches the client to another project's session.
@@ -373,8 +373,8 @@ pub fn render(
 
 fn anchor_of(state: &crate::tui::state::AppState, modal: &Modal, surface: VPSize) -> ModalBox {
     let whole = ModalBox::whole_surface(surface, state.pane_manager.surface_top());
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     use crate::tui::pane_manager::Window;
-    use crate::tui::state::ModelPickerPurpose;
     let Modal::ModelPicker(ModelPickerPurpose::Window(id)) = modal else {
         return whole;
     };
@@ -427,9 +427,9 @@ fn paint_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::AppState;
-    use crate::tui::state::ModelPickerPurpose;
 
     fn size(cols: u16, rows: u16) -> VPSize {
         vp_width(cols) + vp_height(rows)

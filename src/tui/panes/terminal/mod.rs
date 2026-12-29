@@ -2,6 +2,7 @@
 use r3bl_tui::*;
 
 pub(crate) mod spawn;
+pub(crate) mod state;
 
 pub struct TerminalPaneComponent {
     id: FlexBoxId,
@@ -835,7 +836,7 @@ fn trimmed_pixel_char_line(line: &[PixelChar]) -> (String, usize) {
 }
 
 pub fn terminal_line_at_viewport_row(
-    pane: &crate::tui::state::TerminalPane,
+    pane: &crate::tui::panes::terminal::state::TerminalPane,
     viewport_row: usize,
 ) -> String {
     let scroll_offset = pane.scroll_offset.min(pane.ofs_buf.get_history_len());
@@ -844,7 +845,7 @@ pub fn terminal_line_at_viewport_row(
 }
 
 pub fn extract_terminal_text(
-    pane: &crate::tui::state::TerminalPane,
+    pane: &crate::tui::panes::terminal::state::TerminalPane,
     start: crate::tui::selection::SelPoint,
     end: crate::tui::selection::SelPoint,
 ) -> Option<String> {
@@ -913,7 +914,8 @@ mod tests {
     /// A terminal on the primary screen (no alternate screen) whose program asked for
     /// mouse tracking, like `fzf --height`.
     fn tracking_terminal_state(grabbed: bool) -> crate::tui::state::AppState {
-        use crate::tui::state::{AppState, TerminalPane};
+        use crate::tui::panes::terminal::state::TerminalPane;
+        use crate::tui::state::AppState;
         use r3bl_tui::{vp_height, vp_width};
         use std::sync::Arc;
         let (mut pane, _rx) = TerminalPane::for_test(vp_width(20) + vp_height(5));
@@ -1180,8 +1182,8 @@ mod tests {
     #[test]
     fn extracts_the_selected_text_of_the_live_screen() {
         use super::extract_terminal_text;
+        use crate::tui::panes::terminal::state::TerminalPane;
         use crate::tui::selection::SelPoint;
-        use crate::tui::state::TerminalPane;
         use r3bl_tui::{vp_height, vp_width};
 
         let (mut pane, _rx) = TerminalPane::for_test(vp_width(20) + vp_height(5));

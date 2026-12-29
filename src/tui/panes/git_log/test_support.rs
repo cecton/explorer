@@ -11,9 +11,9 @@ pub(crate) fn entry_with_summary(summary: &str) -> crate::git::log::LogEntry {
 }
 
 pub(crate) fn window_with_source(
-    source: crate::tui::state::LogSource,
-) -> crate::tui::state::GitLogWindowState {
-    use crate::tui::state::GitLogWindowState;
+    source: crate::tui::panes::git_log::state::LogSource,
+) -> crate::tui::panes::git_log::state::GitLogWindowState {
+    use crate::tui::panes::git_log::state::GitLogWindowState;
     GitLogWindowState {
         source,
         ..Default::default()
@@ -51,7 +51,9 @@ pub(crate) fn header_with(
 
 /// A window whose list and whole history are both `summaries`: a filter over it needs
 /// no walk of its own.
-pub(crate) fn window_of(summaries: &[&str]) -> crate::tui::state::GitLogWindowState {
+pub(crate) fn window_of(
+    summaries: &[&str],
+) -> crate::tui::panes::git_log::state::GitLogWindowState {
     use crate::tui::state::CommitLoad;
     let history = std::sync::Arc::new(crate::git::log::LogHistory {
         entries: summaries
@@ -62,16 +64,16 @@ pub(crate) fn window_of(summaries: &[&str]) -> crate::tui::state::GitLogWindowSt
         refs: std::collections::HashMap::new(),
         head: None,
     });
-    crate::tui::state::GitLogWindowState {
+    crate::tui::panes::git_log::state::GitLogWindowState {
         list: Some(std::sync::Arc::clone(&history)),
         index: Some(CommitLoad::Ready(history)),
-        ..crate::tui::state::GitLogWindowState::default()
+        ..crate::tui::panes::git_log::state::GitLogWindowState::default()
     }
 }
 
 /// A window whose two commits have ids of their own, since that is what a selection is kept
 /// by: the fixtures give every commit the same id, which no repository has.
-pub(crate) fn two_named_commits() -> crate::tui::state::GitLogWindowState {
+pub(crate) fn two_named_commits() -> crate::tui::panes::git_log::state::GitLogWindowState {
     use crate::tui::state::CommitLoad;
     let history = std::sync::Arc::new(crate::git::log::LogHistory {
         entries: [("docs: one", [1u8; 20]), ("feat: two", [2u8; 20])]
@@ -86,10 +88,10 @@ pub(crate) fn two_named_commits() -> crate::tui::state::GitLogWindowState {
         refs: std::collections::HashMap::new(),
         head: None,
     });
-    crate::tui::state::GitLogWindowState {
+    crate::tui::panes::git_log::state::GitLogWindowState {
         list: Some(std::sync::Arc::clone(&history)),
         index: Some(CommitLoad::Ready(history)),
-        ..crate::tui::state::GitLogWindowState::default()
+        ..crate::tui::panes::git_log::state::GitLogWindowState::default()
     }
 }
 
@@ -113,8 +115,8 @@ pub(crate) fn log_with_refs_in_a_frame(
 ) {
     use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
+    use crate::tui::panes::git_log::state::GitLogWindowState;
     use crate::tui::state::AppState;
-    use crate::tui::state::GitLogWindowState;
     use std::sync::Arc;
     let id = [7u8; 20];
     let mut state = AppState::blank_for_test();

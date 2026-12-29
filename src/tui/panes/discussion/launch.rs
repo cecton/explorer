@@ -150,8 +150,8 @@ pub(crate) fn send(
     id: usize,
 ) {
     use crate::tui::modal::model_picker;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     use crate::tui::panes::discussion::launch::Refusal;
-    use crate::tui::state::ModelPickerPurpose;
     if crate::tui::panes::discussion::launch::inject(state, id) {
         return;
     }
@@ -262,7 +262,7 @@ pub(crate) fn window_is_running(state: &crate::tui::state::AppState, id: usize) 
 /// What the turn of the node window `discussion` shows has produced so far, while it runs.
 pub(crate) fn running_output(
     state: &crate::tui::state::AppState,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> Option<Arc<parking_lot::Mutex<crate::agent::turn::live::LiveTurn>>> {
     let handle = state.running_turns.get(discussion.node.as_ref()?)?;
     Some(Arc::clone(&handle.live))
@@ -271,7 +271,7 @@ pub(crate) fn running_output(
 /// Metadata of the node window `discussion` shows.
 pub(crate) fn shown_meta<'a>(
     tree: &'a crate::conversation::ConversationTree,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> Option<&'a crate::conversation::metadata::Metadata> {
     tree.node(discussion.node.as_ref()?).map(|node| &node.meta)
 }
@@ -308,7 +308,7 @@ fn interrupted_of(node: &crate::conversation::Node) -> Option<String> {
 /// and a resume would replay the summary request and read a summary that is not there.
 pub(crate) fn resumes_on_message(
     state: &crate::tui::state::AppState,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
 ) -> bool {
     use crate::conversation::NodeStatus;
     use crate::conversation::NodeType;
@@ -470,7 +470,7 @@ pub(crate) fn start_turn(
     use crate::conversation::NodeStatus;
     use crate::conversation::NodeType;
     use crate::conversation::metadata::Metadata;
-    use crate::tui::state::RowTarget;
+    use crate::tui::modal::conversation_tree::state::RowTarget;
     let Launch {
         parent,
         prompt,
@@ -865,7 +865,7 @@ mod tests {
     async fn the_model_of_a_window_whose_turn_runs_cannot_be_changed() {
         use crate::tui::modal::Modal;
         use crate::tui::modal::model_picker;
-        use crate::tui::state::ModelPickerPurpose;
+        use crate::tui::modal::model_picker::ModelPickerPurpose;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();

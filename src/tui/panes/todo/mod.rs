@@ -4,6 +4,7 @@ use r3bl_tui::*;
 pub(crate) mod document;
 pub(crate) mod edit;
 pub(crate) mod selection;
+pub(crate) mod state;
 pub(crate) mod summary;
 
 /// Columns the block cursor's marker takes left of the document: inside the left padding
@@ -169,8 +170,8 @@ impl TodoComponent {
     ) {
         use crate::todo::Priority;
         use crate::todo::Status;
-        use crate::tui::state::TodoPending;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let Some((current_status, current_priority)) = state
             .todos
             .read()
@@ -208,7 +209,7 @@ impl TodoComponent {
         todo: crate::todo::TodoId,
     ) -> usize {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::TodoWindowState;
+        use crate::tui::panes::todo::state::TodoWindowState;
         let existing = state
             .todo_windows
             .iter()
@@ -439,7 +440,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
         _has_focus: &mut HasFocus,
     ) -> CommonResult<EventPropagation> {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::TodoEditTarget;
+        use crate::tui::panes::todo::state::TodoEditTarget;
         throws_with_return!({
             let main_tx = global_data.main_thread_channel_sender.clone();
             let Some(id) = self.window_id(&global_data.state) else {
@@ -1405,8 +1406,8 @@ mod tests {
 mod edit_tests {
     use super::*;
     use crate::tui::panes::todo::document::Block;
+    use crate::tui::panes::todo::state::TodoEditTarget;
     use crate::tui::selection::TodoPart;
-    use crate::tui::state::TodoEditTarget;
 
     const NOW: i64 = 1_700_000_000;
 
@@ -1935,8 +1936,8 @@ mod edit_tests {
     #[test]
     fn s_and_p_open_the_panel_on_the_todo_list_with_the_picker_for_this_item() {
         use crate::tui::modal::Modal;
-        use crate::tui::state::TodoPending;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         for key in ['s', 'p'] {
             let mut f = fixture();
             f.state.tree_mode = TreeMode::Conversations;

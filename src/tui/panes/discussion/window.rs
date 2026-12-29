@@ -44,7 +44,7 @@ pub(crate) fn open_edit(
     main_tx: crate::signal::MainTx,
     node: &crate::conversation::NodeId,
 ) {
-    use crate::tui::state::DiscussionState;
+    use crate::tui::panes::discussion::state::DiscussionState;
     use crate::tui::widgets::input_line::InputLine;
     let (parent, draft, model) = {
         let tree = state.conversations.read();
@@ -78,7 +78,7 @@ pub(crate) fn open(
     main_tx: crate::signal::MainTx,
     node: crate::conversation::NodeId,
 ) {
-    use crate::tui::state::DiscussionState;
+    use crate::tui::panes::discussion::state::DiscussionState;
     let existing = state
         .discussions
         .iter()
@@ -106,19 +106,19 @@ pub(crate) fn open(
 pub(crate) fn open_new_root(state: &mut crate::tui::state::AppState) {
     crate::tui::panes::discussion::window::show_new(
         state,
-        crate::tui::state::DiscussionState::default(),
+        crate::tui::panes::discussion::state::DiscussionState::default(),
     );
 }
 
 /// Shows `discussion` as a new window, offering the model last picked.
 fn show_new(
     state: &mut crate::tui::state::AppState,
-    discussion: crate::tui::state::DiscussionState,
+    discussion: crate::tui::panes::discussion::state::DiscussionState,
 ) {
     let id = state.next_id();
     state.discussions.insert(
         id,
-        crate::tui::state::DiscussionState {
+        crate::tui::panes::discussion::state::DiscussionState {
             loaded: true,
             model: state.last_picked_model.clone(),
             ..discussion
@@ -134,7 +134,7 @@ pub(crate) fn open_investigation(
     todo: &crate::todo::TodoId,
 ) {
     use crate::todo::Status;
-    use crate::tui::state::DiscussionState;
+    use crate::tui::panes::discussion::state::DiscussionState;
     use crate::tui::widgets::input_line::InputLine;
     let Some((title, status)) = state
         .todos

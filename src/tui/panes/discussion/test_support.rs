@@ -28,8 +28,8 @@ pub(crate) fn state_with_failed_child() -> (tempfile::TempDir, crate::tui::state
     use crate::conversation::ConversationTree;
     use crate::conversation::NodeId;
     use crate::model_spec::ModelSpec;
+    use crate::tui::panes::discussion::state::DiscussionState;
     use crate::tui::state::AppState;
-    use crate::tui::state::DiscussionState;
     let tmp = tempfile::tempdir().unwrap();
     let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
     let parent = root.join("a1");
@@ -111,7 +111,7 @@ pub(crate) fn agent_with_endpoint() -> Arc<crate::agent::AgentConfig> {
 }
 
 pub(crate) fn queue(state: &mut crate::tui::state::AppState, windows: &[usize]) {
-    use crate::tui::state::PendingTurn;
+    use crate::tui::panes::discussion::state::PendingTurn;
     state.queued_turns = windows
         .iter()
         .map(|window| PendingTurn {

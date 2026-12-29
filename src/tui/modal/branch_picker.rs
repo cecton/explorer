@@ -83,8 +83,10 @@ pub fn handle(
 }
 
 /// The history the selected row stands for; `None` while the refs it names are not loaded.
-fn picked_source(state: &crate::tui::state::AppState) -> Option<crate::tui::state::LogSource> {
-    use crate::tui::state::LogSource;
+fn picked_source(
+    state: &crate::tui::state::AppState,
+) -> Option<crate::tui::panes::git_log::state::LogSource> {
+    use crate::tui::panes::git_log::state::LogSource;
     let row = state
         .branch_picker
         .selected
@@ -103,7 +105,7 @@ fn show(
     state: &mut crate::tui::state::AppState,
     main_tx: crate::signal::MainTx,
     window_id: usize,
-    source: crate::tui::state::LogSource,
+    source: crate::tui::panes::git_log::state::LogSource,
 ) {
     use crate::tui::panes::git_log::GitLogPaneComponent;
     let Some(win) = state.git_logs.get_mut(&window_id) else {
@@ -180,7 +182,8 @@ mod tests {
     use super::*;
     use crate::git::log::{GitRef, RefKind};
     use crate::tui::modal::Modal;
-    use crate::tui::state::{AppState, LogSource};
+    use crate::tui::panes::git_log::state::LogSource;
+    use crate::tui::state::AppState;
     use crate::tui::test_support::key;
 
     fn refs() -> std::sync::Arc<Vec<GitRef>> {

@@ -39,10 +39,10 @@ fn handle_event(
 ) -> CommonResult<EventPropagation> {
     use crate::tui::command_line::CommandLine;
     use crate::tui::keymap::Action;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::git_log::GitLogPaneComponent;
-    use crate::tui::state::ModelPickerPurpose;
-    use crate::tui::state::TreeMode;
     let surface_size = crate::tui::app::surface_size(global_data.window_size);
     global_data.state.pane_manager.relayout(surface_size);
     // After the layout, which can move the view: the focused window's slot is read from it.
@@ -397,8 +397,9 @@ mod tests {
     fn state_with_armed_windows() -> crate::tui::state::AppState {
         let mut state = crate::tui::state::AppState::default();
         for id in [1, 2] {
-            let mut shown =
-                crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
+            let mut shown = crate::tui::panes::todo::state::TodoWindowState::new(
+                crate::todo::TodoId::new("item"),
+            );
             shown.armed_delete = Some(3);
             state.todo_windows.insert(id, shown);
         }

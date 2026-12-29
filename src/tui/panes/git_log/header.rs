@@ -87,7 +87,7 @@ pub(crate) struct Detail<'a> {
     pub(crate) rows: usize,
     pub(crate) error: Option<&'a str>,
     /// What a click last copied out of the block, and when.
-    pub(crate) copied: Option<crate::tui::state::CopyFlash>,
+    pub(crate) copied: Option<crate::tui::panes::git_log::state::CopyFlash>,
     pub(crate) scroll: usize,
     /// The byte range of the body a drag covers, if one is in progress.
     pub(crate) selection: Option<&'a (usize, usize)>,

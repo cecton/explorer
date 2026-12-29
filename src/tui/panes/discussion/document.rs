@@ -38,7 +38,10 @@ pub(crate) struct DocCache {
 impl DocCache {
     /// Whether the document was laid out from the texts and view settings `discussion`
     /// has now.
-    pub(crate) fn shows(&self, discussion: &crate::tui::state::DiscussionState) -> bool {
+    pub(crate) fn shows(
+        &self,
+        discussion: &crate::tui::panes::discussion::state::DiscussionState,
+    ) -> bool {
         self.content_revision == discussion.content_revision
             && self.node_shown == discussion.node.is_some()
             && self.prompt_len == discussion.prompt.len()
@@ -52,7 +55,7 @@ impl DocCache {
 /// The text of `part`, as the offsets of a [`DocLine`] index it. The work log entries
 /// are joined by a newline.
 pub(crate) fn part_text(
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
     part: crate::tui::selection::DocPart,
 ) -> Cow<'_, str> {
     use crate::tui::selection::DocPart;
@@ -82,7 +85,7 @@ pub(crate) fn start_view(state: &mut crate::tui::state::AppState, id: usize) {
 /// The document of `discussion` at `width`, laid out again only where its texts, the width
 /// or the theme changed since the last frame.
 pub(crate) fn doc_lines<'a>(
-    discussion: &'a mut crate::tui::state::DiscussionState,
+    discussion: &'a mut crate::tui::panes::discussion::state::DiscussionState,
     work_log_shown: bool,
     theme: &crate::tui::theme::HelixTheme,
     width: usize,
@@ -96,7 +99,7 @@ pub(crate) fn doc_lines<'a>(
 
 fn lay_out(
     cache: &mut DocCache,
-    discussion: &crate::tui::state::DiscussionState,
+    discussion: &crate::tui::panes::discussion::state::DiscussionState,
     work_log_shown: bool,
     theme: &crate::tui::theme::HelixTheme,
     width: usize,
@@ -229,7 +232,7 @@ fn lay_out(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::state::DiscussionState;
+    use crate::tui::panes::discussion::state::DiscussionState;
 
     fn discussion(prompt: &str, reply: &str) -> DiscussionState {
         DiscussionState {
@@ -359,12 +362,12 @@ mod tests {
 
     #[test]
     fn the_work_log_text_follows_the_entries_shown() {
+        use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::selection::DocPart;
-        use crate::tui::state::DiscussionState;
         let discussion = DiscussionState {
             work_log: vec!["old".into(), "new".into()],
             log_start: 1,
-            ..crate::tui::state::DiscussionState::default()
+            ..crate::tui::panes::discussion::state::DiscussionState::default()
         };
         assert_eq!(part_text(&discussion, DocPart::WorkLog), "new");
     }

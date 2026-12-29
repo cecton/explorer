@@ -19,7 +19,7 @@ pub(crate) enum Branch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TreeRow {
-    pub target: crate::tui::state::RowTarget,
+    pub target: crate::tui::modal::conversation_tree::state::RowTarget,
     /// One entry per level: whether the fork above still has branches below this row.
     pub rails: Vec<bool>,
     pub fold: Fold,
@@ -33,7 +33,7 @@ impl TreeRow {
         fold: Fold,
         branch: Branch,
     ) -> Self {
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
         Self {
             target: RowTarget::Node(id.clone()),
             rails,
@@ -68,7 +68,7 @@ pub(crate) fn rows(
 /// best match of a filter.
 pub(crate) fn selected_index(
     rows: &[TreeRow],
-    selected: Option<&crate::tui::state::RowTarget>,
+    selected: Option<&crate::tui::modal::conversation_tree::state::RowTarget>,
     filtering: bool,
 ) -> usize {
     selected
@@ -193,8 +193,11 @@ fn flat_rows(
 /// will follow. An entry whose anchor row is not shown (folded away, or a root prompt
 /// whose window shows no node yet) is left out: the queue is not part of the tree, so
 /// it cannot invent a row for a node that is not on screen.
-fn with_queued(rows: Vec<TreeRow>, queue: &[crate::tui::state::PendingTurn]) -> Vec<TreeRow> {
-    use crate::tui::state::RowTarget;
+fn with_queued(
+    rows: Vec<TreeRow>,
+    queue: &[crate::tui::panes::discussion::state::PendingTurn],
+) -> Vec<TreeRow> {
+    use crate::tui::modal::conversation_tree::state::RowTarget;
     let mut extra: Vec<Vec<TreeRow>> = vec![Vec::new(); rows.len()];
     for (position, entry) in queue.iter().enumerate() {
         let Some(parent) = &entry.parent else {
@@ -262,7 +265,7 @@ mod tests {
     #[test]
     fn the_newest_root_is_selected_when_nothing_is() {
         use crate::conversation::NodeId;
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
         let (_tmp, tree) = tree_with(&["a1/a2", "b1/b2"]);
         let rows = layout_rows(&tree, &ids(&["a1", "b1"]));
         assert_eq!(selected_index(&rows, None, false), 2);
@@ -404,8 +407,8 @@ mod tests {
     #[test]
     fn a_queued_prompt_gets_a_row_below_the_node_it_will_follow() {
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, tree) = tree_with(&["a1/a2", "b1"]);
         let rows = layout_rows(&tree, &ids(&["a1"]));
         let entry = |window: usize, parent: &str| PendingTurn {
@@ -454,7 +457,7 @@ mod tests {
     #[test]
     fn a_queued_prompt_whose_anchor_is_folded_away_has_no_row() {
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, tree) = tree_with(&["a1/a2"]);
         let rows = layout_rows(&tree, &HashSet::new());
         assert_eq!(rows.len(), 1, "a2 is folded into a1");

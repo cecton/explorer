@@ -26,6 +26,7 @@ pub(crate) mod header;
 pub(crate) mod layout;
 pub(crate) mod list;
 pub(crate) mod render;
+pub(crate) mod state;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -135,8 +136,8 @@ impl GitLogPaneComponent {
         main_tx: crate::signal::MainTx,
     ) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::GitLogWindowState;
-        use crate::tui::state::LogSource;
+        use crate::tui::panes::git_log::state::GitLogWindowState;
+        use crate::tui::panes::git_log::state::LogSource;
         let source = match state.repo.as_ref().and_then(crate::git::log::head_branch) {
             Some(branch) => LogSource::Branch(branch),
             None => LogSource::Head,
@@ -162,8 +163,8 @@ impl GitLogPaneComponent {
         hash: String,
     ) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::GitLogWindowState;
-        use crate::tui::state::LogSource;
+        use crate::tui::panes::git_log::state::GitLogWindowState;
+        use crate::tui::panes::git_log::state::LogSource;
         let existing = state
             .git_logs
             .iter()
@@ -198,10 +199,10 @@ impl GitLogPaneComponent {
         repo: Option<gix::ThreadSafeRepository>,
         main_tx: crate::signal::MainTx,
         id: usize,
-        source: &crate::tui::state::LogSource,
+        source: &crate::tui::panes::git_log::state::LogSource,
     ) {
         use crate::signal::AppSignal;
-        use crate::tui::state::LogSource;
+        use crate::tui::panes::git_log::state::LogSource;
         let arg = match source {
             LogSource::Head => None,
             LogSource::Branch(name) | LogSource::Commit(name) => Some(name.clone()),
@@ -232,11 +233,11 @@ impl GitLogPaneComponent {
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
         id: usize,
-        source: &crate::tui::state::LogSource,
+        source: &crate::tui::panes::git_log::state::LogSource,
     ) {
         use crate::signal::AppSignal;
+        use crate::tui::panes::git_log::state::LogSource;
         use crate::tui::state::CommitLoad;
-        use crate::tui::state::LogSource;
         let Some(win) = state.git_logs.get_mut(&id) else {
             return;
         };
@@ -278,7 +279,7 @@ impl GitLogPaneComponent {
     }
 
     fn move_selection(
-        win: &mut crate::tui::state::GitLogWindowState,
+        win: &mut crate::tui::panes::git_log::state::GitLogWindowState,
         target: usize,
         count: usize,
     ) -> bool {
@@ -373,7 +374,7 @@ impl GitLogPaneComponent {
     /// The byte offset in the selected commit's body under pane row `row` and column `col`.
     fn body_offset(
         &self,
-        win: &crate::tui::state::GitLogWindowState,
+        win: &crate::tui::panes::git_log::state::GitLogWindowState,
         row: usize,
         col: usize,
     ) -> Option<usize> {
@@ -470,8 +471,8 @@ impl GitLogPaneComponent {
 impl GitLogPaneComponent {
     /// What the title bar says: the window, and the reason its last action refused, which is
     /// the only place that reason can appear, since a refused action changes nothing else.
-    pub(crate) fn title(win: &crate::tui::state::GitLogWindowState) -> String {
-        use crate::tui::state::LogSource;
+    pub(crate) fn title(win: &crate::tui::panes::git_log::state::GitLogWindowState) -> String {
+        use crate::tui::panes::git_log::state::LogSource;
         if let Some(notice) = crate::tui::panes::git_log::actions::live_notice(win) {
             return notice.to_string();
         }
@@ -587,8 +588,10 @@ mod tests {
 
     #[test]
     fn title_shows_the_branch_commit_or_head() {
-        use crate::tui::state::LogSource;
-        let title = |win: &crate::tui::state::GitLogWindowState| GitLogPaneComponent::title(win);
+        use crate::tui::panes::git_log::state::LogSource;
+        let title = |win: &crate::tui::panes::git_log::state::GitLogWindowState| {
+            GitLogPaneComponent::title(win)
+        };
         assert_eq!(title(&window_with_source(LogSource::Head)), "Logs");
         assert_eq!(
             title(&window_with_source(LogSource::Branch("origin/main".into()))),
@@ -1304,7 +1307,7 @@ mod tests {
         let win = two_named_commits();
         state.git_logs.insert(
             0,
-            crate::tui::state::GitLogWindowState {
+            crate::tui::panes::git_log::state::GitLogWindowState {
                 search_active: true,
                 ..win
             },
@@ -1360,7 +1363,7 @@ mod tests {
         let win = two_named_commits();
         state.git_logs.insert(
             0,
-            crate::tui::state::GitLogWindowState {
+            crate::tui::panes::git_log::state::GitLogWindowState {
                 search_active: true,
                 ..win
             },

@@ -38,7 +38,7 @@ pub(crate) fn open(
     } = request;
     use crate::signal::AppSignal;
     use crate::tui::pane_manager::Window;
-    use crate::tui::state::TerminalPane;
+    use crate::tui::panes::terminal::state::TerminalPane;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     throws_with_return!({

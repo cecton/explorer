@@ -23,7 +23,7 @@ pub(crate) fn enqueue(
     window: usize,
     hold_until: Option<i64>,
 ) {
-    use crate::tui::state::PendingTurn;
+    use crate::tui::panes::discussion::state::PendingTurn;
     let Some(discussion) = state.discussions.get_mut(&window) else {
         return;
     };
@@ -348,8 +348,8 @@ mod tests {
     #[test]
     fn take_back_takes_the_head_most_prompt_below_the_node() {
         use crate::conversation::NodeId;
-        use crate::tui::state::DiscussionState;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::DiscussionState;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
@@ -401,7 +401,7 @@ mod tests {
         use crate::agent::Mode;
         use crate::agent::turn::TurnHandle;
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn dropping_the_head_of_the_queue_asks_for_a_release() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.queued_turns = vec![
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn moving_a_prompt_past_a_quota_held_head_asks_for_a_release() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.queued_turns = vec![
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn taking_back_a_queued_prompt_clears_the_held_notice() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.queued_turns = vec![PendingTurn {
@@ -532,7 +532,7 @@ mod tests {
     async fn a_prompt_sent_behind_a_held_commit_queues_behind_it() {
         use crate::agent::turn::TurnHandle;
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn a_queued_prompt_that_cannot_be_sent_leaves_the_queue() {
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn a_hold_that_lifts_into_a_still_used_up_quota_is_held_again() {
         use crate::conversation::NodeId;
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();

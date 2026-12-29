@@ -26,10 +26,11 @@ pub struct Session {
     pub conversation_query: String,
     /// Highlights in the prompts and replies of conversation nodes, by node id.
     #[serde(default)]
-    pub discussion_highlights: HashMap<String, crate::tui::state::NodeHighlights>,
+    pub discussion_highlights:
+        HashMap<String, crate::tui::panes::discussion::state::NodeHighlights>,
     /// Highlights in the texts of todo items, by item id.
     #[serde(default)]
-    pub todo_highlights: HashMap<String, crate::tui::state::TodoHighlights>,
+    pub todo_highlights: HashMap<String, crate::tui::panes::todo::state::TodoHighlights>,
     /// MCP servers of this repository, started with Explorer.
     #[serde(default)]
     pub mcp_servers: Vec<crate::agent::mcp::McpServerDecl>,
@@ -129,7 +130,7 @@ pub enum PaneEntry {
         path: String,
         scroll: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        view: Option<crate::tui::state::PreviewView>,
+        view: Option<crate::tui::panes::preview::PreviewView>,
     },
 
     #[serde(rename = "terminal")]
@@ -141,7 +142,7 @@ pub enum PaneEntry {
 
     #[serde(rename = "git_log")]
     GitLog {
-        source: crate::tui::state::LogSource,
+        source: crate::tui::panes::git_log::state::LogSource,
         query: String,
         scroll: usize,
     },
@@ -270,9 +271,9 @@ impl Session {
         use crate::loader::LoadedFile;
         use crate::tui::pane_manager::Window;
         use crate::tui::pane_manager::WindowState;
-        use crate::tui::state::DiscussionState;
-        use crate::tui::state::GitLogWindowState;
-        use crate::tui::state::SymbolHighlightGroup;
+        use crate::tui::panes::discussion::state::DiscussionState;
+        use crate::tui::panes::git_log::state::GitLogWindowState;
+        use crate::tui::symbols::SymbolHighlightGroup;
         use crate::tui::theme::HelixTheme;
         use crate::tui::widgets::input_line::InputLine;
         state.cargo_features = self.cargo_features.clone();
@@ -411,7 +412,9 @@ impl Session {
                     let id = state.next_id();
                     state.todo_windows.insert(
                         id,
-                        crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new(&todo)),
+                        crate::tui::panes::todo::state::TodoWindowState::new(
+                            crate::todo::TodoId::new(&todo),
+                        ),
                     );
                     Window::Todo(id)
                 }
@@ -510,7 +513,7 @@ impl Session {
             }
         }
         state.next_palette_index =
-            state.symbol_highlights.len() % crate::tui::state::SYMBOL_PALETTE.len();
+            state.symbol_highlights.len() % crate::tui::symbols::SYMBOL_PALETTE.len();
     }
 }
 
@@ -761,7 +764,7 @@ mod tests {
     use crate::loader::FileKey;
     use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::{PaneSize, Window, WindowState};
-    use crate::tui::state::TerminalPane;
+    use crate::tui::panes::terminal::state::TerminalPane;
     use crate::util::test_support::temp_root;
     use camino::Utf8PathBuf;
     use parking_lot::Mutex;
@@ -1568,8 +1571,8 @@ mod tests {
     #[test]
     fn discussion_highlights_round_trip_through_session() {
         use crate::conversation::NodeId;
+        use crate::tui::panes::discussion::state::NodeHighlights;
         use crate::tui::state::AppState;
-        use crate::tui::state::NodeHighlights;
         let (_dir, root) = temp_root();
         let mut state = AppState::for_test(root.clone());
         let node = NodeId::new("2026-10-05T14-32-07Z");
@@ -1659,9 +1662,9 @@ mod tests {
 
     #[test]
     fn git_log_round_trips_with_branch_and_query() {
+        use crate::tui::panes::git_log::state::GitLogWindowState;
+        use crate::tui::panes::git_log::state::LogSource;
         use crate::tui::state::AppState;
-        use crate::tui::state::GitLogWindowState;
-        use crate::tui::state::LogSource;
         use crate::tui::widgets::input_line::InputLine;
         let (_dir, root) = temp_root();
         let mut state = AppState::for_test(root.clone());

@@ -201,10 +201,10 @@ mod tests {
     use crate::loader::FileKey;
     use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
+    use crate::tui::panes::preview::PreviewInput;
+    use crate::tui::panes::terminal::state::TerminalPane;
     use crate::tui::state::AppState;
-    use crate::tui::state::PreviewInput;
     use crate::tui::state::SearchDirection;
-    use crate::tui::state::TerminalPane;
     use r3bl_tui::VPSize;
     use std::sync::Arc;
 

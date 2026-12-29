@@ -27,10 +27,10 @@ pub fn tag(
 pub fn open(
     state: &mut crate::tui::state::AppState,
     main_tx: crate::signal::MainTx,
-    purpose: crate::tui::state::ModelPickerPurpose,
+    purpose: crate::tui::modal::model_picker::ModelPickerPurpose,
 ) {
     use crate::tui::modal::Modal;
-    use crate::tui::state::ModelPickerPurpose;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     // The model of a window whose turn is running is settled for the whole turn: the turn
     // runs on it already, and its node records it. Once the turn is over, the reasoning on
     // disk resumes on whatever is picked here.
@@ -77,11 +77,11 @@ pub fn open(
 pub fn handle(
     state: &mut crate::tui::state::AppState,
     input_event: &InputEvent,
-    purpose: crate::tui::state::ModelPickerPurpose,
+    purpose: crate::tui::modal::model_picker::ModelPickerPurpose,
     main_tx: crate::signal::MainTx,
 ) {
     use crate::tui::modal::Modal;
-    use crate::tui::state::ModelPickerPurpose;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     match input_event {
         InputEvent::Keyboard(KeyPress::Plain {
             key: Key::SpecialKey(SpecialKey::Esc),
@@ -235,19 +235,70 @@ pub fn render(
     )
 }
 
+/// What a pick in the Model Picker applies to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelPickerPurpose {
+    /// The next prompt of a Discussion window.
+    Window(usize),
+    /// A new sibling of this node, running the same prompt with the picked model.
+    Duplicate(crate::conversation::NodeId),
+}
+
+/// Models offered by the Model Picker.
+#[derive(Clone, Default)]
+pub struct ModelCatalog {
+    /// Result of the last `/models` fetch of each endpoint, by endpoint name.
+    pub lists: std::collections::HashMap<String, Result<Vec<String>, String>>,
+    /// Every `endpoint × model`, in display order. No effort is listed: the picker's tag
+    /// chooses it.
+    pub specs: Vec<crate::model_spec::ModelSpec>,
+}
+
+impl ModelCatalog {
+    pub fn set_list(
+        &mut self,
+        agent: &crate::agent::AgentConfig,
+        endpoint: &str,
+        result: Result<Vec<String>, String>,
+    ) {
+        use crate::model_spec::ModelSpec;
+        self.lists.insert(endpoint.to_string(), result);
+        self.specs.clear();
+        for endpoint in &agent.endpoints {
+            let Some(Ok(models)) = self.lists.get(&endpoint.name) else {
+                continue;
+            };
+            for model in models {
+                self.specs.push(ModelSpec::bare(&endpoint.name, model));
+            }
+        }
+    }
+
+    /// The fetch failures, as `endpoint: reason`.
+    pub fn errors(&self) -> Vec<String> {
+        let mut errors: Vec<String> = self
+            .lists
+            .iter()
+            .filter_map(|(name, result)| result.as_ref().err().map(|e| format!("{name}: {e}")))
+            .collect();
+        errors.sort();
+        errors
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model_spec::Effort;
     use crate::model_spec::ModelSpec;
+    use crate::tui::modal::model_picker::ModelPickerPurpose;
     use crate::tui::state::AppState;
-    use crate::tui::state::ModelPickerPurpose;
 
     fn state_with_models() -> AppState {
         use crate::agent::AgentConfig;
         use crate::endpoint::Endpoint;
         use crate::endpoint::EndpointKind;
-        use crate::tui::state::DiscussionState;
+        use crate::tui::panes::discussion::state::DiscussionState;
         let mut state = AppState::blank_for_test();
         let models = vec!["opus".to_string(), "sonnet".to_string()];
         state.agent = std::sync::Arc::new(AgentConfig {

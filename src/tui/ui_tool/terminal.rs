@@ -115,7 +115,10 @@ fn color_code(color: TuiColor, base: u8, bright: u8, extended: u8) -> String {
 }
 
 /// One line about the pane for `windows`.
-pub(crate) fn describe(pane: &crate::tui::state::TerminalPane, grabbed: bool) -> String {
+pub(crate) fn describe(
+    pane: &crate::tui::panes::terminal::state::TerminalPane,
+    grabbed: bool,
+) -> String {
     let buf = &pane.ofs_buf;
     let mut out = format!("terminal in {}", pane.cwd);
     if let Some(title) = &pane.title {
@@ -146,7 +149,10 @@ pub(crate) fn describe(pane: &crate::tui::state::TerminalPane, grabbed: bool) ->
 }
 
 /// The rows the pane shows, scrolled back as far as the user scrolled it.
-pub(crate) fn screen(pane: &crate::tui::state::TerminalPane, mode: Mode) -> String {
+pub(crate) fn screen(
+    pane: &crate::tui::panes::terminal::state::TerminalPane,
+    mode: Mode,
+) -> String {
     let buf = &pane.ofs_buf;
     let history = buf.get_history_len();
     let back = pane.scroll_offset.min(history);
@@ -182,7 +188,7 @@ pub(crate) struct Hits {
 /// The lines of `pane` that `regex` matches, at most `cap`. The text is copied a chunk at a
 /// time under the lock and searched outside it.
 pub(crate) fn search(
-    pane: &parking_lot::Mutex<crate::tui::state::TerminalPane>,
+    pane: &parking_lot::Mutex<crate::tui::panes::terminal::state::TerminalPane>,
     regex: &regex::Regex,
     cap: usize,
 ) -> Hits {
@@ -213,7 +219,7 @@ pub(crate) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::state::TerminalPane;
+    use crate::tui::panes::terminal::state::TerminalPane;
 
     fn pane(rows: u16, bytes: &str) -> TerminalPane {
         let (mut pane, _rx) = TerminalPane::for_test(vp_width(20) + vp_height(rows));

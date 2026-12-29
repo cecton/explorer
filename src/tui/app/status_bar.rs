@@ -130,9 +130,9 @@ fn leader_label(state: &crate::tui::state::AppState, action: crate::tui::keymap:
 fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
     use crate::tui::keymap::Action;
     use crate::tui::modal::Modal;
+    use crate::tui::modal::conversation_tree::state::TodoPending;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     use crate::tui::pane_manager::Window;
-    use crate::tui::state::TodoPending;
-    use crate::tui::state::TreeMode;
     // Two global keys sharing a modifier read as one chord: `Ctrl+↑/↓`, not `Ctrl+↑/Ctrl+↓`.
     let global_pair = |a: Action, b: Action| state.keymap.global_pair(a, b);
 
@@ -283,9 +283,9 @@ fn clock_text(now: i64, offset_secs: i32) -> String {
 /// The endpoint the spending on screen belongs to: the picker, window or tree row in focus.
 fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
     use crate::tui::modal::Modal;
+    use crate::tui::modal::conversation_tree::state::RowTarget;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     use crate::tui::pane_manager::Window;
-    use crate::tui::state::RowTarget;
-    use crate::tui::state::TreeMode;
     let window_endpoint =
         |id: &usize| Some(state.discussions.get(id)?.model.as_ref()?.endpoint.clone());
     if let Some(Modal::ModelPicker(_)) = state.modal {
@@ -349,7 +349,7 @@ pub(super) fn poll_openrouter_usage(
 /// A message that must not be cut off by the regular hints: the leader armed in the panel,
 /// a failure, or a pending delete confirmation.
 fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String> {
-    use crate::tui::state::TreeMode;
+    use crate::tui::modal::conversation_tree::state::TreeMode;
     if state.leader_active {
         use crate::tui::keymap::Action;
         let chat = state
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn an_armed_leader_in_the_panel_says_what_the_next_key_does() {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let mut state = crate::tui::state::AppState::default();
         assert_eq!(conversation_tree_alert(&state), None);
         state.leader_active = true;
@@ -424,7 +424,8 @@ mod tests {
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::default();
         state.pane_manager.set_focus(Window::Todo(7));
-        let mut shown = crate::tui::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
+        let mut shown =
+            crate::tui::panes::todo::state::TodoWindowState::new(crate::todo::TodoId::new("item"));
         state.todo_windows.insert(7, shown.clone());
         assert!(!super::hints(&state).1.contains("Cancel"));
         shown.armed_delete = Some(1);
@@ -440,7 +441,8 @@ mod tests {
         use crate::git::diff::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::commit_diff_pane::DiffRow;
-        use crate::tui::state::{AppState, DiffViewState};
+        use crate::tui::panes::commit_diff_pane::DiffViewState;
+        use crate::tui::state::AppState;
         let id = [7u8; 20];
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();
@@ -499,7 +501,7 @@ mod tests {
     fn an_armed_todo_row_says_how_many_items_the_next_d_deletes() {
         use crate::todo::Priority;
         use crate::todo::Status;
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (_tmp, store, ids) = crate::tui::modal::conversation_tree::test_support::todos_with(&[
             ("parent", None, Status::Todo, Priority::P2),
             ("child", Some(0), Status::Todo, Priority::P2),

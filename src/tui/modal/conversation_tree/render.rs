@@ -16,7 +16,7 @@ fn queued_text(
     state: &crate::tui::state::AppState,
     row: &crate::tui::modal::conversation_tree::layout::TreeRow,
 ) -> String {
-    use crate::tui::state::RowTarget;
+    use crate::tui::modal::conversation_tree::state::RowTarget;
     let RowTarget::Queued { window, .. } = &row.target else {
         return String::new();
     };
@@ -334,7 +334,7 @@ impl LinePainter<'_> {
         use crate::conversation::NodeStatus;
         use crate::conversation::NodeType;
         use crate::tui::modal::conversation_tree::layout;
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
         use crate::tui::theme::Color;
         let colors = self.colors;
         let origin = self.origin;
@@ -583,8 +583,8 @@ mod tests {
     use crate::tui::modal::conversation_tree::test_support::tree_with;
 
     use crate::tui::modal::conversation_tree::ConversationTreeComponent;
+    use crate::tui::modal::conversation_tree::state::RowTarget;
     use crate::tui::state::AppState;
-    use crate::tui::state::RowTarget;
 
     type Data = GlobalData<AppState, crate::signal::AppSignal>;
 
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn a_queued_prompt_is_listed_under_its_parent_in_dim_text() {
-        use crate::tui::state::PendingTurn;
+        use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, tree) = tree_of(&[("a1", &[(crate::conversation::files::TITLE, "First")])]);
         let mut data = data_over(tree, 3);
         data.state.queued_turns.push(PendingTurn {

@@ -20,7 +20,7 @@ impl ReportComponent {
     /// The rendered lines of `report` at `width`, laid out only when the width or the theme
     /// moved since the last frame (a new report starts with no cache).
     fn lines<'a>(
-        report: &'a mut crate::tui::state::ReportState,
+        report: &'a mut crate::tui::panes::report_pane::ReportState,
         width: usize,
         theme: &crate::tui::theme::HelixTheme,
     ) -> &'a [crate::tui::widgets::markdown::MdLine] {
@@ -42,7 +42,7 @@ impl ReportComponent {
     }
 
     fn source_of(
-        reports: &std::collections::HashMap<usize, crate::tui::state::ReportState>,
+        reports: &std::collections::HashMap<usize, crate::tui::panes::report_pane::ReportState>,
         id: usize,
         scroll: usize,
     ) -> Option<crate::tui::panes::markdown_view::Source<'_>> {
@@ -108,7 +108,7 @@ impl ReportComponent {
         markdown: String,
     ) -> usize {
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::ReportState;
+        use crate::tui::panes::report_pane::ReportState;
         let existing = state
             .pane_manager
             .window_stack
@@ -267,6 +267,18 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Report
             global_data.pipeline.push(ZOrder::Normal, ops);
         })
     }
+}
+
+/// What a report window shows: a title and the markdown under it.
+#[derive(Clone)]
+pub struct ReportState {
+    pub title: String,
+    pub markdown: String,
+    /// The markdown last laid out, kept with the window rather than the pane slot, so a
+    /// window moved to another slot is not laid out again.
+    pub(crate) cache: Option<crate::tui::widgets::markdown::Rendered>,
+    /// Bumped whenever the text is replaced, so a drag begun on the old text is dropped.
+    pub(crate) revision: u64,
 }
 
 #[cfg(test)]

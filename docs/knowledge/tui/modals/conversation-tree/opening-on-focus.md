@@ -1,7 +1,7 @@
 ---
 title: Opening the panel on the focused conversation
 summary: Opening in Conversations mode selects and centres the focused discussion's node: the reveal, the filter it clears, the one-shot centring flag.
-refs: src/tui/modal/conversation_tree/mod.rs, src/tui/modal/conversation_tree/render.rs, src/tui/state.rs, reveal_focused_conversation, center_selection, TreeViewState, folds_on_the_way
+refs: src/tui/modal/conversation_tree/mod.rs, src/tui/modal/conversation_tree/render.rs, src/tui/modal/conversation_tree/state.rs, reveal_focused_conversation, center_selection, TreeViewState, folds_on_the_way
 ---
 
 In Conversations mode, `open` calls `reveal_focused_conversation` when the focused window is a `Window::Discussion` whose `node` is set. A discussion with no node yet (a prompt not sent) leaves the view as it was, and so does any other window.

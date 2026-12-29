@@ -165,7 +165,9 @@ pub(crate) fn paint_log_rows(
 
 /// The commit the window's selection points at, once its log is loaded and the selection
 /// is within it.
-pub(crate) fn selected_commit(win: &crate::tui::state::GitLogWindowState) -> Option<[u8; 20]> {
+pub(crate) fn selected_commit(
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
+) -> Option<[u8; 20]> {
     let history = win.shown()?;
     let entry = selected_entry(win, history)?;
     Some(entry.id)
@@ -173,14 +175,16 @@ pub(crate) fn selected_commit(win: &crate::tui::state::GitLogWindowState) -> Opt
 
 /// The summary of the commit the selection points at, which names its diff's window before
 /// the diff is computed.
-pub(crate) fn selected_summary(win: &crate::tui::state::GitLogWindowState) -> Option<String> {
+pub(crate) fn selected_summary(
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
+) -> Option<String> {
     let history = win.shown()?;
     let entry = selected_entry(win, history)?;
     Some(entry.summary.clone())
 }
 
 pub(crate) fn selected_entry<'a>(
-    win: &crate::tui::state::GitLogWindowState,
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
     history: &'a crate::git::log::LogHistory,
 ) -> Option<&'a crate::git::log::LogEntry> {
     let entry_idx = match win.filtered.as_ref() {
@@ -261,7 +265,7 @@ pub(crate) fn run_log_match(text: &str, entries: &[crate::git::log::LogEntry]) -
 /// The entries painted from `scroll` down for `rows` rows, filtered or not: a filtered
 /// window paints its matches, an unfiltered one the log itself.
 pub(crate) fn painted_entries(
-    win: &crate::tui::state::GitLogWindowState,
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
     scroll: usize,
     rows: usize,
 ) -> Vec<usize> {
@@ -281,7 +285,7 @@ pub(crate) fn painted_entries(
 /// pane's height instead of the log's length.
 pub(crate) fn visible_matches(
     query: &mut crate::util::fuzzy::Query,
-    win: &crate::tui::state::GitLogWindowState,
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
     visible: &[usize],
 ) -> Vec<Vec<u32>> {
     if win.filtered.is_none() {
@@ -303,7 +307,7 @@ pub(crate) fn visible_matches(
 }
 
 /// Whether a `/` query is typed and the history it ranks is not there yet.
-pub(crate) fn index_pending(win: &crate::tui::state::GitLogWindowState) -> bool {
+pub(crate) fn index_pending(win: &crate::tui::panes::git_log::state::GitLogWindowState) -> bool {
     use crate::tui::state::CommitLoad;
     !win.query.text().is_empty() && !matches!(win.index.as_ref(), Some(CommitLoad::Ready(_)))
 }
@@ -317,7 +321,9 @@ pub(crate) fn index_truncated(
 }
 
 /// What walking the whole history failed with, while a `/` query waits on it.
-pub(crate) fn index_error(win: &crate::tui::state::GitLogWindowState) -> Option<&str> {
+pub(crate) fn index_error(
+    win: &crate::tui::panes::git_log::state::GitLogWindowState,
+) -> Option<&str> {
     use crate::tui::state::CommitLoad;
     match win.index.as_ref() {
         Some(CommitLoad::Failed(error)) => Some(error.as_str()),
@@ -336,7 +342,10 @@ pub(crate) enum Follow {
     Top,
 }
 
-pub(crate) fn apply_filter(win: &mut crate::tui::state::GitLogWindowState, follow: Follow) {
+pub(crate) fn apply_filter(
+    win: &mut crate::tui::panes::git_log::state::GitLogWindowState,
+    follow: Follow,
+) {
     use crate::tui::state::CommitLoad;
     // A new ranking can point the list at another commit: the body scroll no longer fits,
     // and `move_selection` only resets it when the index itself moves.
@@ -474,7 +483,7 @@ pub(crate) fn refs_loaded(
     }
 }
 
-pub(crate) fn visible_len(win: &crate::tui::state::GitLogWindowState) -> usize {
+pub(crate) fn visible_len(win: &crate::tui::panes::git_log::state::GitLogWindowState) -> usize {
     let total = win.shown().map_or(0, |history| history.entries.len());
     win.filtered.as_ref().map_or(total, |matches| matches.len())
 }
@@ -1053,8 +1062,8 @@ mod tests {
     /// one the window waits on.
     #[test]
     fn dropping_the_index_retires_the_walk_in_flight() {
+        use crate::tui::panes::git_log::state::GitLogWindowState;
         use crate::tui::state::CommitLoad;
-        use crate::tui::state::GitLogWindowState;
         let mut win = GitLogWindowState::default();
         win.drop_index();
         let retired = win.index_walk;
@@ -1273,7 +1282,7 @@ mod tests {
     }
 
     /// Two commits one query matches, so a ranking has a second row to put on top.
-    fn two_feats() -> crate::tui::state::GitLogWindowState {
+    fn two_feats() -> crate::tui::panes::git_log::state::GitLogWindowState {
         use crate::tui::state::CommitLoad;
         let history = std::sync::Arc::new(crate::git::log::LogHistory {
             entries: [("feat: a", [1u8; 20]), ("feat: b", [2u8; 20])]
@@ -1288,10 +1297,10 @@ mod tests {
             refs: std::collections::HashMap::new(),
             head: None,
         });
-        crate::tui::state::GitLogWindowState {
+        crate::tui::panes::git_log::state::GitLogWindowState {
             list: Some(std::sync::Arc::clone(&history)),
             index: Some(CommitLoad::Ready(history)),
-            ..crate::tui::state::GitLogWindowState::default()
+            ..crate::tui::panes::git_log::state::GitLogWindowState::default()
         }
     }
 }

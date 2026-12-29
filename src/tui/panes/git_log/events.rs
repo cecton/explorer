@@ -333,7 +333,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             if let (Some(commit), Some(value)) = (click_commit, value) {
                 crate::util::clipboard::copy(value);
                 if let Some(win) = state.git_logs.get_mut(&window_id) {
-                    win.copied = Some(crate::tui::state::CopyFlash {
+                    win.copied = Some(crate::tui::panes::git_log::state::CopyFlash {
                         commit,
                         row: index,
                         ref_run: None,
@@ -350,7 +350,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             if let Some(commit) = click_commit
                 && let Some(win) = state.git_logs.get_mut(&window_id)
             {
-                win.copied = Some(crate::tui::state::CopyFlash {
+                win.copied = Some(crate::tui::panes::git_log::state::CopyFlash {
                     commit,
                     row: index,
                     ref_run: Some(ref_run),
@@ -366,12 +366,10 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .git_logs
                 .get(&window_id)
                 .and_then(crate::tui::panes::git_log::list::selected_commit);
-            let source = state
-                .git_logs
-                .get(&window_id)
-                .map_or_else(crate::tui::state::LogSource::default, |win| {
-                    win.source.clone()
-                });
+            let source = state.git_logs.get(&window_id).map_or_else(
+                crate::tui::panes::git_log::state::LogSource::default,
+                |win| win.source.clone(),
+            );
             let run_action = |state: &mut crate::tui::state::AppState| {
                 crate::tui::panes::git_log::actions::run_action(
                     state,

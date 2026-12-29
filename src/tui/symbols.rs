@@ -7,7 +7,7 @@
 /// Drops every group but the one at `keep` that carries `qualified_name`, so a name has
 /// one group. `keep` survives the removals before it: it names that group, not a position.
 pub(crate) fn dedup(
-    groups: &mut Vec<crate::tui::state::SymbolHighlightGroup>,
+    groups: &mut Vec<crate::tui::symbols::SymbolHighlightGroup>,
     qualified_name: &str,
     keep: Option<usize>,
 ) {
@@ -28,7 +28,7 @@ pub(crate) fn dedup(
 /// Re-locates the group a symbol answer is for, by where it starts rather than by the index
 /// the request carried: toggles that land while the query is in flight shift indices.
 pub(crate) fn find(
-    groups: &[crate::tui::state::SymbolHighlightGroup],
+    groups: &[crate::tui::symbols::SymbolHighlightGroup],
     origin: crate::loader::FileKey,
     line: u32,
     character: u32,
@@ -40,7 +40,7 @@ pub(crate) fn find(
 
 /// The group with byte `byte` of file `key` as its origin or one of its uses.
 pub(crate) fn group_at(
-    groups: &[crate::tui::state::SymbolHighlightGroup],
+    groups: &[crate::tui::symbols::SymbolHighlightGroup],
     key: crate::loader::FileKey,
     byte: usize,
 ) -> Option<usize> {
@@ -148,7 +148,7 @@ pub(crate) fn answered(
         return;
     }
     let origin = answer.origin_locations.first();
-    let palette = &crate::tui::state::SYMBOL_PALETTE;
+    let palette = &crate::tui::symbols::SYMBOL_PALETTE;
     // Prefer a colour no active group is already using. Scan the whole palette starting at
     // the round-robin cursor; only fall back to a reused colour once every entry is taken.
     let start = state.next_palette_index % palette.len();
@@ -166,7 +166,7 @@ pub(crate) fn answered(
     locations.extend(answer.reference_locations.iter().cloned());
     state
         .symbol_highlights
-        .push(crate::tui::state::SymbolHighlightGroup {
+        .push(crate::tui::symbols::SymbolHighlightGroup {
             qualified_name: answer.qualified_name.clone(),
             origin_file: answer.origin,
             origin_line: answer.origin_line,
@@ -187,12 +187,71 @@ pub(crate) fn answered(
     state.mark_session_dirty();
 }
 
+#[derive(Clone, Debug)]
+pub struct SymbolHighlightGroup {
+    pub qualified_name: String,
+    pub origin_file: crate::loader::FileKey,
+    pub origin_line: u32,
+    pub origin_char: u32,
+    /// Word originally clicked, re-sent on rebuild so the PlainText-hover
+    /// fallback synthesizes the same `parent::word` qualified name.
+    pub origin_word: Option<String>,
+    pub origin_byte_start: Option<usize>,
+    pub origin_byte_end: Option<usize>,
+    pub color: r3bl_tui::RgbValue,
+    pub locations: Vec<crate::signal::SymbolRefLocation>,
+    pub needs_rebuild: bool,
+}
+
+pub const SYMBOL_PALETTE: [r3bl_tui::RgbValue; 8] = [
+    r3bl_tui::RgbValue {
+        red: 255,
+        green: 100,
+        blue: 100,
+    },
+    r3bl_tui::RgbValue {
+        red: 100,
+        green: 200,
+        blue: 255,
+    },
+    r3bl_tui::RgbValue {
+        red: 255,
+        green: 200,
+        blue: 100,
+    },
+    r3bl_tui::RgbValue {
+        red: 150,
+        green: 255,
+        blue: 100,
+    },
+    r3bl_tui::RgbValue {
+        red: 255,
+        green: 150,
+        blue: 255,
+    },
+    r3bl_tui::RgbValue {
+        red: 255,
+        green: 255,
+        blue: 100,
+    },
+    r3bl_tui::RgbValue {
+        red: 100,
+        green: 150,
+        blue: 255,
+    },
+    r3bl_tui::RgbValue {
+        red: 200,
+        green: 255,
+        blue: 200,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn group(name: &str) -> crate::tui::state::SymbolHighlightGroup {
-        crate::tui::state::SymbolHighlightGroup {
+    fn group(name: &str) -> crate::tui::symbols::SymbolHighlightGroup {
+        crate::tui::symbols::SymbolHighlightGroup {
             qualified_name: name.to_string(),
             origin_file: crate::loader::FileKey(0),
             origin_line: 0,
@@ -200,13 +259,13 @@ mod tests {
             origin_word: None,
             origin_byte_start: None,
             origin_byte_end: None,
-            color: crate::tui::state::SYMBOL_PALETTE[0],
+            color: crate::tui::symbols::SYMBOL_PALETTE[0],
             locations: Vec::new(),
             needs_rebuild: false,
         }
     }
 
-    fn names(groups: &[crate::tui::state::SymbolHighlightGroup]) -> Vec<&str> {
+    fn names(groups: &[crate::tui::symbols::SymbolHighlightGroup]) -> Vec<&str> {
         groups
             .iter()
             .map(|group| group.qualified_name.as_str())
@@ -392,7 +451,7 @@ mod tests {
 
         assert_eq!(names(&state.symbol_highlights), ["a"]);
         let group = &state.symbol_highlights[0];
-        assert_eq!(group.color, crate::tui::state::SYMBOL_PALETTE[0]);
+        assert_eq!(group.color, crate::tui::symbols::SYMBOL_PALETTE[0]);
         assert_eq!(group.locations.len(), 3);
         assert!(!group.needs_rebuild);
         assert_eq!(state.next_palette_index, 1);
@@ -408,11 +467,11 @@ mod tests {
 
         assert_eq!(
             state.symbol_highlights[0].color,
-            crate::tui::state::SYMBOL_PALETTE[0]
+            crate::tui::symbols::SYMBOL_PALETTE[0]
         );
         assert_eq!(
             state.symbol_highlights[1].color,
-            crate::tui::state::SYMBOL_PALETTE[1]
+            crate::tui::symbols::SYMBOL_PALETTE[1]
         );
     }
 

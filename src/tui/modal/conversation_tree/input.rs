@@ -155,9 +155,9 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         input_event: &InputEvent,
     ) -> EventPropagation {
         use crate::tui::modal::conversation_tree::layout::Fold;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
         use crate::tui::modal::model_picker;
-        use crate::tui::state::ModelPickerPurpose;
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::model_picker::ModelPickerPurpose;
         let Shown { rows, index, .. } = shown;
         match input_event {
             InputEvent::Keyboard(KeyPress::Plain {
@@ -402,9 +402,9 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     fn open_row(
         state: &mut crate::tui::state::AppState,
         main_tx: crate::signal::MainTx,
-        target: &crate::tui::state::RowTarget,
+        target: &crate::tui::modal::conversation_tree::state::RowTarget,
     ) {
-        use crate::tui::state::RowTarget;
+        use crate::tui::modal::conversation_tree::state::RowTarget;
         crate::tui::modal::conversation_tree::close(state);
         match target {
             RowTarget::Queued { window, .. } => {
@@ -419,7 +419,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     /// Selects `target` for the unfiltered tree, opening the folds that hide its node.
     pub(super) fn reveal(
         state: &mut crate::tui::state::AppState,
-        target: crate::tui::state::RowTarget,
+        target: crate::tui::modal::conversation_tree::state::RowTarget,
     ) {
         if let Some(id) = target.node() {
             let folds = state.conversations.read().folds_on_the_way(id);

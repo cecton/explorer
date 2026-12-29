@@ -8,10 +8,10 @@ impl crate::tui::panes::todo::TodoComponent {
     pub(crate) fn begin_edit(
         state: &mut crate::tui::state::AppState,
         id: usize,
-        target: crate::tui::state::TodoEditTarget,
+        target: crate::tui::panes::todo::state::TodoEditTarget,
     ) {
         use crate::tui::panes::todo::document::Block;
-        use crate::tui::state::TodoEditTarget;
+        use crate::tui::panes::todo::state::TodoEditTarget;
         let Some(todo) = state.todo_windows.get(&id).map(|shown| shown.todo.clone()) else {
             return;
         };
@@ -30,7 +30,7 @@ impl crate::tui::panes::todo::TodoComponent {
             TodoEditTarget::Comment(seq) => Block::Log(seq),
             TodoEditTarget::NewComment => Block::NewComment,
         };
-        shown.edit = Some(crate::tui::state::TodoEdit {
+        shown.edit = Some(crate::tui::panes::todo::state::TodoEdit {
             target,
             input: crate::tui::widgets::input_line::InputLine::with_text(text.clone()),
             original: text,
@@ -44,9 +44,9 @@ impl crate::tui::panes::todo::TodoComponent {
     fn stored_text(
         state: &crate::tui::state::AppState,
         todo: &crate::todo::TodoId,
-        target: crate::tui::state::TodoEditTarget,
+        target: crate::tui::panes::todo::state::TodoEditTarget,
     ) -> Option<String> {
-        use crate::tui::state::TodoEditTarget;
+        use crate::tui::panes::todo::state::TodoEditTarget;
         let store = state.todos.read();
         let item = store.item(todo)?;
         Some(match target {
@@ -64,7 +64,7 @@ impl crate::tui::panes::todo::TodoComponent {
 
     pub(crate) fn edit_cursor_block(state: &mut crate::tui::state::AppState, id: usize) {
         use crate::tui::panes::todo::document::Block;
-        use crate::tui::state::TodoEditTarget;
+        use crate::tui::panes::todo::state::TodoEditTarget;
         let Some(shown) = state.todo_windows.get(&id) else {
             return;
         };
@@ -137,8 +137,8 @@ impl crate::tui::panes::todo::TodoComponent {
 
     fn submit_edit(state: &mut crate::tui::state::AppState, id: usize) {
         use crate::tui::panes::todo::document::Block;
+        use crate::tui::panes::todo::state::TodoEditTarget;
         use crate::tui::selection::TodoPart;
-        use crate::tui::state::TodoEditTarget;
         let Some((todo, target, text, original, warned)) =
             state.todo_windows.get(&id).and_then(|shown| {
                 let edit = shown.edit.as_ref()?;
@@ -287,7 +287,7 @@ impl crate::tui::panes::todo::TodoComponent {
         let id = state.next_id();
         state.todo_drafts.insert(
             id,
-            crate::tui::state::TodoDraft {
+            crate::tui::panes::todo::state::TodoDraft {
                 parent,
                 input: crate::tui::widgets::input_line::InputLine::new(),
                 error: None,

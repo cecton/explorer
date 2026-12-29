@@ -44,7 +44,7 @@ fn sorted(store: &crate::todo::TodoStore, ids: &[crate::todo::TodoId]) -> Vec<cr
 
 pub(crate) fn rows(
     store: &crate::todo::TodoStore,
-    view: &crate::tui::state::TodoViewState,
+    view: &crate::tui::modal::conversation_tree::state::TodoViewState,
 ) -> (Vec<TodoRow>, Vec<Match>) {
     use crate::tui::modal::conversation_tree::layout::Branch;
     use crate::tui::modal::conversation_tree::layout::Fold;
@@ -93,7 +93,7 @@ fn progress(store: &crate::todo::TodoStore, id: &crate::todo::TodoId) -> Option<
 
 fn push(
     store: &crate::todo::TodoStore,
-    view: &crate::tui::state::TodoViewState,
+    view: &crate::tui::modal::conversation_tree::state::TodoViewState,
     id: &crate::todo::TodoId,
     branch: crate::tui::modal::conversation_tree::layout::Branch,
     rails: &mut Vec<bool>,
@@ -200,7 +200,7 @@ mod tests {
             ("testing", None, Status::Testing, Priority::P4),
             ("in progress", None, Status::InProgress, Priority::P4),
         ]);
-        let view = crate::tui::state::TodoViewState::default();
+        let view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
         let (rows, _) = rows(&store, &view);
         assert_eq!(
             titles(&store, &rows),
@@ -224,7 +224,7 @@ mod tests {
             ("done child", Some(2), Status::Done, Priority::P0),
             ("open child", Some(2), Status::Todo, Priority::P4),
         ]);
-        let view = crate::tui::state::TodoViewState::default();
+        let view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
         let (shown, _) = rows(&store, &view);
         assert_eq!(
             titles(&store, &shown),
@@ -239,7 +239,7 @@ mod tests {
             ("first", Some(0), Status::Done, Priority::P2),
             ("second", Some(0), Status::Todo, Priority::P2),
         ]);
-        let mut view = crate::tui::state::TodoViewState::default();
+        let mut view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
         let (shown, _) = rows(&store, &view);
         assert_eq!(titles(&store, &shown), ["parent", "second", "first"]);
         assert_eq!(shown[0].fold, Fold::Expanded);
@@ -265,7 +265,7 @@ mod tests {
             ("only closed", None, Status::Todo, Priority::P2),
             ("closed alone", Some(4), Status::Closed, Priority::P2),
         ]);
-        let view = crate::tui::state::TodoViewState::default();
+        let view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
         let (shown, _) = rows(&store, &view);
         let progress_of = |title: &str| {
             shown
@@ -292,7 +292,7 @@ mod tests {
                 1_800_000_500,
             )
             .unwrap();
-        let mut view = crate::tui::state::TodoViewState::default();
+        let mut view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
         view.query.set_text("parser");
         let (shown, matches) = rows(&store, &view);
         assert_eq!(shown.len(), 2);
@@ -310,7 +310,7 @@ mod tests {
             ("alpha done", None, Status::Done, Priority::P2),
             ("open child", Some(0), Status::Todo, Priority::P2),
         ]);
-        let view = crate::tui::state::TodoViewState {
+        let view = crate::tui::modal::conversation_tree::state::TodoViewState {
             query: {
                 let mut query = crate::tui::widgets::input_line::InputLine::new();
                 query.set_text("alpha");

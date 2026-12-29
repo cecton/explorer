@@ -20,7 +20,7 @@ pub enum Block {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Editing {
-    pub(crate) target: crate::tui::state::TodoEditTarget,
+    pub(crate) target: crate::tui::panes::todo::state::TodoEditTarget,
     pub(crate) rows: usize,
 }
 
@@ -333,8 +333,8 @@ pub(crate) fn build(
     editing: Option<Editing>,
 ) -> Option<Layout> {
     use crate::todo::log::EntryKind;
+    use crate::tui::panes::todo::state::TodoEditTarget;
     use crate::tui::selection::TodoPart;
-    use crate::tui::state::TodoEditTarget;
     let item = store.item(todo)?;
     let (text_fg, dim_fg) = (theme.ui.text, theme.ui.dim);
     let mut doc = Doc::default();

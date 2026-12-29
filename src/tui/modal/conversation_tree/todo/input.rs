@@ -12,7 +12,7 @@ fn plain(key: SpecialKey) -> InputEvent {
 
 impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     pub(crate) fn todo_title(state: &crate::tui::state::AppState) -> String {
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let view = &state.todo_view;
         let name = match &view.pending {
             Some(TodoPending::Status(_)) => "Todo: set the status".to_string(),
@@ -202,7 +202,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         use crate::todo::Priority;
         use crate::todo::Status;
         use crate::tui::modal::conversation_tree::layout::Fold;
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let current = rows.get(index);
         match input_event {
             InputEvent::Keyboard(KeyPress::Plain {
@@ -385,8 +385,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
 
     /// The keys of a status or priority change under way: the choice, then its reason.
     fn handle_pending(state: &mut crate::tui::state::AppState, input_event: &InputEvent) {
-        use crate::tui::state::TodoChange;
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoChange;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let Some(pending) = state.todo_view.pending.take() else {
             return;
         };
@@ -435,10 +435,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     /// bar.
     fn apply_change(
         state: &mut crate::tui::state::AppState,
-        change: crate::tui::state::TodoChange,
+        change: crate::tui::modal::conversation_tree::state::TodoChange,
         reason: &str,
     ) {
-        use crate::tui::state::TodoChange;
+        use crate::tui::modal::conversation_tree::state::TodoChange;
         let Some(id) = state.todo_view.selected.clone() else {
             return;
         };
@@ -494,7 +494,7 @@ mod tests {
         ConversationTreeComponent,
         Vec<crate::todo::TodoId>,
     ) {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         let (tmp, store, ids) = todos_with(items);
         let mut state = AppState::blank_for_test();
         *state.todos.write() = store;
@@ -517,7 +517,7 @@ mod tests {
 
     /// Opens the panel on the list these tests work in.
     fn open_panel(state: &mut AppState) {
-        use crate::tui::state::TreeMode;
+        use crate::tui::modal::conversation_tree::state::TreeMode;
         crate::tui::modal::conversation_tree::open(state, TreeMode::Todo);
     }
 
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn s_picks_a_status_then_a_reason_and_records_the_change_by_the_user() {
         use crate::todo::Actor;
-        use crate::tui::state::TodoPending;
+        use crate::tui::modal::conversation_tree::state::TodoPending;
         let (_tmp, mut state, mut component, ids) =
             panel(&[("item", None, Status::Todo, Priority::P2)]);
         state.todo_view.selected = Some(ids[0].clone());
