@@ -548,20 +548,17 @@ fn glob_regex(pattern: &str) -> Result<regex::Regex, String> {
     regex::Regex::new(&out).map_err(|e| e.to_string())
 }
 
-/// Repository files as paths relative to the root, sorted.
-fn repo_files(root: &camino::Utf8Path) -> Vec<camino::Utf8PathBuf> {
-    let mut files: Vec<camino::Utf8PathBuf> = crate::loader::walk_repo_files(root)
+/// The files git sees, as paths relative to the root, sorted.
+fn repo_files(root: &camino::Utf8Path) -> Result<Vec<camino::Utf8PathBuf>, String> {
+    Ok(crate::loader::visible::walk(root)?
         .into_iter()
-        .filter_map(|path| camino::Utf8PathBuf::from_path_buf(path).ok())
         .filter_map(|path| path.strip_prefix(root).ok().map(camino::Utf8Path::to_owned))
-        .collect();
-    files.sort();
-    files
+        .collect())
 }
 
 fn glob(root: &camino::Utf8Path, args: &serde_json::Value) -> Result<String, String> {
     let matcher = glob_regex(str_arg(args, "pattern")?)?;
-    let matches: Vec<camino::Utf8PathBuf> = repo_files(root)
+    let matches: Vec<camino::Utf8PathBuf> = repo_files(root)?
         .into_iter()
         .filter(|path| matcher.is_match(path.as_str()))
         .collect();
@@ -597,7 +594,7 @@ fn grep(root: &camino::Utf8Path, args: &serde_json::Value) -> Result<String, Str
     };
     let mut out = String::new();
     let mut found = 0;
-    'files: for path in repo_files(root) {
+    'files: for path in repo_files(root)? {
         if !path.starts_with(&scope) {
             continue;
         }
@@ -729,10 +726,10 @@ mod tests {
     use crate::agent::test_call;
 
     fn repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = camino::Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+        let (tmp, root) = crate::util::test_support::temp_repo();
         std::fs::create_dir_all(root.join("src/tui")).unwrap();
         std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/target/\n").unwrap();
         std::fs::write(root.join("src/main.rs"), "fn main() {\n    run();\n}\n").unwrap();
         std::fs::write(root.join("src/tui/app.rs"), "pub fn run() {}\n").unwrap();
         std::fs::write(root.join("README.md"), "# Demo\nrun it\n").unwrap();
@@ -889,7 +886,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn glob_and_grep_skip_pruned_directories() {
+    async fn glob_and_grep_skip_ignored_files() {
         let (_tmp, root) = repo();
         let listed = run(
             &context(&root),

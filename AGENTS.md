@@ -70,8 +70,9 @@ Layers, each importing only from itself or below:
   `run` is the app.
 - `explorer agent` and `mcp-serve` speak JSON lines / JSON-RPC on stdout: any
   `println!` reachable from them corrupts the protocol. Diagnostics go to stderr.
-- The whole repository is loaded into memory (`src/loader.rs`); preview and search
-  never read the disk. Do not trade this away.
+- The whole repository is loaded into memory (`src/loader.rs`): every file git does not
+  ignore (`src/loader/visible.rs`); preview and search never read the disk. Do not trade
+  this away.
 - `src/agent/llm.rs` is the only file importing `genai`.
 - Widgets (`src/tui/widgets/`) may name only other widgets, `tui::theme` and
   `util`, never app state or panes.

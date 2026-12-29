@@ -5,6 +5,9 @@ use std::sync::OnceLock;
 /// Directories of fetched dependencies: a repository does not own their bytes, and a
 /// package's own Unicode tables would bury what the repository says.
 const DEPENDENCY_DIRS: [&str; 3] = ["node_modules", "vendor", "bower_components"];
+/// Directories of version control and build output, pruned by name: the scan sees what the
+/// disk holds, hidden or ignored, not what git sees.
+const PRUNED_DIRS: [&str; 2] = [crate::loader::GIT_DIR, "target"];
 /// Bytes sniffed for a NUL before a file counts as binary.
 const BINARY_SNIFF_BYTES: usize = 1024;
 /// Bytes of context kept before a finding.
@@ -326,8 +329,8 @@ fn walk(root: &camino::Utf8Path) -> Walk {
         symlinks: Vec::new(),
         unreadable: 0,
     };
-    // Not `walk_repo_files`: an instruction file is often hidden, and `.cursorrules` or
-    // `.github/copilot-instructions.md` is exactly where a repository talks to an agent.
+    // Not `crate::loader::visible::walk`: an instruction file is often ignored or untracked,
+    // and `.cursorrules` is exactly where a repository talks to an agent.
     // Only the version control and build directories are pruned, and only as directories:
     // a file that happens to be named `target` is a file a reader could be shown.
     let entries = jwalk::WalkDir::new(root)
@@ -359,7 +362,7 @@ fn walk(root: &camino::Utf8Path) -> Walk {
 }
 
 fn is_pruned(name: &str) -> bool {
-    crate::loader::IGNORED_DIRS.contains(&name) || DEPENDENCY_DIRS.contains(&name)
+    PRUNED_DIRS.contains(&name) || DEPENDENCY_DIRS.contains(&name)
 }
 
 fn scan_file(root: &camino::Utf8Path, path: &Path, report: &mut Report) {

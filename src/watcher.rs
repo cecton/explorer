@@ -35,15 +35,13 @@ fn raw_kind(kind: &notify::EventKind, index: usize) -> Option<RawKind> {
     }
 }
 
-/// The files a created path stands for: a directory moved in reports no event for its files.
-fn created_files(path: &camino::Utf8Path) -> Vec<camino::Utf8PathBuf> {
-    if !path.is_dir() {
-        return vec![path.to_path_buf()];
-    }
-    crate::loader::walk_repo_files(path)
-        .into_iter()
-        .filter_map(|file| camino::Utf8PathBuf::from_path_buf(file).ok())
-        .collect()
+/// The files a created directory stands for: a directory moved in reports no event for its
+/// files, and git decides which of them it sees.
+fn created_files(
+    root: &camino::Utf8Path,
+    dir: &camino::Utf8Path,
+) -> Result<Vec<camino::Utf8PathBuf>, String> {
+    crate::loader::visible::walk_dir(root, dir)
 }
 
 /// The interrupt the RRT engine reaches a worker with, for the workers (this one and the
@@ -75,12 +73,16 @@ pub struct WatcherWorker {
     app_tx: crate::signal::MainTx,
     files: Arc<arc_swap::ArcSwap<Vec<Arc<crate::loader::LoadedFile>>>>,
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
+    filter: crate::loader::visible::Filter,
     pending: HashMap<camino::Utf8PathBuf, RawKind>,
     // Set when notify reports an event-queue overflow (`need_rescan`). On the
     // next flush we re-walk the tree and reconcile, recovering dropped events.
     pending_rescan: bool,
     // A git history trigger fired since the last flush, sent as one GitHistoryChanged on it.
     pending_git: bool,
+    // What git ignores may have changed since the last flush: the filter is rebuilt then,
+    // once the change is complete, and the rescan reconciles what it now sees.
+    pending_rules: bool,
     // Held to keep the watcher alive for the duration of the worker.
     _watcher: notify::RecommendedWatcher,
 }
@@ -115,6 +117,7 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
         watcher
             .watch(root.as_std_path(), notify::RecursiveMode::Recursive)
             .map_err(|e| miette::miette!("notify watch error: {e}"))?;
+        let filter = crate::loader::visible::Filter::open(&root).map_err(|e| miette::miette!(e))?;
         tracing::info!("watcher created: root={}", root);
 
         Ok((
@@ -123,9 +126,11 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                 app_tx,
                 files,
                 rx,
+                filter,
                 pending: HashMap::new(),
                 pending_rescan: false,
                 pending_git: false,
+                pending_rules: false,
                 _watcher: watcher,
             },
             NoOpInterrupt,
@@ -165,27 +170,39 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                     let Ok(rel) = utf8.strip_prefix(&self.root) else {
                         continue;
                     };
-                    // Ahead of the ignored filter: the paths that reload the git log are
-                    // under `.git`, which `is_ignored` drops.
+                    // Ahead of the filter, which drops everything under `.git`, where the
+                    // paths that reload the git log or change the rules are.
+                    if crate::loader::visible::changes_rules(rel) {
+                        self.pending_rules = true;
+                    }
                     if is_git_history_trigger(rel.components()) {
                         self.pending_git = true;
                         continue;
                     }
-                    if crate::loader::is_ignored(rel) {
+                    let is_dir = kind == RawKind::Created && utf8.is_dir();
+                    // A removal is never filtered: a file the list holds may no longer be one
+                    // git sees, and removing a path it does not hold changes nothing.
+                    let dropped = if kind == RawKind::Removed {
+                        crate::loader::visible::is_under_git_dir(rel)
+                    } else {
+                        !self.filter.keeps(rel, is_dir)
+                    };
+                    if dropped {
                         continue;
                     }
-                    let paths = if kind == RawKind::Created {
-                        created_files(&utf8)
+                    let paths = if is_dir {
+                        match created_files(&self.root, &utf8) {
+                            Ok(paths) => paths,
+                            Err(e) => {
+                                tracing::warn!("watcher: {e}");
+                                self.pending_rescan = true;
+                                Vec::new()
+                            }
+                        }
                     } else {
                         vec![utf8]
                     };
                     for path in paths {
-                        if path
-                            .strip_prefix(&self.root)
-                            .is_ok_and(crate::loader::is_ignored)
-                        {
-                            continue;
-                        }
                         let entry = self.pending.entry(path).or_insert(kind);
                         // Created and removed in one window is an atomic replace: Modified.
                         match (*entry, kind) {
@@ -221,6 +238,14 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                         tracing::warn!("watcher: app_tx closed, stopping");
                         return r3bl_tui::Continuation::Stop;
                     }
+                }
+                if self.pending_rules {
+                    self.pending_rules = false;
+                    match crate::loader::visible::Filter::open(&self.root) {
+                        Ok(filter) => self.filter = filter,
+                        Err(e) => tracing::warn!("watcher: keeping the old ignore rules: {e}"),
+                    }
+                    self.pending_rescan = true;
                 }
                 if self.pending.is_empty() && !self.pending_rescan {
                     return r3bl_tui::Continuation::Continue;
@@ -267,15 +292,19 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
 
 impl WatcherWorker {
     /// Re-walk the tree and merge the delta versus the current file list into
-    /// `batch`. Called after an inotify overflow to recover dropped events:
-    /// files on disk but not active in the list become `created` (the app
-    /// handler resurrects a `removed` entry or appends a genuinely-new one),
-    /// and active entries whose path is gone from disk become `removed`.
+    /// `batch`. Called after an inotify overflow to recover dropped events, and after the
+    /// ignore rules changed: files git sees but not active in the list become `created` (the
+    /// app handler resurrects a `removed` entry or appends a genuinely-new one), and active
+    /// entries git no longer sees, gone or now ignored, become `removed`.
     fn reconcile_into(&self, batch: &mut crate::loader::watch::Batch) {
-        let on_disk: HashSet<camino::Utf8PathBuf> = crate::loader::walk_repo_files(&self.root)
-            .into_iter()
-            .filter_map(|p| camino::Utf8PathBuf::from_path_buf(p).ok())
-            .collect();
+        // A failed walk would read as every file gone.
+        let on_disk: HashSet<camino::Utf8PathBuf> = match crate::loader::visible::walk(&self.root) {
+            Ok(paths) => paths.into_iter().collect(),
+            Err(e) => {
+                tracing::warn!("watcher: rescan skipped: {e}");
+                return;
+            }
+        };
 
         let snapshot = self.files.load();
 
@@ -381,52 +410,29 @@ mod tests {
     }
 
     #[test]
-    fn a_created_directory_stands_for_the_files_under_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+    fn a_created_directory_stands_for_the_files_git_sees_under_it() {
+        let (_tmp, root) = crate::util::test_support::temp_repo();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
         std::fs::create_dir_all(root.join("moved/sub")).unwrap();
         std::fs::write(root.join("moved/a.rs"), "a").unwrap();
         std::fs::write(root.join("moved/sub/b.rs"), "b").unwrap();
-        let mut files = created_files(&root.join("moved"));
-        files.sort();
+        std::fs::write(root.join("moved/out.log"), "noise").unwrap();
         assert_eq!(
-            files,
+            created_files(&root, &root.join("moved")).unwrap(),
             [root.join("moved/a.rs"), root.join("moved/sub/b.rs")]
         );
-        // A file, or a path that is gone, stands for itself.
-        let file = root.join("moved/a.rs");
-        assert_eq!(created_files(&file), std::slice::from_ref(&file));
-        let gone = root.join("gone.rs");
-        assert_eq!(created_files(&gone), std::slice::from_ref(&gone));
     }
 
     #[test]
-    fn events_under_ignored_dirs_are_dropped_at_any_depth() {
-        for path in [
-            "target/debug/explorer",
-            "crates/xtask/target/debug/build.rs",
-            ".git/config",
-            "vendor/x/.git/HEAD",
-        ] {
-            assert!(crate::loader::is_ignored(Utf8Path::new(path)), "{path}");
-        }
-        for path in [
-            "src/target_edit.rs",
-            "docs/targeting.md",
-            "xtask/src/main.rs",
-        ] {
-            assert!(!crate::loader::is_ignored(Utf8Path::new(path)), "{path}");
-        }
-    }
-
-    #[test]
-    fn the_git_history_trigger_is_checked_before_the_ignored_dir_filter() {
-        // Both predicates hold for these, so only the order of the two checks in the
-        // dispatch loop keeps a ref update reloading the git log instead of dropping it.
+    fn the_git_history_trigger_is_checked_before_the_filter() {
+        // The filter drops these, so only the order of the two checks in the dispatch loop
+        // keeps a ref update reloading the git log instead of dropping it.
+        let (_tmp, root) = crate::util::test_support::temp_repo();
+        let mut filter = crate::loader::visible::Filter::open(&root).unwrap();
         for path in [".git/HEAD", ".git/refs/heads/main", ".git/packed-refs"] {
             let rel = Utf8Path::new(path);
             assert!(is_git_history_trigger(rel.components()), "{path}");
-            assert!(crate::loader::is_ignored(rel), "{path}");
+            assert!(!filter.keeps(rel, false), "{path}");
         }
     }
 

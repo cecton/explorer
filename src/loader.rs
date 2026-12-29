@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub mod visible;
 pub(crate) mod watch;
 
 /// Stable index into the file list.
@@ -158,14 +159,21 @@ pub(crate) fn read_file_data(path: &camino::Utf8Path) -> Option<FileData> {
     })
 }
 
-/// Loads every text file of `root`, in the order [`walk_repo_files`] answers them, so a
-/// [`FileKey`] still names the file the walk put it at. Reads on every core: the walk was
-/// always parallel, and the reading is what startup spends its time on.
+/// Loads every text file git sees under `root`, in the order [`visible::walk`] answers them,
+/// so a [`FileKey`] still names the file the walk put it at. Reads on every core: the reading
+/// is what startup spends its time on.
 pub fn load_repo(root: &camino::Utf8Path) -> Vec<Arc<LoadedFile>> {
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
-    walk_repo_files(root)
+    let paths = match crate::loader::visible::walk(root) {
+        Ok(paths) => paths,
+        Err(e) => {
+            tracing::warn!("loading the repository: {e}");
+            Vec::new()
+        }
+    };
+    paths
         .into_par_iter()
-        .filter_map(LoadedFile::load)
+        .filter_map(|path| LoadedFile::load(path.into_std_path_buf()))
         .collect()
 }
 
@@ -213,46 +221,7 @@ pub fn find_git_root_from(start: &camino::Utf8Path) -> Option<camino::Utf8PathBu
     }
 }
 
-/// Dot-name of the git directory, by the single-source-of-truth convention of
-/// [`IGNORED_DIRS`], so the walk, the watcher filter and the trigger check agree.
 pub const GIT_DIR: &str = ".git";
-
-/// Directory names skipped everywhere we enumerate or watch repo files.
-/// Single source of truth for both the walk (`walk_repo_files`) and the
-/// watcher's live event filter (`watcher.rs`).
-pub const IGNORED_DIRS: [&str; 2] = ["target", GIT_DIR];
-
-/// Whether a repository-relative path sits under an [`IGNORED_DIRS`] directory at any
-/// depth: the walk prunes them everywhere, so the watcher must drop their events too.
-pub fn is_ignored(rel: &camino::Utf8Path) -> bool {
-    rel.components()
-        .any(|component| IGNORED_DIRS.contains(&component.as_str()))
-}
-
-/// Walk `root` recursively and return every regular-file path, skipping the
-/// [`IGNORED_DIRS`]. Shared by the initial load ([`load_repo`]) and the watcher's
-/// overflow rescan so both see the same set of files.
-pub fn walk_repo_files(root: &camino::Utf8Path) -> Vec<PathBuf> {
-    jwalk::WalkDir::new(root)
-        .process_read_dir(move |_, _, _, children| {
-            children.retain(|entry| {
-                entry.as_ref().map_or(true, |e| {
-                    !e.file_name
-                        .to_str()
-                        .is_some_and(|n| IGNORED_DIRS.contains(&n))
-                })
-            });
-        })
-        .into_iter()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            if !entry.file_type().is_file() {
-                return None;
-            }
-            Some(entry.path())
-        })
-        .collect()
-}
 
 pub fn path_for_file_key(files: &[Arc<LoadedFile>], key: FileKey) -> Option<&camino::Utf8Path> {
     files.get(key.0).map(|f| f.path.as_ref())
@@ -335,7 +304,7 @@ mod tests {
     /// [`FileKey`] taken from the list names the path the walk put there.
     #[test]
     fn load_repo_reads_the_text_files_in_walk_order() {
-        let (_tmp, root) = temp_root();
+        let (_tmp, root) = crate::util::test_support::temp_repo();
         std::fs::create_dir(root.join("sub").as_std_path()).expect("mkdir");
         std::fs::write(root.join("b.txt").as_std_path(), "two\nlines").expect("write");
         std::fs::write(root.join("a.rs").as_std_path(), "fn main() {}").expect("write");
@@ -344,9 +313,9 @@ mod tests {
 
         let files = load_repo(&root);
         let paths: Vec<&camino::Utf8Path> = files.iter().map(|file| file.path.as_ref()).collect();
-        let walked: Vec<camino::Utf8PathBuf> = walk_repo_files(&root)
+        let walked: Vec<camino::Utf8PathBuf> = crate::loader::visible::walk(&root)
+            .unwrap()
             .into_iter()
-            .filter_map(|path| camino::Utf8PathBuf::from_path_buf(path).ok())
             .filter(|path| path != &root.join("blob.bin"))
             .collect();
 

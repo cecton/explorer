@@ -180,20 +180,24 @@ pub(crate) fn swap_in(
         touched.removed.push(key);
     }
 
+    let mut appended: Vec<std::sync::Arc<LoadedFile>> = Vec::new();
     for (known, path, data) in pending.reloaded {
-        // By publication the file may be gone: the edit then has no file to land on.
-        let Some(key) =
-            key_of(known, &path).filter(|key| !snapshot[key.0].removed.load(Ordering::Relaxed))
-        else {
-            tracing::debug!("FilesChanged: modified no match for path={path}");
+        let Some(key) = key_of(known, &path) else {
+            // A file git started tracking (`git add -f`) and that was then edited: the list
+            // never held it.
+            appended.push(LoadedFile::from_data(path, data));
             continue;
         };
+        // By publication the file may be gone: the edit then has no file to land on.
+        if snapshot[key.0].removed.load(Ordering::Relaxed) {
+            tracing::debug!("FilesChanged: modified a removed file, path={path}");
+            continue;
+        }
         snapshot[key.0].replace_data(data);
         crate::lsp::send_file_request(key.0);
         touched.modified.push(key);
     }
 
-    let mut appended: Vec<std::sync::Arc<LoadedFile>> = Vec::new();
     for (known, path, data) in pending.created {
         match key_of(known, &path) {
             Some(key) => {
@@ -407,7 +411,7 @@ mod tests {
         );
     }
 
-    /// A batch of a checkout also names files the walk never loaded: they are dropped rather
+    /// A batch of a checkout also removes files the walk never loaded: they are dropped rather
     /// than answering a key no window could show.
     #[test]
     fn a_path_the_list_does_not_hold_is_dropped() {
@@ -425,6 +429,28 @@ mod tests {
 
         assert_eq!(touched, crate::signal::FilesChanged::default());
         assert_eq!(files.load().len(), 1);
+    }
+
+    /// The watcher only passes on an edit of a file git sees, so one the list does not hold
+    /// is a file git started tracking after the walk: it is added like a created one.
+    #[test]
+    fn an_edit_of_a_file_the_list_does_not_hold_appends_it() {
+        let (dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.path().join("forced.rs"), "new\n").expect("write");
+        let changes = read(
+            &files,
+            &Batch {
+                modified: vec![path_of(&dir, "forced.rs")],
+                ..Default::default()
+            },
+        );
+
+        let touched = swap_in(&files, &changes);
+
+        assert_eq!(touched.created, [FileKey(1)]);
+        assert!(touched.modified.is_empty());
+        assert_eq!(files.load()[1].path, path_of(&dir, "forced.rs"));
+        assert_eq!(files.load()[1].data.read().content, "new\n");
     }
 
     /// A file that comes back is the key it already had: a session stub it once answered keeps
