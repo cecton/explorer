@@ -1,33 +1,27 @@
 //! The symbol highlight groups: what a group is, and the two places the shell touches them.
 //!
 //! A group ties a qualified name to every place it appears, coloured so the origin and its
-//! uses can be read at a glance. The bookkeeping lives here so that the file-change handler
-//! and the symbol answer handler share one rule for keeping a name unique.
+//! uses can be read at a glance. The bookkeeping lives here, beside the file-change handler
+//! and the symbol answer handler, which alone keeps a name to one group.
 
 /// Drops every group but the one at `keep` that carries `qualified_name`, so a name has
-/// one group. `keep` survives the removals before it: it names that group, not a position.
-pub(crate) fn dedup(
+/// one group. `keep` is the group's index before any removal.
+fn dedup(
     groups: &mut Vec<crate::tui::symbols::SymbolHighlightGroup>,
     qualified_name: &str,
     keep: Option<usize>,
 ) {
-    let mut keep = keep;
     let mut idx = 0;
-    while idx < groups.len() {
-        if Some(idx) != keep && groups[idx].qualified_name == qualified_name {
-            groups.remove(idx);
-            if keep.is_some_and(|kept| idx < kept) {
-                keep = keep.map(|kept| kept - 1);
-            }
-        } else {
-            idx += 1;
-        }
-    }
+    groups.retain(|group| {
+        let kept = Some(idx) == keep || group.qualified_name != qualified_name;
+        idx += 1;
+        kept
+    });
 }
 
 /// Re-locates the group a symbol answer is for, by where it starts rather than by the index
 /// the request carried: toggles that land while the query is in flight shift indices.
-pub(crate) fn find(
+fn find(
     groups: &[crate::tui::symbols::SymbolHighlightGroup],
     origin: crate::loader::FileKey,
     line: u32,

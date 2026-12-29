@@ -24,6 +24,40 @@ impl From<LineRange> for (usize, usize) {
     }
 }
 
+impl LineRange {
+    /// `ranges` with lines `lo..=hi` added, merging what overlaps or touches.
+    pub(crate) fn union(ranges: &[LineRange], lo: usize, hi: usize) -> Vec<LineRange> {
+        Self::from_half_open(crate::tui::document::add_range(
+            &Self::half_open(ranges),
+            lo,
+            hi + 1,
+        ))
+    }
+
+    /// `ranges` with lines `lo..=hi` taken out, splitting the ranges it cuts through.
+    pub(crate) fn subtract(ranges: &[LineRange], lo: usize, hi: usize) -> Vec<LineRange> {
+        Self::from_half_open(crate::tui::document::remove_range(
+            &Self::half_open(ranges),
+            lo,
+            hi + 1,
+        ))
+    }
+
+    fn half_open(ranges: &[LineRange]) -> Vec<(usize, usize)> {
+        ranges
+            .iter()
+            .map(|range| (range.first, range.last + 1))
+            .collect()
+    }
+
+    fn from_half_open(ranges: Vec<(usize, usize)>) -> Vec<LineRange> {
+        ranges
+            .into_iter()
+            .map(|(start, end)| (start, end - 1).into())
+            .collect()
+    }
+}
+
 /// A stretch of a file's content, byte offsets `at`. Offsets do not survive an edit above
 /// them, so the marked text travels with the mark to find it again. While that text is not
 /// in the file `at` is `None`: the mark waits instead of being dropped, so a branch switch
@@ -193,6 +227,28 @@ pub(crate) fn format_line_ranges(ranges: &[LineRange]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lines(ranges: &[(usize, usize)]) -> Vec<LineRange> {
+        ranges.iter().map(|&range| range.into()).collect()
+    }
+
+    #[test]
+    fn line_ranges_merge_when_they_touch_and_split_when_cut() {
+        assert_eq!(LineRange::union(&lines(&[(1, 3)]), 4, 6), lines(&[(1, 6)]));
+        assert_eq!(
+            LineRange::union(&lines(&[(1, 2), (8, 9)]), 5, 5),
+            lines(&[(1, 2), (5, 5), (8, 9)])
+        );
+        assert_eq!(
+            LineRange::subtract(&lines(&[(1, 10)]), 4, 6),
+            lines(&[(1, 3), (7, 10)])
+        );
+        assert_eq!(LineRange::subtract(&lines(&[(2, 4)]), 1, 4), lines(&[]));
+        assert_eq!(
+            LineRange::subtract(&lines(&[(2, 4)]), 4, 9),
+            lines(&[(2, 3)])
+        );
+    }
 
     fn mark(content: &str, quote: &str) -> TextMark {
         let start = content.find(quote).expect("quoted");

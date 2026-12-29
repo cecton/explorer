@@ -10,8 +10,7 @@ pub(crate) fn focus_window(
     let old = state.pane_manager.focused_window();
     state.pane_manager.push_window(window, state.open_side);
     state.pane_manager.set_focus(window);
-    notify_terminal_focus_change(state, old, Some(window));
-    sync_terminal_grabbed(state);
+    focus_pointer(state, old);
     state.mark_session_dirty();
 }
 
@@ -62,8 +61,9 @@ pub(crate) fn refocus(
     }
 }
 
-/// Focus followed the pointer onto the pane now at `focused_window`: a terminal the user
-/// pointed at takes the keyboard, unless it is scrolled back into its history.
+/// Focus moved onto the pane now at `focused_window` by the user's pick, a pointer press or
+/// a window opened: a terminal the user picked takes the keyboard, unless it is scrolled
+/// back into its history.
 pub(crate) fn focus_pointer(
     state: &mut crate::tui::state::AppState,
     old: Option<crate::tui::pane_manager::Window>,
@@ -144,17 +144,12 @@ pub(crate) fn close_terminal(state: &mut crate::tui::state::AppState, id: usize)
         None => state.pane_manager.remove_window(&window),
     }
     // Before the pane is dropped: the escape goes out through its PTY.
-    notify_terminal_focus_change(state, old, state.pane_manager.focused_window());
+    refocus(state, old);
     if let Some(pane) = state.terminal_panes.remove(&id) {
         let mut p = pane.lock();
         if let Some(mut killer) = p.child_killer.take() {
             let _ = killer.kill();
         }
-    }
-    // Closing a terminal is not the user picking a new one: the terminal focus falls onto
-    // is left ungrabbed, and a background close leaves the focused one as it was.
-    if state.pane_manager.focused_window() != old {
-        state.terminal_grabbed = false;
     }
 }
 

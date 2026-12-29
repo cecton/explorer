@@ -391,6 +391,7 @@ impl FilePreviewComponent {
         key: crate::loader::FileKey,
         current_line: usize,
     ) {
+        use crate::tui::file_highlights::LineRange;
         use crate::tui::selection::DragModifier;
         let Some(start) = self.drag_start_line else {
             return;
@@ -402,8 +403,8 @@ impl FilePreviewComponent {
         let lo = start.min(current_line);
         let hi = start.max(current_line);
         let new_ranges = match modifier {
-            DragModifier::Shift => union_ranges(snapshot, lo, hi),
-            DragModifier::Ctrl => subtract_ranges(snapshot, lo, hi),
+            DragModifier::Shift => LineRange::union(snapshot, lo, hi),
+            DragModifier::Ctrl => LineRange::subtract(snapshot, lo, hi),
         };
         state.set_highlights(key, new_ranges);
     }
@@ -1580,59 +1581,6 @@ pub(crate) fn line_count(
     key: crate::loader::FileKey,
 ) -> usize {
     state.files.load()[key.0].data.read().line_starts.len()
-}
-
-/// Merge `lo..=hi` with `snapshot`, combining overlapping or adjacent ranges.
-fn union_ranges(
-    snapshot: &[crate::tui::file_highlights::LineRange],
-    lo: usize,
-    hi: usize,
-) -> Vec<crate::tui::file_highlights::LineRange> {
-    debug_assert!(lo <= hi, "range must be well-formed (lo <= hi)");
-    let mut ranges = snapshot.to_vec();
-    ranges.push((lo, hi).into());
-    ranges.sort_by_key(|range| range.first);
-    let mut merged: Vec<crate::tui::file_highlights::LineRange> = Vec::new();
-    for &range in &ranges {
-        if let Some(last) = merged.last_mut()
-            && range.first <= last.last.saturating_add(1)
-        {
-            last.last = last.last.max(range.last);
-            continue;
-        }
-        merged.push(range);
-    }
-    merged
-}
-
-/// Remove `lo..=hi` from `snapshot`, splitting partially overlapped ranges.
-fn subtract_ranges(
-    snapshot: &[crate::tui::file_highlights::LineRange],
-    lo: usize,
-    hi: usize,
-) -> Vec<crate::tui::file_highlights::LineRange> {
-    debug_assert!(lo <= hi, "range must be well-formed (lo <= hi)");
-    let mut result = Vec::new();
-    for &crate::tui::file_highlights::LineRange {
-        first: r_lo,
-        last: r_hi,
-    } in snapshot
-    {
-        if r_hi < lo || r_lo > hi {
-            result.push((r_lo, r_hi).into());
-        } else if lo <= r_lo && hi >= r_hi {
-            // fully covered, drop
-        } else if lo <= r_lo && hi < r_hi {
-            result.push((hi + 1, r_hi).into());
-        } else if lo > r_lo && hi >= r_hi {
-            result.push((r_lo, lo - 1).into());
-        } else {
-            // splits
-            result.push((r_lo, lo - 1).into());
-            result.push((hi + 1, r_hi).into());
-        }
-    }
-    result
 }
 
 impl FilePreviewComponent {
