@@ -1,7 +1,7 @@
 ---
 title: The keymap
 summary: Actions and bindings: the two tables, the config override by action slug, the two panel openers, and the actions that cannot be rebound.
-refs: src/tui/keymap.rs, Action, Keymap, apply_overrides, focus_along, src/tui/app/input.rs, src/tui/command_line.rs
+refs: src/tui/keymap.rs, Action, Keymap, apply_overrides, focus_along, src/tui/app/input.rs, src/tui/command_line/mod.rs
 ---
 
 `src/tui/keymap.rs` binds keys to `Action`s — what a key does, not which key does it — in two tables: the leader table and the global one. `config.kdl`'s `keybindings` block rebinds by the action's slug (`open-git-log`, `send-to-back`, …), so the dispatch in `src/tui/app/input.rs` resolves a key to an action and no shortcut is hardcoded at a call site. Rebinding replaces that action's key in every table it appears in (most actions are only in the leader table), and the special slug `leader` sets the leader key itself. An unknown slug or an unparsable key fails startup rather than being ignored.

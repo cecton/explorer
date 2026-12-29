@@ -140,6 +140,56 @@ pub(crate) fn files_changed(
     }
 }
 
+/// The ranges `text` names, comma-separated lines (`12`) or ranges (`3-7`) of a file of
+/// `max` lines; a reversed range (`7-3`) reads as `3-7`, a range ending past the last line
+/// is cut to it, one starting past it is skipped, and what is not a line number is
+/// skipped. `None` when nothing is left.
+pub(crate) fn parse_line_ranges(text: &str, max: usize) -> Option<Vec<LineRange>> {
+    if max == 0 {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for spec in text.split(',').map(str::trim) {
+        if let Some((start, end)) = spec.split_once('-') {
+            let (Ok(start), Ok(end)) = (start.trim().parse::<usize>(), end.trim().parse::<usize>())
+            else {
+                continue;
+            };
+            let (low, high) = (start.min(end), start.max(end));
+            if low > 0 && low <= max {
+                ranges.push((low, high.min(max)).into());
+            }
+        } else if let Ok(line) = spec.parse::<usize>()
+            && line > 0
+            && line <= max
+        {
+            ranges.push((line, line).into());
+        }
+    }
+    (!ranges.is_empty()).then_some(ranges)
+}
+
+/// The 1-indexed line ranges of `ranges` as the `highlight` command writes them:
+/// `12`, `3-7`, `1-3, 8`.
+pub(crate) fn format_line_ranges(ranges: &[LineRange]) -> String {
+    ranges
+        .iter()
+        .map(
+            |&LineRange {
+                 first: lo,
+                 last: hi,
+             }| {
+                if lo == hi {
+                    lo.to_string()
+                } else {
+                    format!("{lo}-{hi}")
+                }
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +330,49 @@ mod tests {
             [mark("one\n\nalpha beta", "beta")]
         );
         assert!(state.session_dirty);
+    }
+
+    #[test]
+    fn line_ranges_are_formatted_as_the_command_writes_them() {
+        assert_eq!(format_line_ranges(&[]), "");
+        assert_eq!(format_line_ranges(&[LineRange::from((12, 12))]), "12");
+        assert_eq!(format_line_ranges(&[LineRange::from((3, 7))]), "3-7");
+        assert_eq!(
+            format_line_ranges(&[LineRange::from((1, 3)), LineRange::from((8, 8))]),
+            "1-3, 8"
+        );
+    }
+
+    #[test]
+    fn line_ranges_are_clamped_and_junk_is_skipped() {
+        assert_eq!(
+            parse_line_ranges("12", 100),
+            Some(vec![LineRange::from((12, 12))])
+        );
+        assert_eq!(
+            parse_line_ranges("1-3, 8 ,20-25", 100),
+            Some(vec![
+                LineRange::from((1, 3)),
+                LineRange::from((8, 8)),
+                LineRange::from((20, 25))
+            ])
+        );
+        assert_eq!(
+            parse_line_ranges("9-4, 50-200", 60),
+            Some(vec![LineRange::from((4, 9)), LineRange::from((50, 60))])
+        );
+        assert_eq!(parse_line_ranges("0, 70, x, 3-", 60), None);
+        // A range that starts past the last line is skipped like a line past it.
+        assert_eq!(parse_line_ranges("70-80", 60), None);
+        assert_eq!(parse_line_ranges("80-70", 60), None);
+        assert_eq!(
+            parse_line_ranges("70-80, 5", 60),
+            Some(vec![LineRange::from((5, 5))])
+        );
+        assert_eq!(
+            parse_line_ranges("x, 5", 60),
+            Some(vec![LineRange::from((5, 5))])
+        );
+        assert_eq!(parse_line_ranges("3-7, 1", 0), None);
     }
 }

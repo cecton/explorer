@@ -1,7 +1,7 @@
 ---
 title: Trusting a repository before an agent runs
 summary: The gate on the agent: no turn runs in a repository until the user trusts it, how that is saved, and what refuses a launch.
-refs: src/tui/panes/discussion/launch.rs, Refusal, src/tui/session.rs, src/tui/modal/conversation_tree/mod.rs, src/tui/command_line.rs
+refs: src/tui/panes/discussion/launch.rs, Refusal, src/tui/session.rs, src/tui/modal/conversation_tree/mod.rs, src/tui/command_line/commands.rs
 ---
 
 # agent/trust: Trusting a repository before an agent runs

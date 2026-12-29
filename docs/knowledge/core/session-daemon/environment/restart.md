@@ -1,7 +1,7 @@
 ---
 title: Restarting a session's app
 summary: How `:restart` starts the app again with its environment loaded again, on the same terminal, and what a restart costs.
-refs: src/session_daemon/daemon.rs, src/session_daemon/mod.rs, src/tui/app/mod.rs, src/tui/command_line.rs, restart, RESTART_CODE, restart_requested, start_app, DRAIN_GRACE
+refs: src/session_daemon/daemon.rs, src/session_daemon/mod.rs, src/tui/app/mod.rs, src/tui/command_line/commands.rs, restart, RESTART_CODE, restart_requested, start_app, DRAIN_GRACE
 ---
 
 The environment is loaded once per app start, so a change to it (a `:trust`, an `:env`, an edit to the flake) needs a new app. `:restart` (`run_restart`) asks for one without leaving the terminal. A flake edited since the start is announced once (core/session-daemon/environment/restart/flake-change). What refuses a restart, and when `:trust` restarts on its own, is core/session-daemon/environment/restart/blockers.

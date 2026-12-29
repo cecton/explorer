@@ -1,7 +1,7 @@
 ---
 title: The `%` forms and their completion
 summary: The `%` forms of a shell command: what each expands to, where each is available, and how typing `%` lists and completes them.
-refs: src/tui/command_line.rs, FORMS, form_at, typed_form, expand_placeholders, preview_file
+refs: src/tui/command_line/forms.rs, FORMS, form_at, typed_form, expand_placeholders, preview_file
 ---
 
 The `%` forms are one table, `FORMS`, read by both expansion and the palette: `%` the file in focus, `%dir` its directory, `%crate` and `%repo` the nearest ancestor directory holding a `Cargo.toml` or a `.git` (absolute paths), `%project` the repository directory's name, `%%` a literal `%`. `%d`, `%c` and `%r` are the `short` names of `%dir`, `%crate` and `%repo`, on the same row (`%dir  %d`). Every form except `%project` and `%%` needs the file preview the line was opened from (`preview_file`), so mouse focus does not move it. A name matches only at a word end, so `%crate` is never `%c` plus `rate`; `form_at` is the lookup, returning the form and name typed; `expand_placeholders` shell-quotes the result. A `%` naming no form is the file in focus.

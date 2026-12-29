@@ -192,6 +192,12 @@ pub(crate) fn truncate_middle(text: &str, max_bytes: usize) -> String {
     )
 }
 
+/// One value as a shell word: single-quoted, with the quotes inside it spelled the only
+/// way a shell accepts.
+pub(crate) fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

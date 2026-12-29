@@ -150,7 +150,7 @@ impl FilePreviewComponent {
     ) -> String {
         let mut parts = Vec::new();
         if !ranges.is_empty() {
-            parts.push(crate::tui::command_line::format_line_ranges(ranges));
+            parts.push(crate::tui::file_highlights::format_line_ranges(ranges));
         }
         if let Some(marks) = marks.filter(|marks| !marks.is_empty()) {
             let noun = if marks.len() == 1 { "mark" } else { "marks" };
@@ -853,7 +853,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 let editor_cmd = format!(
                     "{} {}",
                     editor,
-                    crate::tui::command_line::sh_quote(file_path.as_str())
+                    crate::util::text::shell_quote(file_path.as_str())
                 );
                 crate::signal::send(
                     &global_data.main_thread_channel_sender,

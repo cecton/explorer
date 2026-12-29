@@ -349,24 +349,18 @@ pub(crate) fn push(
     None
 }
 
-/// One value as a shell word: single-quoted, with the quotes inside it spelled the only
-/// way a shell accepts.
-pub(crate) fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// The script that runs one push. A plain push first; git's own prompts for a credential
 /// or a passphrase go to the terminal, and only its porcelain answer is read here. A
 /// rejection is the only thing that earns a question, and the two rejections earn
 /// different kinds of force: one rewrites a tip this repository has, the other destroys
 /// commits it has never seen.
 pub(crate) fn push_script(remote: &str, branch: &str, sha: &str) -> String {
-    let remote = shell_quote(remote);
-    let refspec = shell_quote(&format!("{sha}:refs/heads/{branch}"));
-    let rewrite = shell_quote(
+    let remote = crate::util::text::shell_quote(remote);
+    let refspec = crate::util::text::shell_quote(&format!("{sha}:refs/heads/{branch}"));
+    let rewrite = crate::util::text::shell_quote(
         "This commit is behind or off the remote: force-push it back, overwriting the tip?",
     );
-    let destroy = shell_quote(
+    let destroy = crate::util::text::shell_quote(
         "The remote has commits this repository never fetched: they will be destroyed. Force-push anyway?",
     );
     format!(

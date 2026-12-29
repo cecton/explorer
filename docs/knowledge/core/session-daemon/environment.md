@@ -1,7 +1,7 @@
 ---
 title: Per-repository environment of a session
 summary: How the daemon runs a session's app inside the repository's environment (flake devshell, session override, config fallback), and what a failed one does.
-refs: src/environment.rs, src/session_daemon/daemon.rs, src/session_daemon/mod.rs, src/tui/session.rs, src/config.rs, src/tui/command_line.rs, EnvironmentOverride, SessionEnvironment, session_environment, resolve, choose, EnvironmentSettings
+refs: src/environment.rs, src/session_daemon/daemon.rs, src/session_daemon/mod.rs, src/tui/session.rs, src/config.rs, src/tui/command_line/commands.rs, EnvironmentOverride, SessionEnvironment, session_environment, resolve, choose, EnvironmentSettings
 ---
 
 A session's app must run inside its repository's devshell whatever started the daemon: a picker switch (`<leader>s`) or a restart after the daemon died has no shell inside that devshell to inherit from. So the daemon runs the app _inside_ the environment command rather than copying variables out of it: a process cannot enter a devshell after it started.
