@@ -4,6 +4,7 @@ use r3bl_tui::*;
 pub(crate) mod document;
 pub(crate) mod launch;
 pub(crate) mod layout;
+mod paint;
 pub(crate) mod queue;
 pub(crate) mod selection;
 pub(crate) mod state;
@@ -208,6 +209,28 @@ impl DiscussionComponent {
     }
 }
 
+impl DiscussionComponent {
+    /// Mirrors the reply of the turn running in window `window_id` from its handle, where
+    /// it lives, and answers whether one runs. Once the turn is over, its whole work log is
+    /// on screen again.
+    fn refresh_from_turn(state: &mut crate::tui::state::AppState, window_id: usize) -> bool {
+        let output = state.discussions.get(&window_id).and_then(|discussion| {
+            crate::tui::panes::discussion::launch::running_output(state, discussion)
+        });
+        if let Some(output) = &output
+            && let Some(discussion) = state.discussions.get_mut(&window_id)
+        {
+            let live = output.lock();
+            discussion.mirror(&live);
+        } else if let Some(discussion) = state.discussions.get_mut(&window_id)
+            && discussion.log_start != 0
+        {
+            discussion.log_start = 0;
+        }
+        output.is_some()
+    }
+}
+
 impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for DiscussionComponent {
     fn reset(&mut self) {}
 
@@ -378,7 +401,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
         has_focus: &mut HasFocus,
     ) -> CommonResult {
         use crate::tui::pane_manager::Window;
-        use crate::tui::selection::DocPart;
         use crate::tui::selection::SelPoint;
         use crate::tui::selection::TextSelection;
         throws!({
@@ -400,21 +422,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 has_focus.get_id() == Some(self.id) && global_data.state.panes_have_keyboard();
             let state = &mut global_data.state;
 
-            // A running turn's reply lives in its handle; mirror it when it changed.
-            let output = state.discussions.get(&window_id).and_then(|discussion| {
-                crate::tui::panes::discussion::launch::running_output(state, discussion)
-            });
-            if let Some(output) = &output
-                && let Some(discussion) = state.discussions.get_mut(&window_id)
-            {
-                let live = output.lock();
-                discussion.mirror(&live);
-            } else if let Some(discussion) = state.discussions.get_mut(&window_id)
-                && discussion.log_start != 0
-            {
-                // Once the turn is over, its whole work log is on screen again.
-                discussion.log_start = 0;
-            }
+            let running = Self::refresh_from_turn(state, window_id);
             let Some(discussion) = state.discussions.get(&window_id) else {
                 return Ok(());
             };
@@ -465,36 +473,21 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
                 }) if *selected == window => Some((*part, (*start.min(end), *start.max(end)))),
                 _ => None,
             };
-            let highlights = discussion
-                .node
-                .as_ref()
-                .and_then(|node| state.discussion_highlights.get(node));
-            // Each part carries either the selection in progress or the node's highlights,
-            // never both: a selection hides the highlights, as in the file preview. A
-            // selection is painted on the regular selection color with its foreground
-            // auto-contrasted, a highlight on the marker color with the markdown colors.
-            let marks_of = |part: Option<DocPart>| -> crate::tui::widgets::markdown::Marks<'_> {
-                use crate::tui::widgets::markdown::Marks;
-                match (part, selection.as_ref(), highlights) {
-                    (Some(part), Some((selected, range)), _) if *selected == part => Marks {
-                        ranges: std::slice::from_ref(range),
-                        bg: selection_bg,
-                        keep_fg: false,
-                    },
-                    (Some(part), None, Some(highlights)) => Marks {
-                        ranges: highlights.part(part),
-                        bg: marker,
-                        keep_fg: true,
-                    },
-                    _ => Marks::none(pane_bg),
-                }
+            let marks = crate::tui::panes::discussion::paint::PartMarks {
+                selection,
+                highlights: discussion
+                    .node
+                    .as_ref()
+                    .and_then(|node| state.discussion_highlights.get(node)),
+                selection_bg,
+                marker,
+                pane_bg,
             };
 
             let shown = crate::tui::panes::discussion::status::work_log_shown(
                 &state.conversations.read(),
                 discussion,
             );
-            let running = output.is_some();
             let Some(discussion) = state.discussions.get_mut(&window_id) else {
                 return Ok(());
             };
@@ -529,135 +522,56 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             };
 
             let mut render_ops = RenderOpIRVec::new();
-            let paint = |ops: &mut RenderOpIRVec,
-                         origin: VPPos,
-                         row: usize,
-                         spans: &[crate::tui::widgets::markdown::Span],
-                         (fg, bg): (crate::tui::theme::Color, crate::tui::theme::Color),
-                         marks: &crate::tui::widgets::markdown::Marks<'_>,
-                         width: usize| {
-                crate::tui::widgets::markdown::paint_row(
-                    ops,
-                    origin,
-                    row,
-                    spans,
-                    &crate::tui::widgets::markdown::RowColors { fg, bg },
-                    marks,
-                    width,
-                );
-            };
             for row in 0..total_rows {
-                paint(
+                crate::tui::widgets::markdown::paint_row(
                     &mut render_ops,
                     origin,
                     row,
                     &[],
-                    (text_fg, pane_bg),
+                    &crate::tui::widgets::markdown::RowColors {
+                        fg: text_fg,
+                        bg: pane_bg,
+                    },
                     &crate::tui::widgets::markdown::Marks::none(pane_bg),
                     pane_width,
                 );
             }
             let band_origin = origin + vp_width(bands.side as u16);
-            let cut_prompt = body_start > bands.prompt_rows;
-            for row in 0..bands.prompt_rows {
-                let Some(line) = doc.line(row) else {
-                    break;
-                };
-                let ellipsized;
-                let spans = if cut_prompt && row + 1 == bands.prompt_rows {
-                    let text: String = line.spans.iter().map(|span| span.text.as_str()).collect();
-                    // The ellipsis gets no source offset of its own, so a highlight running
-                    // past the cut does not paint it.
-                    ellipsized = [
-                        crate::tui::widgets::markdown::Span {
-                            src: line.spans.first().and_then(|span| span.src),
-                            ..crate::tui::widgets::markdown::Span::plain(
-                                crate::tui::widgets::text_layout::truncate(
-                                    &text,
-                                    text_width.saturating_sub(1),
-                                ),
-                                text_fg,
-                            )
-                        },
-                        crate::tui::widgets::markdown::Span::plain("…", text_fg),
-                    ];
-                    &ellipsized[..]
-                } else {
-                    &line.spans[..]
-                };
-                paint(
-                    &mut render_ops,
-                    band_origin,
-                    row,
-                    spans,
-                    (text_fg, prompt_bg),
-                    &marks_of(line.part),
-                    band_width,
-                );
-            }
-            for row_offset in 0..bands.body_rows {
-                let (spans, part, bg) = match doc.line(body_start + scroll + row_offset) {
-                    Some(line) => (&line.spans[..], line.part, line.bg.unwrap_or(pane_bg)),
-                    None => (&[][..], None, pane_bg),
-                };
-                paint(
-                    &mut render_ops,
-                    band_origin,
-                    bands.body_top + row_offset,
-                    spans,
-                    (text_fg, bg),
-                    &marks_of(part),
-                    band_width,
-                );
-            }
-            let cut_status = status_lines.len() > bands.status_rows;
-            for row in 0..bands.status_rows {
-                let (offset, line) = status_lines.get(row).copied().unwrap_or((0, ""));
-                let text = if cut_status && row + 1 == bands.status_rows {
-                    crate::tui::panes::discussion::layout::ellipsized(line, text_width)
-                } else {
-                    line.to_string()
-                };
-                let mut split = crate::tui::panes::discussion::status::alert_split(
-                    alert.as_ref(),
-                    offset,
-                    line,
-                )
-                .unwrap_or(text.len());
-                split = split.min(text.len());
-                while !text.is_char_boundary(split) {
-                    split -= 1;
-                }
-                let spans: Vec<_> = [(&text[..split], status_fg), (&text[split..], error_fg)]
-                    .into_iter()
-                    .filter(|(part, _)| !part.is_empty())
-                    .map(|(part, color)| crate::tui::widgets::markdown::Span::plain(part, color))
-                    .collect();
-                paint(
-                    &mut render_ops,
-                    band_origin,
-                    bands.status_top + row,
-                    &spans,
-                    (status_fg, pane_bg),
-                    &crate::tui::widgets::markdown::Marks::none(pane_bg),
-                    band_width,
-                );
-            }
+            crate::tui::panes::discussion::paint::paint_prompt(
+                &mut render_ops,
+                band_origin,
+                &bands,
+                doc,
+                body_start,
+                (text_fg, prompt_bg),
+                &marks,
+            );
+            crate::tui::panes::discussion::paint::paint_body(
+                &mut render_ops,
+                band_origin,
+                &bands,
+                doc,
+                body_start + scroll,
+                (text_fg, pane_bg),
+                &marks,
+            );
+            crate::tui::panes::discussion::paint::paint_status(
+                &mut render_ops,
+                band_origin,
+                &bands,
+                &status_lines,
+                alert.as_ref(),
+                (status_fg, error_fg, pane_bg),
+            );
 
             let mut input_ops = RenderOpIRVec::new();
             let input_origin = band_origin + vp_height(bands.input_top as u16);
-            let input_style = text_fg.on(input_bg);
-            for row_offset in 0..bands.input_rows {
-                input_ops += RenderOpCommon::MoveCursorPositionRelTo(
-                    input_origin,
-                    vp_col(0) + vp_row(row_offset as u16),
-                );
-                input_ops += RenderOpCommon::ApplyColors(Some(input_style));
-                input_ops += RenderOpIR::PaintTextWithAttributes(
-                    " ".repeat(band_width).into(),
-                    Some(input_style),
-                );
-            }
+            crate::tui::panes::discussion::paint::paint_input(
+                &mut input_ops,
+                input_origin,
+                &bands,
+                text_fg.on(input_bg),
+            );
 
             *state.pane_manager.scroll_mut(&window) = crate::tui::widgets::scrollbar::Scroll {
                 offset: scroll,

@@ -1,10 +1,10 @@
 ---
 title: The Discussion window's bands and padding
 summary: How a Discussion splits its rows: the fixed prompt, the scrolling body with its own scrollbar, the wrapped status, the input, and the padding geometry.
-refs: src/tui/panes/discussion/layout.rs, src/tui/panes/discussion/mod.rs, src/tui/widgets/padding.rs, src/tui/widgets/scrollbar.rs, src/tui/pane_component.rs, Bands, doc_row, scrollbar_track, body_start
+refs: src/tui/panes/discussion/layout.rs, src/tui/panes/discussion/paint.rs, src/tui/panes/discussion/mod.rs, src/tui/widgets/padding.rs, src/tui/widgets/scrollbar.rs, src/tui/pane_component.rs, Bands, PartMarks, doc_row, scrollbar_track, body_start
 ---
 
-A Discussion paints four bands, top to bottom: the **prompt**, fixed under the title bar; the **body** (thinking, work log, reply), the only band that scrolls; the **status line**; and the **input**. `layout.rs` computes them in `lay_out`, as a `Bands`.
+A Discussion paints four bands, top to bottom: the **prompt**, fixed under the title bar; the **body** (thinking, work log, reply), the only band that scrolls; the **status line**; and the **input**. `layout.rs` computes them in `lay_out`, as a `Bands`, and `paint.rs` holds one painter per band (`paint_prompt`, `paint_body`, `paint_status`, `paint_input`). The render mirrors a running turn's reply first (`refresh_from_turn`), lays the document out once and hands the same `Doc` and `PartMarks` (the selection in progress or the node's highlights, never both) to the painters.
 
 **Padding.** `padding` in `config.kdl` (`AppState::padding`) is the number of rows in each gap: under the prompt, above and below the status, and under the input down to the window edge. There is no gap above the prompt. The side and the gap come from `widgets::padding` (`side`, `top`), shared with the other padded windows; a gap is capped against the rows left after the input, so a small pane loses its padding first.
 
