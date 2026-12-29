@@ -38,7 +38,8 @@ cargo xtask update-themes                        # after touching themes/*.toml
   (`src/agent/fake_llm.rs`) and re-exec the test binary as the agent process
   (`as_agent` in `src/agent/child.rs`): no network or real model is involved.
 - Shared test helpers live in `src/util/test_support.rs` (`temp_repo`, `commit`,
-  `git`, …), `src/tui/test_support.rs` and `src/conversation/test_support.rs`.
+  `git`, …), `src/tui/test_support.rs`, `src/tui/widgets/test_support.rs` (the
+  readers of painted cells) and `src/conversation/test_support.rs`.
 
 ## Generated and embedded files
 

@@ -303,22 +303,17 @@ mod tests {
         paths: &[&str],
     ) -> (
         tempfile::TempDir,
+        camino::Utf8PathBuf,
         Arc<arc_swap::ArcSwap<Vec<Arc<LoadedFile>>>>,
     ) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let (tmp, dir) = crate::util::test_support::temp_root();
         let mut files = Vec::new();
         for name in paths {
-            let path = dir.path().join(name);
+            let path = dir.join(name);
             std::fs::write(&path, "old\n").expect("write");
-            files.push(
-                LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap()).expect("load"),
-            );
+            files.push(LoadedFile::load(path).expect("load"));
         }
-        (dir, Arc::new(arc_swap::ArcSwap::from_pointee(files)))
-    }
-
-    fn path_of(dir: &tempfile::TempDir, name: &str) -> camino::Utf8PathBuf {
-        camino::Utf8PathBuf::from_path_buf(dir.path().join(name)).expect("utf8 path")
+        (tmp, dir, Arc::new(arc_swap::ArcSwap::from_pointee(files)))
     }
 
     /// The whole point of the split: while a batch is being read, the file a window is showing
@@ -326,13 +321,13 @@ mod tests {
     /// order is what lets a frame paint one against the other.
     #[test]
     fn reading_publishes_nothing_until_the_swap() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("a.rs"), "a much longer new line\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("a.rs"), "a much longer new line\n").expect("write");
 
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "a.rs")],
+                modified: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -354,13 +349,13 @@ mod tests {
     /// that only fits the content being read. The old content is what a preview sees there.
     #[test]
     fn a_bound_taken_before_the_swap_still_slices_the_old_content() {
-        let (dir, files) = list(&["a.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs"]);
         // three bytes per character in the new content, one in the old
-        std::fs::write(dir.path().join("a.rs"), "— dash\n").expect("write");
+        std::fs::write(dir.join("a.rs"), "— dash\n").expect("write");
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "a.rs")],
+                modified: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -379,12 +374,12 @@ mod tests {
 
     #[test]
     fn swapping_in_replaces_the_content_and_answers_by_key() {
-        let (dir, files) = list(&["a.rs", "b.rs"]);
-        std::fs::write(dir.path().join("b.rs"), "new\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs", "b.rs"]);
+        std::fs::write(dir.join("b.rs"), "new\n").expect("write");
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "b.rs")],
+                modified: vec![dir.join("b.rs")],
                 ..Default::default()
             },
         );
@@ -399,11 +394,11 @@ mod tests {
     /// time, so the same batch cannot be applied twice.
     #[test]
     fn a_batch_is_published_once() {
-        let (dir, files) = list(&["a.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs"]);
         let changes = read(
             &files,
             &Batch {
-                removed: vec![path_of(&dir, "a.rs")],
+                removed: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -417,12 +412,12 @@ mod tests {
 
     #[test]
     fn a_created_file_appends_so_the_keys_before_it_keep_their_paths() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("z.rs"), "new\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("z.rs"), "new\n").expect("write");
         let changes = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "z.rs")],
+                created: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
@@ -431,8 +426,8 @@ mod tests {
 
         assert_eq!(touched.created, [FileKey(1)]);
         let snapshot = files.load();
-        assert_eq!(snapshot[0].path, path_of(&dir, "a.rs"));
-        assert_eq!(snapshot[1].path, path_of(&dir, "z.rs"));
+        assert_eq!(snapshot[0].path, dir.join("a.rs"));
+        assert_eq!(snapshot[1].path, dir.join("z.rs"));
         assert!(
             !snapshot[1]
                 .removed
@@ -442,14 +437,14 @@ mod tests {
 
     #[test]
     fn several_created_files_take_the_keys_after_the_list() {
-        let (dir, files) = list(&["a.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs"]);
         for name in ["y.rs", "z.rs"] {
-            std::fs::write(dir.path().join(name), "new\n").expect("write");
+            std::fs::write(dir.join(name), "new\n").expect("write");
         }
         let changes = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "y.rs"), path_of(&dir, "z.rs")],
+                created: vec![dir.join("y.rs"), dir.join("z.rs")],
                 ..Default::default()
             },
         );
@@ -460,11 +455,11 @@ mod tests {
 
     #[test]
     fn a_removed_file_is_marked_and_answered_by_its_key() {
-        let (dir, files) = list(&["a.rs", "b.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs", "b.rs"]);
         let changes = read(
             &files,
             &Batch {
-                removed: vec![path_of(&dir, "a.rs")],
+                removed: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -483,12 +478,12 @@ mod tests {
     /// than answering a key no window could show.
     #[test]
     fn a_path_the_list_does_not_hold_is_dropped() {
-        let (dir, files) = list(&["a.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs"]);
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "gone.rs")],
-                removed: vec![path_of(&dir, "gone.rs")],
+                modified: vec![dir.join("gone.rs")],
+                removed: vec![dir.join("gone.rs")],
                 ..Default::default()
             },
         );
@@ -503,12 +498,12 @@ mod tests {
     /// is a file git started tracking after the walk: it is added like a created one.
     #[test]
     fn an_edit_of_a_file_the_list_does_not_hold_appends_it() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("forced.rs"), "new\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("forced.rs"), "new\n").expect("write");
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "forced.rs")],
+                modified: vec![dir.join("forced.rs")],
                 ..Default::default()
             },
         );
@@ -517,7 +512,7 @@ mod tests {
 
         assert_eq!(touched.created, [FileKey(1)]);
         assert!(touched.modified.is_empty());
-        assert_eq!(files.load()[1].path, path_of(&dir, "forced.rs"));
+        assert_eq!(files.load()[1].path, dir.join("forced.rs"));
         assert_eq!(files.load()[1].data.read().content, "new\n");
     }
 
@@ -525,14 +520,14 @@ mod tests {
     /// its window, and nothing is appended for it.
     #[test]
     fn a_file_that_comes_back_keeps_its_key() {
-        let (dir, files) = list(&["a.rs"]);
-        files.store(Arc::new(vec![LoadedFile::stub(path_of(&dir, "a.rs"))]));
-        std::fs::write(dir.path().join("a.rs"), "back\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        files.store(Arc::new(vec![LoadedFile::stub(dir.join("a.rs"))]));
+        std::fs::write(dir.join("a.rs"), "back\n").expect("write");
 
         let changes = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "a.rs")],
+                created: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -552,19 +547,19 @@ mod tests {
     #[test]
     fn the_swap_drops_the_colors_of_the_old_content() {
         use crate::highlight::TokenKind;
-        let (dir, files) = list(&["a.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs"]);
         let old = crate::highlight::ColoredSpan {
             start: 0,
             end: 3,
             kind: TokenKind::Other,
         };
         *files.load()[0].colored_lines.lock() = vec![vec![old]];
-        std::fs::write(dir.path().join("a.rs"), "new\n").expect("write");
+        std::fs::write(dir.join("a.rs"), "new\n").expect("write");
 
         let changes = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "a.rs")],
+                modified: vec![dir.join("a.rs")],
                 ..Default::default()
             },
         );
@@ -579,20 +574,20 @@ mod tests {
     /// the second could name.
     #[test]
     fn an_edit_of_a_file_created_by_an_unpublished_batch_is_applied() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("z.rs"), "one\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("z.rs"), "one\n").expect("write");
         let created = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "z.rs")],
+                created: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
-        std::fs::write(dir.path().join("z.rs"), "two\n").expect("write");
+        std::fs::write(dir.join("z.rs"), "two\n").expect("write");
         let edited = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "z.rs")],
+                modified: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
@@ -605,20 +600,20 @@ mod tests {
     /// The same overlap with a deletion: the file must not outlive the batch that saw it go.
     #[test]
     fn a_file_created_and_then_removed_by_an_overlapping_batch_is_marked_removed() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("z.rs"), "one\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("z.rs"), "one\n").expect("write");
         let created = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "z.rs")],
+                created: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
-        std::fs::remove_file(dir.path().join("z.rs")).expect("remove");
+        std::fs::remove_file(dir.join("z.rs")).expect("remove");
         let removed = read(
             &files,
             &Batch {
-                removed: vec![path_of(&dir, "z.rs")],
+                removed: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
@@ -637,10 +632,10 @@ mod tests {
     /// first appended, since a key answers a path for the life of the list.
     #[test]
     fn a_path_created_by_two_overlapping_batches_is_appended_once() {
-        let (dir, files) = list(&["a.rs"]);
-        std::fs::write(dir.path().join("z.rs"), "one\n").expect("write");
+        let (_tmp, dir, files) = list(&["a.rs"]);
+        std::fs::write(dir.join("z.rs"), "one\n").expect("write");
         let batch = Batch {
-            created: vec![path_of(&dir, "z.rs")],
+            created: vec![dir.join("z.rs")],
             ..Default::default()
         };
         let first = read(&files, &batch);
@@ -649,7 +644,7 @@ mod tests {
         swap_in(&files, &first);
         assert_eq!(swap_in(&files, &second).created, [FileKey(1)]);
         assert_eq!(files.load().len(), 2);
-        assert_eq!(files.load()[1].path, path_of(&dir, "z.rs"));
+        assert_eq!(files.load()[1].path, dir.join("z.rs"));
     }
 
     /// The removed flag the read saw is not the one that decides: a file the list held as gone
@@ -657,23 +652,23 @@ mod tests {
     /// land on it rather than be dropped as an edit of a file that no longer exists.
     #[test]
     fn an_edit_of_a_file_brought_back_by_an_unpublished_batch_is_applied() {
-        let (dir, files) = list(&["a.rs", "z.rs"]);
+        let (_tmp, dir, files) = list(&["a.rs", "z.rs"]);
         files.load()[1]
             .removed
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        std::fs::write(dir.path().join("z.rs"), "one\n").expect("write");
+        std::fs::write(dir.join("z.rs"), "one\n").expect("write");
         let created = read(
             &files,
             &Batch {
-                created: vec![path_of(&dir, "z.rs")],
+                created: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );
-        std::fs::write(dir.path().join("z.rs"), "two\n").expect("write");
+        std::fs::write(dir.join("z.rs"), "two\n").expect("write");
         let edited = read(
             &files,
             &Batch {
-                modified: vec![path_of(&dir, "z.rs")],
+                modified: vec![dir.join("z.rs")],
                 ..Default::default()
             },
         );

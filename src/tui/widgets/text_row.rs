@@ -67,22 +67,16 @@ mod tests {
         ]
     }
 
-    fn painted(ops: &RenderOpIRVec) -> Vec<String> {
-        ops.iter()
-            .filter_map(|op| match op {
-                RenderOpIR::PaintTextWithAttributes(text, _) => Some(text.to_string()),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// A run that would cross the edge is cut there, and the runs after it are dropped.
     #[test]
     fn a_run_is_cut_where_the_row_ends() {
         let bg = color(9);
         let mut ops = RenderOpIRVec::new();
         paint_row(&mut ops, vp_col(0) + vp_row(0), 0, 4, bg.on(bg), &runs(bg));
-        assert_eq!(painted(&ops), ["    ", "ab", "cd"]);
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops),
+            ["    ", "ab", "cd"]
+        );
     }
 
     /// Runs start at the column they are given, and a run reaching the stop is cut there.
@@ -101,7 +95,10 @@ mod tests {
             })
             .collect();
         assert_eq!(columns, [6, 8]);
-        assert_eq!(painted(&ops), ["ab", "c"]);
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops),
+            ["ab", "c"]
+        );
     }
 
     /// A run that starts at the stop column or past it is not painted at all.
@@ -110,7 +107,10 @@ mod tests {
         let bg = color(9);
         let mut ops = RenderOpIRVec::new();
         paint_runs(&mut ops, vp_col(0) + vp_row(0), 0, 0, &runs(bg), 2);
-        assert_eq!(painted(&ops), ["ab"]);
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops),
+            ["ab"]
+        );
     }
 
     #[test]
@@ -118,6 +118,9 @@ mod tests {
         let bg = color(9);
         let mut ops = RenderOpIRVec::new();
         paint_row(&mut ops, vp_col(0) + vp_row(0), 0, 3, bg.on(bg), &[]);
-        assert_eq!(painted(&ops), ["   "]);
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops),
+            ["   "]
+        );
     }
 }

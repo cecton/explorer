@@ -1627,13 +1627,8 @@ mod panel_tests {
         let ops = render(&mut state, &mut tree, surface);
         let mut pipeline = render_pipeline!();
         pipeline.push(ZOrder::High, ops);
-        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(surface, PixelChar::Spacer));
-        pipeline.compose_render_ops_into_ofs_buf(
-            surface,
-            &mut ofs_buf,
-            &mut std::default::Default::default(),
-        );
-        let cell = |row: u16, col: usize| ofs_buf.get_row(vp_row(row)).unwrap()[col];
+        let screen = crate::tui::widgets::test_support::Screen::compose(&pipeline, surface);
+        let cell = |row: u16, col: usize| screen.0[row as usize][col];
         for (row, col) in [(5, 100), (0, 100), (19, 199), (5, 101)] {
             let PixelChar::PlainText {
                 display_char,

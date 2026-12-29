@@ -95,22 +95,12 @@ mod tests {
         let size = vp_width(20) + vp_height(5);
         let mut pipeline = render_pipeline!();
         render_top_bar(&mut pipeline, size, &state);
-        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(size, PixelChar::Spacer));
-        pipeline.compose_render_ops_into_ofs_buf(
-            size,
-            &mut ofs_buf,
-            &mut std::default::Default::default(),
+        let screen = crate::tui::widgets::test_support::Screen::compose(&pipeline, size);
+        assert_eq!(screen.text(0), "      /srv/app");
+        assert!(
+            (0..20).all(|col| screen.cell(0, col).is_some()),
+            "the bar paints its whole row"
         );
-        let row = ofs_buf.get_row(vp_row(0)).expect("the bar's row");
-        let text: String = row
-            .iter()
-            .map(|pixel| match pixel {
-                PixelChar::PlainText { display_char, .. } => *display_char,
-                _ => '?',
-            })
-            .collect();
-        assert_eq!(text, "      /srv/app      ");
-        let below = ofs_buf.get_row(vp_row(1)).expect("a row");
-        assert!(matches!(below[8], PixelChar::Spacer));
+        assert_eq!(screen.cell(1, 8), None);
     }
 }

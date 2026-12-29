@@ -2030,16 +2030,6 @@ mod paint_tests {
     use super::*;
     use crate::tui::theme::Color;
 
-    fn painted_text(ops: &RenderOpIRVec) -> Vec<String> {
-        ops.list
-            .iter()
-            .filter_map(|op| match op {
-                RenderOpIR::PaintTextWithAttributes(text, _) => Some(text.to_string()),
-                _ => None,
-            })
-            .collect()
-    }
-
     fn data(content: &str) -> crate::loader::FileData {
         let mut line_starts = vec![0usize];
         for (i, &byte) in content.as_bytes().iter().enumerate() {
@@ -2077,7 +2067,7 @@ mod paint_tests {
             );
             start = end;
         }
-        let text = painted_text(&ops).concat();
+        let text = crate::tui::widgets::test_support::painted_texts(&ops).concat();
         assert_eq!(text, "héllo wörld ünicode");
     }
 
@@ -2107,9 +2097,15 @@ mod paint_tests {
             Color::from_u8(0, 0, 0),
             Some(Color::from_u8(255, 255, 0)),
         );
-        assert_eq!(painted_text(&ops).concat(), "fn main() { target");
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).concat(),
+            "fn main() { target"
+        );
         // the match is one run, the plain text another
-        assert_eq!(painted_text(&ops).len(), 2);
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).len(),
+            2
+        );
     }
 
     #[test]
@@ -2151,7 +2147,10 @@ mod paint_tests {
             Color::from_u8(0, 0, 0),
             None,
         );
-        assert_eq!(painted_text(&ops).concat(), "—");
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).concat(),
+            "—"
+        );
 
         let mut ops = RenderOpIRVec::new();
         paint_line_segment(
@@ -2164,7 +2163,10 @@ mod paint_tests {
             Color::from_u8(0, 0, 0),
             None,
         );
-        assert_eq!(painted_text(&ops).concat(), "—");
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).concat(),
+            "—"
+        );
 
         // a search match, which paints its segment as one fixed-foreground run
         let mut ops = RenderOpIRVec::new();
@@ -2178,7 +2180,10 @@ mod paint_tests {
             Color::from_u8(0, 0, 0),
             Some(Color::from_u8(255, 255, 0)),
         );
-        assert_eq!(painted_text(&ops).concat(), "—");
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).concat(),
+            "—"
+        );
 
         // a syntax span whose offsets came from the server for an older content
         let spans = [vec![crate::highlight::ColoredSpan {
@@ -2197,7 +2202,10 @@ mod paint_tests {
             Color::from_u8(0, 0, 0),
             None,
         );
-        assert_eq!(painted_text(&ops).concat(), "—");
+        assert_eq!(
+            crate::tui::widgets::test_support::painted_texts(&ops).concat(),
+            "—"
+        );
     }
 }
 

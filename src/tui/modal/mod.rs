@@ -438,16 +438,8 @@ mod tests {
     /// Composes `pipeline` at `screen` and reads back one cell, `None` for a cell nothing
     /// painted over the empty buffer.
     fn painted(screen: VPSize, pipeline: RenderPipeline, row: u16, col: u16) -> Option<PixelChar> {
-        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(screen, PixelChar::Spacer));
-        pipeline.compose_render_ops_into_ofs_buf(
-            screen,
-            &mut ofs_buf,
-            &mut std::default::Default::default(),
-        );
-        ofs_buf
-            .get_row(vp_row(row))
-            .map(|line| line[col as usize])
-            .filter(|pixel| !matches!(pixel, PixelChar::Spacer))
+        crate::tui::widgets::test_support::Screen::compose(&pipeline, screen)
+            .cell(row as usize, col as usize)
     }
 
     fn char_at(screen: VPSize, pipeline: RenderPipeline, row: u16, col: u16) -> Option<char> {

@@ -250,7 +250,7 @@ pub fn file_key_for_path(files: &[Arc<LoadedFile>], path: &camino::Utf8Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_support::temp_root;
+    use crate::util::test_support::{git, init_repo, temp_root};
 
     fn fd(content: &str) -> FileData {
         FileData {
@@ -408,24 +408,12 @@ mod tests {
 
     #[test]
     fn find_git_root_discovers_a_linked_worktree() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let root =
-            camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8 temp dir");
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(args)
-                .output()
-                .expect("run git");
-            assert!(out.status.success(), "git {args:?} failed");
-        };
-        git(&["init", "-q", "-b", "main", "main"]);
-        git(&["-C", "main", "config", "user.name", "test"]);
-        git(&["-C", "main", "config", "user.email", "t@example.com"]);
-        git(&["-C", "main", "commit", "-q", "--allow-empty", "-m", "init"]);
-        git(&[
-            "-C", "main", "worktree", "add", "-q", "../wt", "-b", "topic",
-        ]);
+        let (_tmp, root) = temp_root();
+        let main = root.join("main");
+        std::fs::create_dir(&main).expect("main dir");
+        init_repo(&main);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "../wt", "-b", "topic"]);
 
         let worktree = root.join("wt");
         assert!(

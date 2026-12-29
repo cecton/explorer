@@ -114,27 +114,7 @@ mod tests {
             BoxColors::in_overlay(&HelixTheme::bundled_default()),
         );
         let screen = vp_width(width as u16) + vp_height(3);
-        let mut pipeline = render_pipeline!();
-        pipeline.push(ZOrder::High, ops);
-        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(screen, PixelChar::Spacer));
-        pipeline.compose_render_ops_into_ofs_buf(
-            screen,
-            &mut ofs_buf,
-            &mut std::default::Default::default(),
-        );
-        (0..3u16)
-            .map(|row| {
-                ofs_buf
-                    .get_row(vp_row(row))
-                    .expect("a painted row")
-                    .iter()
-                    .map(|pixel| match pixel {
-                        PixelChar::PlainText { display_char, .. } => *display_char,
-                        _ => ' ',
-                    })
-                    .collect()
-            })
-            .collect()
+        crate::tui::widgets::test_support::Screen::of_ops(ops, screen).texts()
     }
 
     #[test]

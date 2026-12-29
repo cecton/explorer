@@ -503,26 +503,9 @@ mod tests {
     use crate::tui::modal::conversation_tree::test_support::todos_with;
     use crate::tui::state::AppState;
 
+    use crate::tui::widgets::test_support::Screen;
+
     type Data = GlobalData<AppState, crate::signal::AppSignal>;
-
-    struct Screen(Vec<Vec<PixelChar>>);
-
-    impl Screen {
-        fn text(&self, row: usize) -> String {
-            let line: String = self.0[row]
-                .iter()
-                .map(|pixel| match pixel {
-                    PixelChar::PlainText { display_char, .. } => *display_char,
-                    _ => ' ',
-                })
-                .collect();
-            line.trim_end().to_string()
-        }
-
-        fn texts(&self) -> Vec<String> {
-            (0..self.0.len()).map(|row| self.text(row)).collect()
-        }
-    }
 
     fn data_over(store: crate::todo::TodoStore, rows: usize) -> Data {
         use crate::tui::modal::conversation_tree::state::TreeMode;
@@ -542,19 +525,7 @@ mod tests {
         let size = vp_width(cols) + vp_height(rows);
         let surface = data.state.theme.ui.background;
         let ops = component.render_todo_pane(&mut data.state, vp_col(0) + vp_row(0), size, surface);
-        let mut pipeline = render_pipeline!();
-        pipeline.push(ZOrder::Normal, ops);
-        let mut ofs_buf = OfsBuf::new(Flat2DArray::new_empty(size, PixelChar::Spacer));
-        pipeline.compose_render_ops_into_ofs_buf(
-            size,
-            &mut ofs_buf,
-            &mut std::default::Default::default(),
-        );
-        Screen(
-            (0..rows)
-                .map(|row| ofs_buf.get_row(vp_row(row)).unwrap().to_vec())
-                .collect(),
-        )
+        Screen::of_ops(ops, size)
     }
 
     #[test]
