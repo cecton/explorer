@@ -283,9 +283,7 @@ pub fn report_usage(
 
 /// Starts the turn of a node already on disk; its outcome is `AppSignal::TurnFinished`.
 pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHandle {
-    use crate::agent::Mode;
     use crate::agent::turn::live::LiveTurn;
-    use crate::agent::workspace::Sandbox;
     use crate::conversation::NodeStatus;
     use crate::signal::AppSignal;
     let todos_tx = main_tx.clone();
@@ -320,118 +318,25 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
     let body_sent = Arc::clone(&outcome_sent);
     let body = tokio::spawn(async move {
         let mut recorder = live::Recorder::new(Arc::clone(&live), request.node_dir.clone());
-        // Dropped however the preparation ends, a panic inside it included: the claim the
-        // turn was admitted with must not hold the repository once nothing walks it.
-        let preparing = CopyMade {
-            copied: (claim == Claim::Copy).then(|| Arc::clone(&copied)),
-            main_tx: main_tx.clone(),
-        };
-        let (workspace, prepared) = match prepare_workspace(&request, &mut recorder).await {
-            Ok(workspace) => (workspace, Ok(())),
-            Err(reason) => (None, Err(reason)),
-        };
-        drop(preparing);
-        let (workspace, sandbox) = match workspace {
-            Some(workspace) => {
-                let (root, node) = (request.root.clone(), request.node.as_str().to_string());
-                // A panic re-raised here is the body's, which `report_panic` reports.
-                match tokio::task::spawn_blocking(move || {
-                    let sandbox = workspace.sandbox(&root, &node);
-                    (Some(workspace), sandbox)
-                })
-                .await
-                {
-                    Ok(pair) => pair,
-                    Err(error) => std::panic::resume_unwind(error.into_panic()),
-                }
-            }
-            // A commit turn's commits must land in the repository itself, so it gets no copy.
-            None if request.mode == Mode::Commit && request.compact.is_none() => {
-                let (root, node) = (request.root.clone(), request.node.as_str().to_string());
-                match tokio::task::spawn_blocking(move || Sandbox::in_place(&root, &node)).await {
-                    Ok(sandbox) => (None, sandbox),
-                    Err(error) => std::panic::resume_unwind(error.into_panic()),
-                }
-            }
-            None => (None, None),
-        };
-        let in_place = workspace
-            .as_ref()
-            .and_then(|workspace| workspace.in_place_reason())
-            .map(str::to_string);
+        let (workspace, sandbox, prepared) =
+            prepare(&request, &mut recorder, claim, &copied, &main_tx).await;
         let result = match prepared {
             Ok(()) => run(&request, sandbox.as_ref(), &mut recorder, cancel_rx.clone()).await,
             Err(reason) => Err(reason),
         };
         // However the run ended, a turn cancelled while it ran is cancelled.
         let cancelled = *cancel_rx.borrow();
-        let (mut status, mut error) = match result {
-            _ if cancelled => (NodeStatus::Cancelled, None),
-            Ok(()) => (NodeStatus::Done, None),
-            Err(error) => (NodeStatus::Failed, Some(with_compact_hint(error))),
-        };
-        recorder.flush_reply();
-        // Committed before HEAD is read, so the update's entries count as the turn's own.
-        if request.update {
-            let root = request.root.clone();
-            let committed =
-                tokio::task::spawn_blocking(move || close::commit_staged_knowledge(&root))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()));
-            match committed {
-                // A run that failed on its own keeps the reason it failed for.
-                Err(failure) if status == NodeStatus::Done => {
-                    status = NodeStatus::Failed;
-                    error = Some(failure);
-                }
-                Err(failure) => tracing::warn!("{}: {failure}", request.node.as_str()),
-                Ok(()) => {}
-            }
-        }
-        // Only a commit turn moves HEAD, and only one runs at a time: a feedback turn records
-        // the HEAD it read, so a commit landing beside it is not mistaken for its own.
-        let head_after = match request.mode {
-            Mode::Commit => request.repo.as_ref().and_then(crate::git::log::head_id),
-            Mode::Feedback => request.head.clone(),
-        };
-        // Whatever a turn left uncommitted is discarded, however it ended.
-        let (commits, reset) = close::close(&request, head_after.clone(), workspace.as_ref()).await;
-        if let Some(workspace) = workspace {
-            workspace.release();
-        }
-        if let Some(sandbox) = sandbox {
-            sandbox.release();
-        }
-        // A turn cut short before it said anything has nothing to show and nothing to
-        // build on: it fails. One with a reply or commits stays cancelled, part of the
-        // discussion.
-        if status == NodeStatus::Cancelled {
-            (status, error) = crate::conversation::metadata::cut_short_outcome(
-                &recorder.live.lock().reply,
-                &commits,
-            );
-        }
-        let (tokens_in, cached_in, session_id, reported_usage) = {
-            let live = live.lock();
-            (
-                live.tokens_in,
-                live.cached_in,
-                live.session_id.clone(),
-                live.usage.clone(),
-            )
-        };
-        let outcome = crate::conversation::metadata::TurnOutcome {
-            status,
-            error,
-            secs: handle.started.elapsed().as_secs(),
-            head_after: head_after.clone(),
-            tokens_in,
-            cached_in,
-            commits: commits.clone(),
-            reset,
-            session_id,
-            in_place,
-        };
+        let outcome = finish(
+            &request,
+            &mut recorder,
+            result,
+            cancelled,
+            workspace,
+            sandbox,
+            handle.started,
+        )
+        .await;
+        let (status, commits) = (outcome.status, outcome.commits.clone());
         body_sent.store(true, Ordering::SeqCst);
         crate::signal::send(
             &main_tx,
@@ -440,6 +345,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
                 outcome,
             },
         );
+        let reported_usage = live.lock().usage.clone();
         report_usage(request.endpoint.clone(), reported_usage, main_tx.clone());
         let reply_blank = recorder.live.lock().reply.trim().is_empty();
         if (status == NodeStatus::Done || !reply_blank || !commits.is_empty())
@@ -450,7 +356,7 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
                 &request.node_dir,
                 &request.session,
                 &request.root,
-                commits.clone(),
+                commits,
                 backend,
                 &main_tx,
             )
@@ -466,6 +372,134 @@ pub fn spawn(mut request: TurnRequest, main_tx: crate::signal::MainTx) -> TurnHa
     ));
 
     handle
+}
+
+/// Runs `f` on the blocking pool; a panic in it is re-raised here, so the turn's body
+/// panics and `report_panic` reports it.
+async fn blocking_or_resume<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// The workspace and sandbox the turn runs in, and whether its workspace could be made.
+async fn prepare(
+    request: &TurnRequest,
+    recorder: &mut live::Recorder,
+    claim: Claim,
+    copied: &Arc<AtomicBool>,
+    main_tx: &crate::signal::MainTx,
+) -> (
+    Option<crate::agent::workspace::Workspace>,
+    Option<crate::agent::workspace::Sandbox>,
+    Result<(), String>,
+) {
+    use crate::agent::Mode;
+    use crate::agent::workspace::Sandbox;
+    // Dropped however the preparation ends, a panic inside it included: the claim the
+    // turn was admitted with must not hold the repository once nothing walks it.
+    let preparing = CopyMade {
+        copied: (claim == Claim::Copy).then(|| Arc::clone(copied)),
+        main_tx: main_tx.clone(),
+    };
+    let (workspace, prepared) = match prepare_workspace(request, recorder).await {
+        Ok(workspace) => (workspace, Ok(())),
+        Err(reason) => (None, Err(reason)),
+    };
+    drop(preparing);
+    let (root, node) = (request.root.clone(), request.node.as_str().to_string());
+    let (workspace, sandbox) = match workspace {
+        Some(workspace) => {
+            blocking_or_resume(move || {
+                let sandbox = workspace.sandbox(&root, &node);
+                (Some(workspace), sandbox)
+            })
+            .await
+        }
+        // A commit turn's commits must land in the repository itself, so it gets no copy.
+        None if request.mode == Mode::Commit && request.compact.is_none() => (
+            None,
+            blocking_or_resume(move || Sandbox::in_place(&root, &node)).await,
+        ),
+        None => (None, None),
+    };
+    (workspace, sandbox, prepared)
+}
+
+/// Closes a turn whose run returned `result`: commits an update's knowledge, resets what
+/// it left, releases its workspace and sandbox, and says how it ended.
+async fn finish(
+    request: &TurnRequest,
+    recorder: &mut live::Recorder,
+    result: Result<(), String>,
+    cancelled: bool,
+    workspace: Option<crate::agent::workspace::Workspace>,
+    sandbox: Option<crate::agent::workspace::Sandbox>,
+    started: Instant,
+) -> crate::conversation::metadata::TurnOutcome {
+    use crate::agent::Mode;
+    use crate::conversation::NodeStatus;
+    let in_place = workspace
+        .as_ref()
+        .and_then(|workspace| workspace.in_place_reason())
+        .map(str::to_string);
+    let (mut status, mut error) = match result {
+        _ if cancelled => (NodeStatus::Cancelled, None),
+        Ok(()) => (NodeStatus::Done, None),
+        Err(error) => (NodeStatus::Failed, Some(with_compact_hint(error))),
+    };
+    recorder.flush_reply();
+    // Committed before HEAD is read, so the update's entries count as the turn's own.
+    if request.update {
+        let root = request.root.clone();
+        let committed = tokio::task::spawn_blocking(move || close::commit_staged_knowledge(&root))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match committed {
+            // A run that failed on its own keeps the reason it failed for.
+            Err(failure) if status == NodeStatus::Done => {
+                status = NodeStatus::Failed;
+                error = Some(failure);
+            }
+            Err(failure) => tracing::warn!("{}: {failure}", request.node.as_str()),
+            Ok(()) => {}
+        }
+    }
+    // Only a commit turn moves HEAD, and only one runs at a time: a feedback turn records
+    // the HEAD it read, so a commit landing beside it is not mistaken for its own.
+    let head_after = match request.mode {
+        Mode::Commit => request.repo.as_ref().and_then(crate::git::log::head_id),
+        Mode::Feedback => request.head.clone(),
+    };
+    // Whatever a turn left uncommitted is discarded, however it ended.
+    let (commits, reset) = close::close(request, head_after.clone(), workspace.as_ref()).await;
+    if let Some(workspace) = workspace {
+        workspace.release();
+    }
+    if let Some(sandbox) = sandbox {
+        sandbox.release();
+    }
+    // A turn cut short before it said anything has nothing to show and nothing to
+    // build on: it fails. One with a reply or commits stays cancelled, part of the
+    // discussion.
+    if status == NodeStatus::Cancelled {
+        (status, error) =
+            crate::conversation::metadata::cut_short_outcome(&recorder.live.lock().reply, &commits);
+    }
+    let live = recorder.live.lock();
+    crate::conversation::metadata::TurnOutcome {
+        status,
+        error,
+        secs: started.elapsed().as_secs(),
+        head_after,
+        tokens_in: live.tokens_in,
+        cached_in: live.cached_in,
+        commits,
+        reset,
+        session_id: live.session_id.clone(),
+        in_place,
+    }
 }
 
 /// Ends a turn whose task panicked, unless its outcome was already sent.
@@ -548,6 +582,34 @@ async fn prepare_workspace(
     Ok(Some(Workspace::InPlace { reason }))
 }
 
+/// What both backends build their prompts from.
+struct Prompts {
+    in_copy: bool,
+    /// The user's own prompt additions for the turn's mode.
+    extra: Option<String>,
+}
+
+/// The socket a run's tools reach the turn through, for the tools only the turn can run.
+fn turn_socket(
+    request: &TurnRequest,
+) -> Result<crate::agent::privileged::PrivilegedSocket, String> {
+    use crate::agent::privileged::PrivilegedSocket;
+    use crate::agent::tools::ToolContext;
+    // The tools it serves read neither the node's directory nor MCP servers.
+    PrivilegedSocket::start(ToolContext {
+        root: request.root.clone(),
+        tree: Arc::clone(&request.tree),
+        node: request.node.clone(),
+        node_dir: None,
+        background: Arc::default(),
+        mcp: Default::default(),
+        privileged: None,
+        todo: request.todos.clone(),
+        ui: request.ui.clone(),
+        knowledge: knowledge_of(request.mode),
+    })
+}
+
 /// Runs the backend; cancelled, it returns early and the caller reads the cancel as the outcome.
 async fn run(
     request: &TurnRequest,
@@ -560,22 +622,33 @@ async fn run(
         mcp = request.mcp.snapshot() => mcp,
         _ = cancel.wait_for(|cancelled| *cancelled) => return Ok(()),
     };
+    let prompts = Prompts {
+        // Not `sandbox.is_some()`: a turn in place is sandboxed too, but its changes land
+        // in the repository and are reset there, which is what its feedback note must say.
+        in_copy: sandbox.is_some_and(|sandbox| sandbox.workspace.is_some()),
+        // Read once: the system prompt and the sub-agents' prompts share it, and a config
+        // edited between two reads would give the parent and its sub-agents different rules.
+        extra: request
+            .system_prompt
+            .then(|| crate::agent::fragments::block(request.mode))
+            .flatten(),
+    };
     match &request.backend {
         Backend::OpenAi(target) => {
-            run_own_loop(
+            run_own_loop(request, sandbox, &mcp, target, prompts, recorder, cancel).await
+        }
+        Backend::ClaudeCode(target) => {
+            // `run_claude_code` stops the CLI's group itself when cancelled.
+            run_claude_code(
                 request,
                 sandbox,
                 &mcp,
                 target,
-                &request.spec,
+                prompts,
                 recorder,
-                cancel,
+                &mut cancel,
             )
             .await
-        }
-        Backend::ClaudeCode(target) => {
-            // `run_claude_code` stops the CLI's group itself when cancelled.
-            run_claude_code(request, sandbox, &mcp, target, recorder, &mut cancel).await
         }
     }
 }
@@ -609,36 +682,17 @@ async fn run_claude_code(
     sandbox: Option<&crate::agent::workspace::Sandbox>,
     mcp: &crate::agent::mcp::McpTools,
     target: &crate::agent::claude_code::ClaudeTarget,
+    prompts: Prompts,
     recorder: &mut live::Recorder,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let Prompts { in_copy, extra } = prompts;
     use crate::agent::Message;
     use crate::agent::Mode;
     use crate::agent::claude_code::Run;
-    use crate::agent::mcp::McpTools;
-    use crate::agent::privileged::PrivilegedSocket;
-    use crate::agent::tools::ToolContext;
     // Open until the run is over: the CLI's tool server asks it for the conversation.
-    let socket = PrivilegedSocket::start(ToolContext {
-        root: request.root.clone(),
-        tree: Arc::clone(&request.tree),
-        node: request.node.clone(),
-        node_dir: None,
-        background: Arc::default(),
-        mcp: McpTools::default(),
-        privileged: None,
-        todo: request.todos.clone(),
-        ui: request.ui.clone(),
-        knowledge: knowledge_of(request.mode),
-    })?;
+    let socket = turn_socket(request)?;
     let socket_path = socket.path();
-    // Not `sandbox.is_some()`: a turn in place is sandboxed too, but its changes land in the
-    // repository and are reset there, which is what its feedback note must say.
-    let in_copy = sandbox.is_some_and(|sandbox| sandbox.workspace.is_some());
-    let extra = request
-        .system_prompt
-        .then(|| crate::agent::fragments::block(request.mode))
-        .flatten();
     let (system, message) = {
         let request = request.clone();
         tokio::task::spawn_blocking(move || {
@@ -703,26 +757,17 @@ async fn run_own_loop(
     sandbox: Option<&crate::agent::workspace::Sandbox>,
     mcp: &crate::agent::mcp::McpTools,
     target: &crate::agent::llm::LlmTarget,
-    spec: &crate::model_spec::ModelSpec,
+    prompts: Prompts,
     recorder: &mut live::Recorder,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let Prompts { in_copy, extra } = prompts;
     use crate::agent::Message;
     use crate::agent::Mode;
     use crate::agent::context::Feedback;
     use crate::agent::driver::Closing;
     use crate::agent::privileged::PrivilegedSocket;
-    use crate::agent::tools::ToolContext;
     use crate::agent::wire::Start;
-    // Not `sandbox.is_some()`: a turn in place is sandboxed too, but its changes land in the
-    // repository and are reset there, which is what its feedback note must say.
-    let in_copy = sandbox.is_some_and(|sandbox| sandbox.workspace.is_some());
-    // Read once: the system prompt and the sub-agents' prompts share it, and a config
-    // edited between two reads would give the parent and its sub-agents different rules.
-    let extra = request
-        .system_prompt
-        .then(|| crate::agent::fragments::block(request.mode))
-        .flatten();
     let (system, messages) = {
         let request = request.clone();
         let extra = extra.clone();
@@ -751,18 +796,7 @@ async fn run_own_loop(
     let socket = if compact {
         None
     } else {
-        Some(PrivilegedSocket::start(ToolContext {
-            root: request.root.clone(),
-            tree: Arc::clone(&request.tree),
-            node: request.node.clone(),
-            node_dir: Some(request.node_dir.clone()),
-            background: Arc::default(),
-            mcp: mcp.clone(),
-            privileged: None,
-            todo: request.todos.clone(),
-            ui: request.ui.clone(),
-            knowledge: knowledge_of(request.mode),
-        })?)
+        Some(turn_socket(request)?)
     };
     let start = Start {
         target: target.clone(),
@@ -777,7 +811,7 @@ async fn run_own_loop(
         agents: (!compact).then(|| {
             crate::agent::subagent::agents(
                 &request.agent,
-                spec,
+                &request.spec,
                 target,
                 &request.date,
                 Feedback::of(request.mode, in_copy),
