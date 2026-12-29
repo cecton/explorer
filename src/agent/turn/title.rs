@@ -122,8 +122,8 @@ pub async fn retitle(
     title_and_summarize(node, node_dir, session, backend, &input, main_tx).await;
 }
 
-/// Replaces `title.md` and `summary.md` of a finished node with what the model makes of
-/// its turn.
+/// Replaces `title.md` of a finished node with what the model makes of its turn, and
+/// `summary.md` when the model gave a summary; an empty one keeps the old file.
 async fn title_and_summarize(
     node: &crate::conversation::NodeId,
     node_dir: &camino::Utf8Path,
@@ -150,23 +150,17 @@ async fn title_and_summarize(
     if let Err(e) = crate::conversation::files::write_title(node_dir, &title) {
         tracing::warn!("failed to write the title of {node_dir}: {e}");
     }
-    crate::signal::send(
-        main_tx,
-        AppSignal::NodeTitleReady {
-            node: node.clone(),
-            title,
-        },
-    );
-    if summary.is_empty() {
-        return;
-    }
-    if let Err(e) = crate::conversation::files::write_summary(node_dir, &summary) {
+    let summary = (!summary.is_empty()).then_some(summary);
+    if let Some(summary) = &summary
+        && let Err(e) = crate::conversation::files::write_summary(node_dir, summary)
+    {
         tracing::warn!("failed to write the summary of {node_dir}: {e}");
     }
     crate::signal::send(
         main_tx,
-        AppSignal::NodeSummaryReady {
+        AppSignal::NodeDescribed {
             node: node.clone(),
+            title,
             summary,
         },
     );

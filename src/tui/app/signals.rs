@@ -232,17 +232,19 @@ pub(super) fn handle(
                     global_data.main_thread_channel_sender.clone(),
                 );
             }
-            AppSignal::NodeTitleReady { node, title } => {
-                state.conversations.write().set_title(node, title.clone());
+            AppSignal::NodeDescribed {
+                node,
+                title,
+                summary,
+            } => {
+                let mut conversations = state.conversations.write();
+                conversations.set_title(node, title.clone());
+                if let Some(summary) = summary {
+                    conversations.set_summary(node, summary.clone());
+                }
             }
             AppSignal::NodeRetitleEnded { node } => {
                 state.tree_view.retitling.remove(node);
-            }
-            AppSignal::NodeSummaryReady { node, summary } => {
-                state
-                    .conversations
-                    .write()
-                    .set_summary(node, summary.clone());
             }
             AppSignal::RepoStatusLoaded(result) => {
                 // Errors are transient (e.g. a momentary git-lock during a commit);

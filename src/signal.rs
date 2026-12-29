@@ -164,19 +164,16 @@ pub enum AppSignal {
         body_hash: String,
         answer: Option<(String, String)>,
     },
-    /// `title.md` of `node` was written.
-    NodeTitleReady {
+    /// `title.md` of `node` and, unless `summary` is `None`, its `summary.md`: sent after
+    /// both writes, a failed one being only logged.
+    NodeDescribed {
         node: crate::conversation::NodeId,
         title: String,
+        summary: Option<String>,
     },
     /// The new attempt at the title and summary of `node` ended, whatever its outcome.
     NodeRetitleEnded {
         node: crate::conversation::NodeId,
-    },
-    /// `summary.md` of `node` was written.
-    NodeSummaryReady {
-        node: crate::conversation::NodeId,
-        summary: String,
     },
     /// Prompt and reply of `node`, read from disk for discussion window `window_id`.
     NodeContentLoaded {
