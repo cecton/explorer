@@ -1,5 +1,4 @@
 use std::env;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -92,8 +91,21 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
-    pub fn load(path: PathBuf) -> Option<Arc<Self>> {
-        let path = camino::Utf8PathBuf::from_path_buf(path).ok()?;
+    pub fn stub(path: camino::Utf8PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            data: parking_lot::RwLock::new(FileData {
+                content: String::new(),
+                line_starts: vec![0],
+                revision: 0,
+            }),
+            colored_lines: parking_lot::Mutex::new(vec![]),
+            removed: AtomicBool::new(true),
+            needs_full_load: AtomicBool::new(false),
+        })
+    }
+
+    pub fn load(path: camino::Utf8PathBuf) -> Option<Arc<Self>> {
         let data = read_file_data(&path)?;
         Some(Self::from_data(path, data))
     }
@@ -172,10 +184,7 @@ pub fn load_repo(root: &camino::Utf8Path) -> Vec<Arc<LoadedFile>> {
             Vec::new()
         }
     };
-    paths
-        .into_par_iter()
-        .filter_map(|path| LoadedFile::load(path.into_std_path_buf()))
-        .collect()
+    paths.into_par_iter().filter_map(LoadedFile::load).collect()
 }
 
 fn compute_line_starts(content: &str) -> Vec<usize> {
@@ -191,7 +200,7 @@ fn compute_line_starts(content: &str) -> Vec<usize> {
     line_starts
 }
 
-pub fn find_git_root() -> PathBuf {
+pub fn find_git_root() -> camino::Utf8PathBuf {
     let start = env::current_dir().expect("cannot get current directory");
     let start = camino::Utf8PathBuf::from_path_buf(start).expect("current directory is not UTF-8");
     // The home directory is the session picker's launcher, which needs no repository.
@@ -201,8 +210,14 @@ pub fn find_git_root() -> PathBuf {
                 .is_home(&start)
                 .then_some(start)
         })
-        .map(camino::Utf8PathBuf::into_std_path_buf)
         .unwrap_or_else(|| panic!("no git repository found (no {GIT_DIR} in any parent)"))
+}
+
+/// The repository root above the current directory, for a subcommand that has to report a
+/// missing repository rather than panic on it.
+pub fn git_root_of_cwd() -> Option<camino::Utf8PathBuf> {
+    let cwd = env::current_dir().ok()?;
+    find_git_root_from(&camino::Utf8PathBuf::from_path_buf(cwd).ok()?)
 }
 
 /// The repository root above `start`, or `None` when there is no `.git` in any parent.
@@ -230,22 +245,6 @@ pub fn path_for_file_key(files: &[Arc<LoadedFile>], key: FileKey) -> Option<&cam
 
 pub fn file_key_for_path(files: &[Arc<LoadedFile>], path: &camino::Utf8Path) -> Option<FileKey> {
     files.iter().position(|f| f.path == path).map(FileKey)
-}
-
-impl LoadedFile {
-    pub fn stub(path: camino::Utf8PathBuf) -> Arc<Self> {
-        Arc::new(Self {
-            path,
-            data: parking_lot::RwLock::new(FileData {
-                content: String::new(),
-                line_starts: vec![0],
-                revision: 0,
-            }),
-            colored_lines: parking_lot::Mutex::new(vec![]),
-            removed: AtomicBool::new(true),
-            needs_full_load: AtomicBool::new(false),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -383,7 +382,7 @@ mod tests {
 
     #[test]
     fn path_for_file_key_returns_path() {
-        let file = LoadedFile::load(PathBuf::from("src/loader.rs"))
+        let file = LoadedFile::load(camino::Utf8PathBuf::from("src/loader.rs"))
             .expect("loader.rs exists and is UTF-8");
         let files = vec![file];
         let key = FileKey(0);
@@ -393,7 +392,7 @@ mod tests {
 
     #[test]
     fn file_key_for_path_finds_matching_file() {
-        let file = LoadedFile::load(PathBuf::from("src/loader.rs"))
+        let file = LoadedFile::load(camino::Utf8PathBuf::from("src/loader.rs"))
             .expect("loader.rs exists and is UTF-8");
         let files = vec![file];
         let path = path_for_file_key(&files, FileKey(0)).unwrap();

@@ -399,7 +399,7 @@ mod tests {
         std::fs::write(root.join("other.rs"), "").unwrap();
         let files = ["flake.nix", "other.rs"]
             .iter()
-            .map(|name| crate::loader::LoadedFile::load(root.join(name).into_std_path_buf()))
+            .map(|name| crate::loader::LoadedFile::load(root.join(name)))
             .collect::<Option<Vec<_>>>()
             .unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(files, root.clone());

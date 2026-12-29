@@ -308,7 +308,7 @@ mod tests {
         let (_dir, root) = crate::util::test_support::temp_root();
         let path = root.join("a.md");
         std::fs::write(path.as_std_path(), "alpha beta").expect("write");
-        let file = crate::loader::LoadedFile::load(path.clone().into_std_path_buf()).expect("load");
+        let file = crate::loader::LoadedFile::load(path.clone()).expect("load");
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
         state.preview_mut(key).highlights.text = vec![mark("alpha beta", "beta")];

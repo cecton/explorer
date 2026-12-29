@@ -310,7 +310,9 @@ mod tests {
         for name in paths {
             let path = dir.path().join(name);
             std::fs::write(&path, "old\n").expect("write");
-            files.push(LoadedFile::load(path).expect("load"));
+            files.push(
+                LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap()).expect("load"),
+            );
         }
         (dir, Arc::new(arc_swap::ArcSwap::from_pointee(files)))
     }

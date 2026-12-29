@@ -187,7 +187,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt");
         std::fs::write(&path, content).unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let state =
             AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
         text_of(

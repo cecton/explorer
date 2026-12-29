@@ -73,14 +73,6 @@ fn fmt_md(root: &camino::Utf8Path, paths: &[camino::Utf8PathBuf]) -> i32 {
     }
 }
 
-/// The repository root above the current directory, for the subcommand that has to report
-/// a missing repository rather than panic on it.
-fn resolve_git_root() -> Option<camino::Utf8PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    let cwd = camino::Utf8PathBuf::from_path_buf(cwd).ok()?;
-    loader::find_git_root_from(&cwd)
-}
-
 fn main() {
     util::process::remember_exe();
     cli::mark_nested();
@@ -137,7 +129,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     // Before the root lookup below, which panics outside a repository: a server started
     // from one must say so instead of dying on a client that cannot see why.
     if let Some(serve) = &args.mcp_serve {
-        let Some(root) = serve.root.clone().or_else(resolve_git_root) else {
+        let Some(root) = serve.root.clone().or_else(loader::git_root_of_cwd) else {
             eprintln!("no git repository found (no .git in any parent)");
             std::process::exit(2);
         };
@@ -166,8 +158,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         );
     }
 
-    let root = camino::Utf8PathBuf::from_path_buf(loader::find_git_root())
-        .expect("repository root path is not valid UTF-8");
+    let root = loader::find_git_root();
 
     if args.scan {
         let report = scan::scan(&root).to_markdown();
@@ -200,7 +191,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     let mut keymap = tui::keymap::Keymap::default();
     if let Err(e) = keymap.apply_overrides(&config.keybindings) {
         match config::config_path() {
-            Some(path) => eprintln!("{}: invalid keybindings: {e}", path.display()),
+            Some(path) => eprintln!("{path}: invalid keybindings: {e}"),
             None => eprintln!("invalid keybindings in config: {e}"),
         }
         std::process::exit(1);

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 /// A name standing for a shell command; what is typed after it is appended as is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -92,26 +91,19 @@ impl Config {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => {
-                return Err(format!(
-                    "error reading config file '{}': {e}",
-                    path.display()
-                ));
+                return Err(format!("error reading config file '{path}': {e}"));
             }
         };
 
-        parse(&content).map_err(|e| format!("{}: {e}", path.display()))
+        parse(&content).map_err(|e| format!("{}: {e}", path))
     }
 }
 
 /// Models offered for a `claude-code` endpoint that lists none.
 const CLAUDE_CODE_DEFAULT_MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 
-fn auth_path() -> Option<PathBuf> {
-    Some(
-        crate::util::fs::data_dir()?
-            .join("auth.kdl")
-            .into_std_path_buf(),
-    )
+fn auth_path() -> Option<camino::Utf8PathBuf> {
+    Some(crate::util::fs::data_dir()?.join("auth.kdl"))
 }
 
 /// Endpoint tokens from `<data_dir>/auth.kdl`, one `name "token"` node per endpoint.
@@ -122,12 +114,12 @@ pub fn load_auth() -> HashMap<String, String> {
     };
     match std::fs::read_to_string(&path) {
         Ok(content) => parse_auth(&content).unwrap_or_else(|e| {
-            tracing::warn!("ignoring {}: {e}", path.display());
+            tracing::warn!("ignoring {}: {e}", path);
             HashMap::new()
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
         Err(e) => {
-            tracing::warn!("cannot read {}: {e}", path.display());
+            tracing::warn!("cannot read {}: {e}", path);
             HashMap::new()
         }
     }
@@ -271,12 +263,8 @@ fn parse_agent(node: &kdl::KdlNode) -> Result<AgentSettings, String> {
     Ok(settings)
 }
 
-pub fn config_path() -> Option<PathBuf> {
-    Some(
-        crate::util::fs::config_dir()?
-            .join("config.kdl")
-            .into_std_path_buf(),
-    )
+pub fn config_path() -> Option<camino::Utf8PathBuf> {
+    Some(crate::util::fs::config_dir()?.join("config.kdl"))
 }
 
 /// `KdlError`'s `Display` is only "Failed to parse KDL document"; where and why are in
@@ -477,7 +465,7 @@ mod config_tests {
         let path = config_path().expect("config_path should return Some");
         let file_name = path.file_name().expect("path has file name");
         assert_eq!(file_name, "config.kdl");
-        assert!(path.to_string_lossy().contains("explorer"));
+        assert!(path.as_str().contains("explorer"));
     }
 
     #[test]

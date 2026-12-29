@@ -147,7 +147,8 @@ mod tests {
             .map(|name| {
                 let path = dir.path().join(format!("{name}.txt"));
                 std::fs::write(&path, format!("{name}\n")).unwrap();
-                crate::loader::LoadedFile::load(path).unwrap()
+                crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                    .unwrap()
             })
             .collect();
         let mut state =

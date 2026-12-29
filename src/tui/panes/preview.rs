@@ -2180,7 +2180,9 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "one\n").unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
         state
@@ -2216,7 +2218,9 @@ mod tests {
         let path = dir.path().join("wide.txt");
         std::fs::write(&path, "日本語のテキスト\nab\n").unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
         state
@@ -2253,7 +2257,9 @@ mod tests {
         let path = dir.path().join("gap.txt");
         std::fs::write(&path, "abcdあい\n").unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
         let key = crate::loader::FileKey(0);
         state
@@ -2341,7 +2347,8 @@ mod tests {
         let files = ["a.txt", "b.txt"].map(|name| {
             let path = dir.path().join(name);
             std::fs::write(&path, "one\ntwo\n").unwrap();
-            crate::loader::LoadedFile::load(path).unwrap()
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap()
         });
         let mut state = crate::tui::state::AppState::for_test_with_files(
             files.to_vec(),
@@ -2472,7 +2479,7 @@ mod mouse_tests {
         let (dir, root) = temp_root();
         let path = root.join("f.txt");
         std::fs::write(&path, content).unwrap();
-        let file = LoadedFile::load(path.into_std_path_buf()).unwrap();
+        let file = LoadedFile::load(path).unwrap();
         let mut state = AppState::for_test_with_files(vec![file], root);
         state
             .pane_manager
@@ -2956,7 +2963,7 @@ mod markdown_tests {
         let (dir, root) = temp_root();
         let path = root.join("doc.md");
         std::fs::write(&path, content).unwrap();
-        let file = LoadedFile::load(path.into_std_path_buf()).unwrap();
+        let file = LoadedFile::load(path).unwrap();
         let mut state = AppState::for_test_with_files(vec![file], root);
         state
             .pane_manager

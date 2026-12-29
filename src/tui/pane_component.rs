@@ -614,7 +614,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("sample.txt");
             std::fs::write(&path, "foo beta gamma\nsecond line here\n").unwrap();
-            let file = crate::loader::LoadedFile::load(path).unwrap();
+            let file =
+                crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                    .unwrap();
             let mut state = AppState::for_test_with_files(
                 vec![file],
                 camino::Utf8PathBuf::from("/tmp/nowhere"),
@@ -685,7 +687,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.md");
         std::fs::write(&path, "foo bar baz\n").unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let mut state =
             AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
         let window = Window::FilePreview(FileKey(0));
@@ -1016,7 +1020,9 @@ mod tests {
         let path = dir.path().join("sample.txt");
         let text = (0..200).map(|i| format!("line {i}\n")).collect::<String>();
         std::fs::write(&path, text).unwrap();
-        let file = crate::loader::LoadedFile::load(path).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
         let mut state =
             AppState::for_test_with_files(vec![file], camino::Utf8PathBuf::from("/tmp/nowhere"));
         let (left, right) = (Window::FilePreview(FileKey(0)), Window::Report(0));

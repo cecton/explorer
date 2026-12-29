@@ -900,7 +900,7 @@ mod tests {
         std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
         std::fs::write(&file_path, "fn main() {}\n").unwrap();
 
-        let loaded = LoadedFile::load(file_path.into()).unwrap();
+        let loaded = LoadedFile::load(file_path).unwrap();
         let mut state = AppState::for_test_with_files(vec![loaded], root.clone());
 
         state.pane_manager.window_stack =
@@ -1052,7 +1052,7 @@ mod tests {
         for name in ["a.rs", "b.rs", "c.rs"] {
             let path = root.join(name);
             std::fs::write(&path, "x\n").unwrap();
-            files.push(LoadedFile::load(path.into()).unwrap());
+            files.push(LoadedFile::load(path).unwrap());
         }
         let mut state = AppState::for_test_with_files(files, root);
         for key in 0..3 {
@@ -1173,8 +1173,7 @@ mod tests {
             "intro\n\nalpha beta gamma\n",
         )
         .expect("write");
-        let file =
-            crate::loader::LoadedFile::load(root.join("a.md").into_std_path_buf()).expect("loaded");
+        let file = crate::loader::LoadedFile::load(root.join("a.md")).expect("loaded");
         let mut state = AppState::for_test_with_files(vec![file], root);
         let session = Session {
             text_highlights: HashMap::from([(
@@ -1291,7 +1290,7 @@ mod tests {
         let existing_path = root.join("b.rs");
         std::fs::create_dir_all(existing_path.parent().unwrap()).unwrap();
         std::fs::write(&existing_path, "// b.rs content\n").unwrap();
-        let loaded = LoadedFile::load(existing_path.into()).unwrap();
+        let loaded = LoadedFile::load(existing_path).unwrap();
         let mut state = AppState::for_test_with_files(vec![loaded], root.clone());
 
         // Session has two missing-file previews whose paths sort differently
@@ -1381,7 +1380,7 @@ mod tests {
             "fn add_numbers(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
         )
         .unwrap();
-        let loaded = LoadedFile::load(file_path.into()).unwrap();
+        let loaded = LoadedFile::load(file_path).unwrap();
         let mut state = AppState::for_test_with_files(vec![loaded], root.clone());
 
         let session = Session {
@@ -1775,7 +1774,7 @@ mod tests {
         std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
         std::fs::write(&file_path, "fn main() {}\n").unwrap();
 
-        let loaded = LoadedFile::load(file_path.into()).unwrap();
+        let loaded = LoadedFile::load(file_path).unwrap();
         let mut state = AppState::for_test_with_files(vec![loaded], root.clone());
         state
             .pane_manager
