@@ -79,6 +79,15 @@ pub(crate) enum SessionState {
     Stopped,
 }
 
+/// One session the session picker can switch to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionEntry {
+    pub root: camino::Utf8PathBuf,
+    pub name: crate::util::path_style::ProjectPath,
+    pub state: crate::session_daemon::SessionState,
+    pub current: bool,
+}
+
 /// A session is running when its socket answers; its build file says whose it is.
 pub(crate) fn state_of(root: &camino::Utf8Path) -> SessionState {
     let Ok(paths) = names(root) else {

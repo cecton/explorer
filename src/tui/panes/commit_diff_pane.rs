@@ -186,7 +186,7 @@ impl CommitDiffPaneComponent {
     fn current_path<'a>(
         state: &crate::tui::state::AppState,
         id: [u8; 20],
-        diff: &'a crate::tui::state::CommitDiff,
+        diff: &'a crate::git::CommitDiff,
     ) -> Option<&'a str> {
         use crate::tui::pane_manager::Window;
         let view = state.diff_views.get(&id)?;
@@ -214,8 +214,8 @@ impl CommitDiffPaneComponent {
         id: [u8; 20],
         summary: String,
     ) {
+        use crate::git::CommitDiff;
         use crate::signal::AppSignal;
-        use crate::tui::state::CommitDiff;
         if !state.commit_diffs.begin(id) {
             return;
         }
@@ -266,7 +266,7 @@ impl CommitDiffPaneComponent {
     fn view(
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
-    ) -> Option<Arc<crate::tui::state::CommitDiff>> {
+    ) -> Option<Arc<crate::git::CommitDiff>> {
         use crate::tui::state::CommitLoad;
         use crate::tui::state::DiffViewState;
         let diff = match state.commit_diffs.get(id) {
@@ -1668,8 +1668,8 @@ mod tests {
 
     #[test]
     fn a_title_names_the_commit_and_its_summary_once_the_diff_is_there() {
+        use crate::git::CommitDiff;
         use crate::tui::state::AppState;
-        use crate::tui::state::CommitDiff;
         let mut state = AppState::blank_for_test();
         let id = [7u8; 20];
         let short = crate::git::short_id(&id);
@@ -1717,9 +1717,9 @@ mod tests {
         CommitDiffPaneComponent,
         [u8; 20],
     ) {
+        use crate::git::CommitDiff;
         use crate::tui::pane_manager::Window;
         use crate::tui::state::AppState;
-        use crate::tui::state::CommitDiff;
         let id = [7u8; 20];
         let mut state = AppState::blank_for_test();
         state

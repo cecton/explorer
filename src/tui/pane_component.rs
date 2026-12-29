@@ -956,9 +956,10 @@ mod tests {
     /// content there is none of.
     #[test]
     fn the_bar_of_a_diff_that_fits_shows_the_content_not_the_overscroll_room() {
+        use crate::git::CommitDiff;
         use crate::git::{DiffKind, FileStatus};
         use crate::tui::pane_manager::Window;
-        use crate::tui::state::{AppState, CommitDiff, DiffViewState};
+        use crate::tui::state::{AppState, DiffViewState};
         let id = [7u8; 20];
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();

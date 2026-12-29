@@ -2,6 +2,7 @@
 //! the one allowed glob (`use r3bl_tui::*;`) or a `std`/`core`/`alloc` import,
 //! and `super::` and `self::` paths are refused outside a `#[cfg(test)]` module.
 //! A widget (`src/tui/widgets/`) names only other widgets, the theme and `util`.
+//! The layers hold: core code names neither `agent` nor `tui`, and `agent` names no `tui`.
 //!
 //! The rules read the source as rustfmt writes it: a module-level item starts at column
 //! zero, and the `}` that closes a module is the only one there.
@@ -12,6 +13,10 @@ const ALLOWED: [&str; 4] = ["use std::", "use core::", "use alloc::", "use r3bl_
 
 /// What a widget may name of this crate: widgets take values, never the app's state.
 const WIDGET_DEPENDENCIES: [&str; 3] = ["crate::tui::widgets", "crate::tui::theme", "crate::util"];
+
+/// The one upward reference the layers allow: the `ui` tool's answer is a snapshot of the
+/// panes, so the signal carrying the query names the TUI type that receives it.
+const LAYER_EXCEPTIONS: [(&str, &str); 1] = [("src/signal.rs", "crate::tui::ui_tool::Reply")];
 
 pub(crate) fn run() -> xtask_watch::anyhow::Result<()> {
     let files = Command::new("git")
@@ -79,6 +84,7 @@ pub(crate) fn run() -> xtask_watch::anyhow::Result<()> {
         if file.starts_with("src/tui/widgets/") {
             failures.extend(widget_dependencies(file, &text));
         }
+        failures.extend(layer_violations(file, &text));
     }
     if failures.is_empty() {
         println!("imports: clean");
@@ -235,6 +241,39 @@ fn widget_dependencies(file: &str, text: &str) -> Vec<String> {
                 failures.push(format!(
                     "{file}:{}: `{path}` — a widget takes values and names only \
                      `crate::tui::widgets`, `crate::tui::theme` and `crate::util`",
+                    index + 1
+                ));
+            }
+        }
+    }
+    failures
+}
+
+/// The layers `file` may not name: none above it, `main.rs` and `tui` being the top.
+fn forbidden_layers(file: &str) -> &'static [&'static str] {
+    if file == "src/main.rs" || file.starts_with("src/tui/") {
+        &[]
+    } else if file.starts_with("src/agent/") {
+        &["crate::tui"]
+    } else {
+        &["crate::agent", "crate::tui"]
+    }
+}
+
+fn layer_violations(file: &str, text: &str) -> Vec<String> {
+    let forbidden = forbidden_layers(file);
+    let mut failures = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        for (path, _) in crate_paths(&mask_line(line)) {
+            let upward = forbidden.iter().any(|layer| {
+                path.strip_prefix(layer)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+            });
+            let excepted = LAYER_EXCEPTIONS.contains(&(file, path.as_str()));
+            if upward && !excepted {
+                failures.push(format!(
+                    "{file}:{}: `{path}` names a layer above this file's: util, core, \
+                     agent and tui each import only from themselves or below",
                     index + 1
                 ));
             }
@@ -496,5 +535,38 @@ mod variant_tests {
         variants.insert("Report".to_string());
         let failures = super::long_variant_paths("t.rs", text, &variants);
         assert!(failures.is_empty(), "{failures:?}");
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    #[test]
+    fn core_names_neither_agent_nor_tui() {
+        let text = "// crate::tui::state in a comment is fine\nfn a(s: &crate::tui::state::AppState) {}\nfn b() { crate::agent::x(); crate::git::y(); }\n";
+        let failures = super::layer_violations("src/git.rs", text);
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures[0].starts_with("src/git.rs:2:"), "{failures:?}");
+        assert!(failures[1].starts_with("src/git.rs:3:"), "{failures:?}");
+    }
+
+    #[test]
+    fn agent_names_core_but_not_tui() {
+        let text = "fn a() { crate::git::y(); crate::agent::z(); }\nfn b(s: &crate::tui::state::AppState) {}\n";
+        let failures = super::layer_violations("src/agent/turn.rs", text);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].starts_with("src/agent/turn.rs:2:"),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn the_top_names_anything_and_the_exception_holds() {
+        let text = "fn a(s: &crate::tui::state::AppState) { crate::agent::z(); }\n";
+        assert!(super::layer_violations("src/main.rs", text).is_empty());
+        assert!(super::layer_violations("src/tui/app/mod.rs", text).is_empty());
+        let signal = "    UiQuery { reply: crate::tui::ui_tool::Reply },\n";
+        assert!(super::layer_violations("src/signal.rs", signal).is_empty());
+        assert_eq!(super::layer_violations("src/config.rs", signal).len(), 1);
     }
 }

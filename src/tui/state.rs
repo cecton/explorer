@@ -602,14 +602,6 @@ impl ModelCatalog {
     }
 }
 
-/// One commit's diff, and the summary that names its window before the diff arrives.
-#[derive(Clone, Debug)]
-pub struct CommitDiff {
-    pub summary: String,
-    pub lines: Arc<Vec<crate::git::DiffLine>>,
-    pub files: Vec<crate::git::DiffFile>,
-}
-
 /// One commit's data on its way in: asked for and not back yet, answered, or failed.
 #[derive(Clone, Debug)]
 pub enum CommitLoad<T> {
@@ -758,7 +750,7 @@ pub struct AppState {
     /// Cached flat list of all branches and tags for the branch picker.
     pub git_refs: Option<Arc<Vec<crate::git::GitRef>>>,
     /// The diff of each commit a diff window shows, keyed by commit object id.
-    pub commit_diffs: CommitCache<Arc<CommitDiff>>,
+    pub commit_diffs: CommitCache<Arc<crate::git::CommitDiff>>,
     /// The search of each diff window, by commit. In memory only: a search is dropped with
     /// the window, as a file preview's is.
     pub diff_searches: HashMap<[u8; 20], DiffSearchState>,
@@ -833,7 +825,7 @@ pub struct AppState {
     /// Session Picker rows: indexes into `sessions`.
     pub session_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<usize>,
     /// What the session picker lists, `None` until the listing thread answers.
-    pub sessions: Option<Arc<Vec<crate::tui::modal::session_picker::SessionEntry>>>,
+    pub sessions: Option<Arc<Vec<crate::session_daemon::SessionEntry>>>,
     /// The session a first Ctrl+X in the picker marked, which a second one ends.
     pub session_armed: Option<camino::Utf8PathBuf>,
     /// How this project's path, and every other, is written for the user.
@@ -1230,7 +1222,7 @@ pub struct DiffViewState {
 }
 
 impl DiffViewState {
-    pub fn new(diff: &CommitDiff) -> Self {
+    pub fn new(diff: &crate::git::CommitDiff) -> Self {
         let collapsed = crate::tui::panes::commit_diff_pane::default_collapsed(&diff.files);
         let rows = crate::tui::panes::commit_diff_pane::diff_rows(
             diff.lines.len(),
@@ -1265,7 +1257,7 @@ impl DiffViewState {
     }
 
     /// `false` when `file` already was in that state, and the rows stayed as they were.
-    pub fn set_folded(&mut self, diff: &CommitDiff, file: usize, folded: bool) -> bool {
+    pub fn set_folded(&mut self, diff: &crate::git::CommitDiff, file: usize, folded: bool) -> bool {
         let changed = if folded {
             self.collapsed.insert(file)
         } else {

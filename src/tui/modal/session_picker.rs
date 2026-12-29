@@ -4,15 +4,6 @@ use r3bl_tui::*;
 /// How far below the projects directory a repository is looked for.
 const SCAN_DEPTH: usize = 3;
 
-/// One session the picker can switch to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionEntry {
-    pub root: camino::Utf8PathBuf,
-    pub name: crate::util::path_style::ProjectPath,
-    pub state: crate::session_daemon::SessionState,
-    pub current: bool,
-}
-
 /// Opens the picker; the list comes from the disk and the sockets, off the main thread.
 pub fn open(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
     use crate::tui::modal::Modal;
@@ -58,7 +49,7 @@ fn spawn_list(
 
 pub fn loaded(
     state: &mut crate::tui::state::AppState,
-    entries: &std::sync::Arc<Vec<SessionEntry>>,
+    entries: &std::sync::Arc<Vec<crate::session_daemon::SessionEntry>>,
 ) {
     use crate::tui::modal::Modal;
     if state.modal != Some(Modal::SessionPicker) {
@@ -88,7 +79,7 @@ pub fn refresh(state: &mut crate::tui::state::AppState) {
 }
 
 /// The entries whose name holds the query, best first; an empty query keeps the given order.
-pub fn run_match(text: &str, entries: &[SessionEntry]) -> Vec<usize> {
+pub fn run_match(text: &str, entries: &[crate::session_daemon::SessionEntry]) -> Vec<usize> {
     use crate::util::fuzzy::Kind;
     let named = entries
         .iter()
@@ -177,7 +168,7 @@ pub fn handle(
     }
 }
 
-fn picked(state: &crate::tui::state::AppState) -> Option<SessionEntry> {
+fn picked(state: &crate::tui::state::AppState) -> Option<crate::session_daemon::SessionEntry> {
     let index = state
         .session_picker
         .selected
@@ -191,7 +182,7 @@ fn picked(state: &crate::tui::state::AppState) -> Option<SessionEntry> {
 pub fn list(
     style: &crate::util::path_style::PathStyle,
     current: &camino::Utf8Path,
-) -> Vec<SessionEntry> {
+) -> Vec<crate::session_daemon::SessionEntry> {
     let mut roots = crate::tui::session::saved_roots();
     if let Some(projects) = style.projects() {
         scan_repositories(projects, SCAN_DEPTH, &mut roots);
@@ -199,9 +190,9 @@ pub fn list(
     roots.insert(current.to_owned());
     // The home directory is the launcher, never a session to switch to.
     roots.retain(|root| !style.is_home(root));
-    let mut entries: Vec<SessionEntry> = roots
+    let mut entries: Vec<crate::session_daemon::SessionEntry> = roots
         .into_iter()
-        .map(|root| SessionEntry {
+        .map(|root| crate::session_daemon::SessionEntry {
             name: style.classify(&root),
             current: root == current,
             state: crate::session_daemon::state_of(&root),
@@ -212,7 +203,7 @@ pub fn list(
     entries
 }
 
-fn sort(entries: &mut [SessionEntry]) {
+fn sort(entries: &mut [crate::session_daemon::SessionEntry]) {
     use crate::session_daemon::SessionState;
     entries.sort_by(|a, b| {
         (b.state != SessionState::Stopped)
@@ -308,10 +299,14 @@ mod tests {
     use crate::tui::test_support::key;
     use crate::util::path_style::PathStyle;
 
-    fn entry(name: &str, state: SessionState, current: bool) -> SessionEntry {
+    fn entry(
+        name: &str,
+        state: SessionState,
+        current: bool,
+    ) -> crate::session_daemon::SessionEntry {
         let style = PathStyle::new(Some("/p"), Some(camino::Utf8Path::new("/h")));
         let root = camino::Utf8PathBuf::from(format!("/p/{name}"));
-        SessionEntry {
+        crate::session_daemon::SessionEntry {
             name: style.classify(&root),
             root,
             state,
@@ -323,7 +318,7 @@ mod tests {
         tokio::sync::mpsc::channel(8).0
     }
 
-    fn opened(entries: Vec<SessionEntry>) -> AppState {
+    fn opened(entries: Vec<crate::session_daemon::SessionEntry>) -> AppState {
         let mut state = AppState::blank_for_test();
         Modal::open(&mut state, Modal::SessionPicker);
         loaded(&mut state, &std::sync::Arc::new(entries));

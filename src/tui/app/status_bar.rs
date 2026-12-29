@@ -436,10 +436,11 @@ mod tests {
     /// is their target.
     #[test]
     fn the_diff_hint_names_only_the_keys_that_act_on_the_top_row() {
+        use crate::git::CommitDiff;
         use crate::git::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::commit_diff_pane::DiffRow;
-        use crate::tui::state::{AppState, CommitDiff, DiffViewState};
+        use crate::tui::state::{AppState, DiffViewState};
         let id = [7u8; 20];
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();

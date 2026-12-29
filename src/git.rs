@@ -23,6 +23,14 @@ pub enum FileStatus {
     Modified,
 }
 
+/// One commit's diff, and the summary that names its window before the diff arrives.
+#[derive(Clone, Debug)]
+pub struct CommitDiff {
+    pub summary: String,
+    pub lines: std::sync::Arc<Vec<crate::git::DiffLine>>,
+    pub files: Vec<crate::git::DiffFile>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DiffFile {
     pub path: String,

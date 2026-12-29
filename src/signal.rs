@@ -97,13 +97,13 @@ pub enum AppSignal {
         result: Result<Arc<crate::git::LogHistory>, String>,
     },
     /// The sessions the session picker lists, listed off the main thread.
-    SessionsLoaded(Arc<Vec<crate::tui::modal::session_picker::SessionEntry>>),
+    SessionsLoaded(Arc<Vec<crate::session_daemon::SessionEntry>>),
     /// Result of an async `git::load_refs` run (branch picker list).
     GitRefsLoaded(Result<Arc<Vec<crate::git::GitRef>>, String>),
     /// Result of an async `git::load_commit_diff` run for `id`.
     CommitDiffLoaded {
         id: [u8; 20],
-        result: Result<Arc<crate::tui::state::CommitDiff>, String>,
+        result: Result<Arc<crate::git::CommitDiff>, String>,
     },
     /// Result of an async `git::load_commit_header` run for `id`.
     CommitHeaderLoaded {

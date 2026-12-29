@@ -65,6 +65,9 @@ Layers, each importing only from itself or below:
 3. `src/agent/`: turns, agent loop, tools, MCP, slash commands.
 4. `src/tui/`: everything on screen, plus `session.rs`.
 
+`check-imports` refuses an upward path; the one exception, the `ui` tool's `Reply` in
+`signal.rs`, is listed in `LAYER_EXCEPTIONS` (`xtask/src/check_imports.rs`).
+
 - `src/main.rs`: sync `main` dispatches subcommands (`agent`, `sandbox-exec`,
   `session-daemon`, `mcp-serve`, `fmt-md`, `--scan`) before the tokio runtime exists;
   `run` is the app.
