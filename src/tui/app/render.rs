@@ -56,14 +56,12 @@ pub(super) fn render(
         let surface_rows = surface_size.row_height.as_usize();
         let surface_col_count = window_size.col_width.as_usize();
         let top = global_data.state.pane_manager.surface_top();
+        let blank = " ".repeat(surface_col_count);
         for row_idx in 0..surface_rows {
             let abs_row: u16 = top + row_idx as u16;
             bg_ops += RenderOpCommon::MoveCursorPositionAbs(vp_col(0) + vp_row(abs_row));
             bg_ops += RenderOpCommon::ApplyColors(Some(bg_style));
-            bg_ops += RenderOpIR::PaintTextWithAttributes(
-                " ".repeat(surface_col_count).as_str().into(),
-                Some(bg_style),
-            );
+            bg_ops += RenderOpIR::PaintTextWithAttributes(blank.as_str().into(), Some(bg_style));
         }
         let mut fill_pipeline = render_pipeline!();
         fill_pipeline.push(ZOrder::Normal, bg_ops);

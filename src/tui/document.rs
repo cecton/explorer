@@ -63,14 +63,13 @@ impl<P> Doc<P> {
 
     /// The line at `row` of the document.
     pub(crate) fn line(&self, row: usize) -> Option<&DocLine<P>> {
-        // Sections are cumulative, so the one holding `row` is the last that starts at
-        // or before it; an empty section holds nothing and the search goes on.
-        self.starts
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, start)| **start <= row)
-            .find_map(|(index, start)| self.sections[index].get(row - start))
+        // An empty section shares the next one's start, so the last section starting at
+        // or before `row` is the one that can hold it.
+        let index = self
+            .starts
+            .partition_point(|start| *start <= row)
+            .checked_sub(1)?;
+        self.sections[index].get(row - self.starts[index])
     }
 
     /// The last line before `row` that shows text.

@@ -485,10 +485,10 @@ fn take_chord(state: &mut crate::tui::state::AppState, action: crate::tui::keyma
 
 /// Switches the list on Tab, closes the panel on Esc once no filter or change is left to end,
 /// on the leader chord of the list in front, and on a press outside it. The bar takes the pointer
-/// over its column, and every event of a drag wherever it lands; every other event is the
-/// list's. The open search input takes the pointer first, so a selection dragged out of the
-/// panel still ends. A press outside only closes: passing it on would focus a pane while the
-/// panel is still up.
+/// over its column, and every event of a drag wherever it lands; a move alone is dropped, and
+/// every other event is the list's. The open search input takes the pointer first, so a
+/// selection dragged out of the panel still ends. A press outside only closes: passing it on
+/// would focus a pane while the panel is still up.
 pub(crate) fn handle(
     state: &mut crate::tui::state::AppState,
     tree: &mut crate::tui::modal::conversation_tree::ConversationTreeComponent,
@@ -533,6 +533,10 @@ pub(crate) fn handle(
                 scroll_mut(state).scroll_to(target);
             }
         }
+        InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::MouseMove,
+            ..
+        }) => {}
         InputEvent::Mouse(MouseInput {
             kind: MouseInputKind::MouseDown(_),
             pos,

@@ -142,19 +142,7 @@ pub(crate) fn paint_log_rows(
             };
             fg.on(background)
         };
-        let mut summary_ops = RenderOpIRVec::new();
-        crate::tui::widgets::fuzzy::paint_runs(&mut summary_ops, &summary, style_of);
-        for op in summary_ops.iter() {
-            match op {
-                RenderOpIR::Common(RenderOpCommon::MoveCursorPositionRelTo(at, pos)) => {
-                    *render_ops += RenderOpCommon::MoveCursorPositionRelTo(
-                        *at,
-                        vp_col(pos.col_index.as_u16() + left_width as u16) + vp_row(pos.row_index),
-                    );
-                }
-                other => *render_ops += other.clone(),
-            }
-        }
+        crate::tui::widgets::fuzzy::paint_runs(render_ops, &summary, style_of);
 
         let spare = pane_width
             .saturating_sub(left_width)

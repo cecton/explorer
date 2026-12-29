@@ -489,7 +489,7 @@ impl LspWorker {
         Ok(())
     }
 
-    fn handle_recv_msg(&mut self, msg: crate::lsp::rpc::RpcResponse) -> r3bl_tui::Continuation {
+    fn handle_recv_msg(&mut self, mut msg: crate::lsp::rpc::RpcResponse) -> r3bl_tui::Continuation {
         use crate::signal::AppSignal;
         let method = msg.method.as_deref().unwrap_or("");
         let has_id = msg.id.is_some();
@@ -549,8 +549,8 @@ impl LspWorker {
         {
             let tokens: Option<lsp_types::SemanticTokens> = msg
                 .result
-                .as_ref()
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
+                .take()
+                .and_then(|v| serde_json::from_value(v).ok());
             tracing::debug!(
                 "LSP: token response id={} file_idx={} is_range={} is_warmup={} has_data={}",
                 id,
