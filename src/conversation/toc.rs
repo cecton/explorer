@@ -49,19 +49,19 @@ impl crate::conversation::ConversationTree {
     /// The conversations (root nodes), newest first, `page` starting at 1.
     pub fn toc_roots(&self, page: usize, current: &crate::conversation::NodeId) -> String {
         let lineage = self.lineage(current);
-        let pages = self.roots().len().div_ceil(TOC_ROOTS_PER_PAGE).max(1);
-        let page = page.clamp(1, pages);
+        let (page, pages, shown) =
+            crate::util::text::page(self.roots().len(), page, TOC_ROOTS_PER_PAGE);
         let mut out = format!(
             "Conversations, newest first (page {page} of {pages}). \
              Use `toc` with a node id to look inside one.\n\n"
         );
-        let shown = self
+        for root in self
             .roots()
             .iter()
             .rev()
-            .skip((page - 1) * TOC_ROOTS_PER_PAGE)
-            .take(TOC_ROOTS_PER_PAGE);
-        for root in shown {
+            .skip(shown.start)
+            .take(shown.len())
+        {
             out.push_str(&self.toc_entry(root, &lineage, true));
         }
         if page < pages {

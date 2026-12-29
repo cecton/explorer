@@ -389,17 +389,9 @@ pub fn load() -> HashMap<String, Usage> {
     let Some(path) = store_path() else {
         return HashMap::new();
     };
-    match std::fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
-            tracing::warn!("ignoring {path}: {e}");
-            HashMap::new()
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-        Err(e) => {
-            tracing::warn!("cannot read {path}: {e}");
-            HashMap::new()
-        }
-    }
+    crate::util::fs::load_or_default(&path, |content| {
+        serde_json::from_str(content).map_err(|e| e.to_string())
+    })
 }
 
 pub fn save(usage: &HashMap<String, Usage>) {

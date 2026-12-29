@@ -633,20 +633,27 @@ pub fn session_mcp_servers(repo_root: &camino::Utf8Path) -> Vec<crate::agent::mc
     let Some(path) = session_file_path(repo_root) else {
         return Vec::new();
     };
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
+    match read_session::<McpOnly>(&path) {
+        Ok(only) => only.unwrap_or_default().mcp_servers,
         Err(error) => {
-            tracing::warn!("failed to read session: {error}");
-            return Vec::new();
-        }
-    };
-    match serde_json::from_str::<McpOnly>(&content) {
-        Ok(only) => only.mcp_servers,
-        Err(error) => {
-            tracing::warn!("failed to parse session: {error}");
+            tracing::warn!("{error}");
             Vec::new()
         }
     }
+}
+
+/// The session file at `path` as a `T`; `None` when the repository has none yet.
+fn read_session<T: serde::de::DeserializeOwned>(
+    path: &camino::Utf8Path,
+) -> Result<Option<T>, String> {
+    let Some(content) = crate::util::fs::read_optional(path)
+        .map_err(|error| format!("could not read {path}: {error}"))?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str(&content)
+        .map(Some)
+        .map_err(|error| format!("could not parse {path}: {error}"))
 }
 
 /// What the session daemon of `repo_root` needs to load its environment: the defaults when
@@ -655,34 +662,15 @@ pub fn session_environment(
     repo_root: &camino::Utf8Path,
 ) -> Result<crate::environment::SessionEnvironment, String> {
     let path = session_file_path(repo_root).ok_or("could not determine the session path")?;
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Default::default());
-        }
-        Err(error) => return Err(format!("could not read {path}: {error}")),
-    };
-    serde_json::from_str(&content).map_err(|error| format!("could not parse {path}: {error}"))
+    Ok(read_session(&path)?.unwrap_or_default())
 }
 
 pub fn load_session(repo_root: &camino::Utf8Path) -> Option<Session> {
     let path = session_file_path(repo_root)?;
-    let content = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            tracing::warn!("failed to read session: {e}");
-            return None;
-        }
-    };
-    let session: Session = match serde_json::from_str(&content) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("failed to parse session: {e}");
-            return None;
-        }
-    };
-    Some(session)
+    read_session(&path).unwrap_or_else(|error| {
+        tracing::warn!("{error}");
+        None
+    })
 }
 
 /// A separate instance shares its session file with the session's own app, so it must never

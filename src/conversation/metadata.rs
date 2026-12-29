@@ -109,39 +109,31 @@ impl Metadata {
     fn to_text(&self) -> String {
         use crate::conversation::NodeStatus;
         use crate::conversation::NodeType;
-        let mut out = String::new();
-        let mut push = |key: &str, value: Option<&str>| {
-            if let Some(value) = value {
-                out.push_str(key);
-                out.push_str(": ");
-                out.push_str(&value.replace('\n', " "));
-                out.push('\n');
-            }
-        };
         let commits = self.commits.join(" ");
         let tokens_in = self.tokens_in.map(|n| n.to_string());
         let cached_in = self.cached_in.map(|n| n.to_string());
         let secs = self.secs.map(|n| n.to_string());
-        push("type", self.node_type.map(NodeType::as_str));
-        push("endpoint", self.endpoint.as_deref());
-        push("kind", self.kind.as_deref());
-        push("model", self.model.as_deref());
-        push("effort", self.effort.as_deref());
-        push("created", self.created.as_deref());
-        push("status", self.status.map(NodeStatus::as_str));
-        push("head-after", self.head_after.as_deref());
-        push("commits", (!commits.is_empty()).then_some(commits.as_str()));
-        push("scratch-reset", self.scratch_reset.then_some("true"));
-        push("in-place", self.in_place.as_deref());
-        push("favorite", self.favorite.then_some("true"));
-        push("command", self.command.as_deref());
-        push("system-prompt", self.no_system_prompt.then_some("off"));
-        push("session-id", self.session_id.as_deref());
-        push("tokens-in", tokens_in.as_deref());
-        push("cached-in", cached_in.as_deref());
-        push("secs", secs.as_deref());
-        push("error", self.error.as_deref());
-        out
+        crate::util::text::write_key_values([
+            ("type", self.node_type.map(NodeType::as_str)),
+            ("endpoint", self.endpoint.as_deref()),
+            ("kind", self.kind.as_deref()),
+            ("model", self.model.as_deref()),
+            ("effort", self.effort.as_deref()),
+            ("created", self.created.as_deref()),
+            ("status", self.status.map(NodeStatus::as_str)),
+            ("head-after", self.head_after.as_deref()),
+            ("commits", (!commits.is_empty()).then_some(commits.as_str())),
+            ("scratch-reset", self.scratch_reset.then_some("true")),
+            ("in-place", self.in_place.as_deref()),
+            ("favorite", self.favorite.then_some("true")),
+            ("command", self.command.as_deref()),
+            ("system-prompt", self.no_system_prompt.then_some("off")),
+            ("session-id", self.session_id.as_deref()),
+            ("tokens-in", tokens_in.as_deref()),
+            ("cached-in", cached_in.as_deref()),
+            ("secs", secs.as_deref()),
+            ("error", self.error.as_deref()),
+        ])
     }
 
     /// The model the turn ran on, as `endpoint/model (effort)` with `default` effort

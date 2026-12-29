@@ -4,6 +4,7 @@ pub(crate) mod fuzzy;
 pub(crate) mod http;
 pub(crate) mod path_style;
 pub(crate) mod process;
+pub(crate) mod revision;
 pub(crate) mod socket;
 #[cfg(test)]
 pub(crate) mod test_support;

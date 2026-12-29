@@ -285,31 +285,26 @@ impl Item {
     }
 
     fn metadata_text(&self) -> String {
-        let mut out = String::new();
-        let mut push = |key: &str, value: Option<&str>| {
-            if let Some(value) = value {
-                out.push_str(&format!("{key}: {}\n", value.replace('\n', " ")));
-            }
-        };
         let nodes = self
             .nodes
             .iter()
             .map(crate::conversation::NodeId::as_str)
             .collect::<Vec<_>>()
             .join(" ");
-        push("parent", self.parent.as_ref().map(TodoId::as_str));
-        push("status", Some(self.status.as_str()));
-        push("status-set-by", Some(self.status_set_by.as_str()));
-        push("status-changed", Some(&self.status_changed));
-        push("priority", Some(self.priority.as_str()));
-        push("priority-reason", self.priority_reason.as_deref());
-        push("priority-set-by", Some(self.priority_set_by.as_str()));
-        push("created", Some(&self.created));
-        push("updated", Some(&self.updated));
-        push("summarized-body", self.summarized_body.as_deref());
-        push("log-seq", Some(&self.log_seq.to_string()));
-        push("nodes", (!nodes.is_empty()).then_some(nodes.as_str()));
-        out
+        crate::util::text::write_key_values([
+            ("parent", self.parent.as_ref().map(TodoId::as_str)),
+            ("status", Some(self.status.as_str())),
+            ("status-set-by", Some(self.status_set_by.as_str())),
+            ("status-changed", Some(&self.status_changed)),
+            ("priority", Some(self.priority.as_str())),
+            ("priority-reason", self.priority_reason.as_deref()),
+            ("priority-set-by", Some(self.priority_set_by.as_str())),
+            ("created", Some(&self.created)),
+            ("updated", Some(&self.updated)),
+            ("summarized-body", self.summarized_body.as_deref()),
+            ("log-seq", Some(&self.log_seq.to_string())),
+            ("nodes", (!nodes.is_empty()).then_some(nodes.as_str())),
+        ])
     }
 
     fn blank(created: String, actor: Actor) -> Self {
@@ -370,14 +365,6 @@ pub struct NewItem<'a> {
     pub priority_reason: Option<&'a str>,
 }
 
-/// Handed out process-wide, for the reason `conversation`'s revisions are: a store that
-/// is loaded anew must not reuse the number of the one it replaces.
-static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_revision() -> u64 {
-    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 #[derive(Clone, Debug)]
 pub struct TodoStore {
     /// Empty when there is no data directory: the store is then empty and refuses writes.
@@ -396,14 +383,13 @@ impl Default for TodoStore {
             items: HashMap::new(),
             roots: Vec::new(),
             by_node: HashMap::new(),
-            revision: next_revision(),
+            revision: crate::util::revision::next(),
         }
     }
 }
 
 pub fn todos_dir(repo_root: &camino::Utf8Path) -> Option<camino::Utf8PathBuf> {
-    let hash = crate::util::fs::repo_hash(repo_root)?;
-    Some(crate::util::fs::data_dir()?.join("todos").join(hash))
+    crate::util::fs::repo_data_dir("todos", repo_root)
 }
 
 fn read_trimmed(dir: &camino::Utf8Path, name: &str) -> String {
@@ -490,7 +476,7 @@ impl TodoStore {
     }
 
     fn touch(&mut self) {
-        self.revision = next_revision();
+        self.revision = crate::util::revision::next();
     }
 
     pub fn item(&self, id: &TodoId) -> Option<&Item> {
@@ -657,12 +643,11 @@ impl TodoStore {
                 crate::util::time::local_offset_secs(now_secs)
             )
         );
-        let mut id = TodoId::new(&stamp);
-        let mut suffix = 2;
-        while self.items.contains_key(&id) || self.item_dir(&id)?.exists() {
-            id = TodoId::new(&format!("{stamp}-{suffix}"));
-            suffix += 1;
-        }
+        // Refuses a store without a directory before any id is tried.
+        self.item_dir(&TodoId::new(&stamp))?;
+        let id = TodoId::new(&crate::util::text::next_free_id(&stamp, |id| {
+            self.items.contains_key(&TodoId::new(id)) || self.dir.join(id).exists()
+        }));
         let mut item = Item::blank(crate::util::time::utc_stamp(now_secs), origin.actor);
         item.status = match origin.actor {
             Actor::User => Status::Todo,

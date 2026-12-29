@@ -87,12 +87,10 @@ pub struct AgentSettings {
 impl Config {
     pub fn load() -> Result<Self, String> {
         let path = config_path().ok_or("could not determine config directory")?;
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => {
-                return Err(format!("error reading config file '{path}': {e}"));
-            }
+        let content = match crate::util::fs::read_optional(&path) {
+            Ok(Some(content)) => content,
+            Ok(None) => return Ok(Self::default()),
+            Err(e) => return Err(format!("error reading config file '{path}': {e}")),
         };
 
         parse(&content).map_err(|e| format!("{}: {e}", path))
@@ -112,17 +110,7 @@ pub fn load_auth() -> HashMap<String, String> {
     let Some(path) = auth_path() else {
         return HashMap::new();
     };
-    match std::fs::read_to_string(&path) {
-        Ok(content) => parse_auth(&content).unwrap_or_else(|e| {
-            tracing::warn!("ignoring {}: {e}", path);
-            HashMap::new()
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-        Err(e) => {
-            tracing::warn!("cannot read {}: {e}", path);
-            HashMap::new()
-        }
-    }
+    crate::util::fs::load_or_default(&path, parse_auth)
 }
 
 pub(crate) fn parse_auth(content: &str) -> Result<HashMap<String, String>, String> {

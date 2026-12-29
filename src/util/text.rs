@@ -176,6 +176,48 @@ pub(crate) fn key_values(metadata: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// The text `key_values` reads back: a `key: value` line for each value present, with a
+/// line break inside a value turned into a space so it cannot start a key of its own.
+pub(crate) fn write_key_values<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> String {
+    let mut out = String::new();
+    for (key, value) in pairs {
+        if let Some(value) = value {
+            out.push_str(key);
+            out.push_str(": ");
+            out.push_str(&value.replace('\n', " "));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Page `page` of `len` items listed `per_page` at a time, counted from 1 and clamped to
+/// the pages there are (one, for no item): its number, how many pages there are, and the
+/// items it holds.
+pub(crate) fn page(
+    len: usize,
+    page: usize,
+    per_page: usize,
+) -> (usize, usize, std::ops::Range<usize>) {
+    let pages = len.div_ceil(per_page).max(1);
+    let page = page.clamp(1, pages);
+    let start = (page - 1) * per_page;
+    (page, pages, start..len.min(start + per_page))
+}
+
+/// `stamp`, or the first of `stamp-2`, `stamp-3`... that is not `taken`.
+pub(crate) fn next_free_id(stamp: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut id = stamp.to_string();
+    let mut suffix = 2;
+    while taken(&id) {
+        id = format!("{stamp}-{suffix}");
+        suffix += 1;
+    }
+    id
+}
+
 /// Keeps the head and the tail of an output that is too long.
 pub(crate) fn truncate_middle(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -201,6 +243,21 @@ pub(crate) fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_id_gets_the_next_free_suffix() {
+        assert_eq!(next_free_id("t", |_| false), "t");
+        assert_eq!(next_free_id("t", |id| id == "t" || id == "t-2"), "t-3");
+    }
+
+    #[test]
+    fn a_page_is_clamped_to_the_pages_there_are() {
+        assert_eq!(page(0, 1, 10), (1, 1, 0..0));
+        assert_eq!(page(25, 0, 10), (1, 3, 0..10));
+        assert_eq!(page(25, 3, 10), (3, 3, 20..25));
+        assert_eq!(page(25, 9, 10), (3, 3, 20..25));
+        assert_eq!(page(20, 2, 10), (2, 2, 10..20));
+    }
 
     fn of(content: &str, cursor: usize) -> &str {
         let (start, end) = word_bounds(content, cursor);

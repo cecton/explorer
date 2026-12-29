@@ -44,18 +44,13 @@ pub struct Entry {
 
 impl Entry {
     fn to_text(&self) -> String {
-        let mut out = format!(
-            "kind: {}\nauthor: {}\ncreated: {}\n",
-            self.kind.as_str(),
-            self.author.as_str(),
-            self.created
-        );
-        if let Some(node) = &self.node {
-            out.push_str(&format!("node: {node}\n"));
-        }
-        if let Some(edited) = &self.edited {
-            out.push_str(&format!("edited: {edited}\n"));
-        }
+        let mut out = crate::util::text::write_key_values([
+            ("kind", Some(self.kind.as_str())),
+            ("author", Some(self.author.as_str())),
+            ("created", Some(&self.created)),
+            ("node", self.node.as_deref()),
+            ("edited", self.edited.as_deref()),
+        ]);
         out.push_str(SEPARATOR);
         out.push('\n');
         out.push_str(&self.text);

@@ -162,22 +162,13 @@ pub struct ConversationTree {
     revision: u64,
 }
 
-/// Handed out process-wide rather than per tree: `ConversationTree::load` replaces a tree
-/// as a whole, so a counter kept in the tree would give its successor the number of the
-/// tree it replaces and a cache of that tree would outlive it.
-static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_revision() -> u64 {
-    NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 impl Default for ConversationTree {
     fn default() -> Self {
         Self {
             dir: camino::Utf8PathBuf::default(),
             nodes: HashMap::new(),
             roots: Vec::new(),
-            revision: next_revision(),
+            revision: crate::util::revision::next(),
         }
     }
 }
@@ -200,7 +191,7 @@ impl ConversationTree {
     }
 
     fn touch(&mut self) {
-        self.revision = next_revision();
+        self.revision = crate::util::revision::next();
     }
 
     fn load_children(
@@ -332,12 +323,9 @@ impl ConversationTree {
         self.touch();
         let stamp = crate::util::time::utc_stamp(now_secs);
         let stamp_id = stamp.replace(':', "-");
-        let mut id = NodeId::new(&stamp_id);
-        let mut suffix = 2;
-        while self.nodes.contains_key(&id) {
-            id = NodeId::new(&format!("{stamp_id}-{suffix}"));
-            suffix += 1;
-        }
+        let id = NodeId::new(&crate::util::text::next_free_id(&stamp_id, |id| {
+            self.nodes.contains_key(&NodeId::new(id))
+        }));
         let dir = match parent {
             Some(parent) => self.node_dir(parent).ok_or_else(unknown_node)?,
             None => self.dir.clone(),
@@ -496,12 +484,7 @@ pub(crate) fn unknown_node() -> std::io::Error {
 
 /// `<data_dir>/conversations/<repo-hash>/` for the repository at `repo_root`.
 pub fn conversations_dir(repo_root: &camino::Utf8Path) -> Option<camino::Utf8PathBuf> {
-    let hash = crate::util::fs::repo_hash(repo_root)?;
-    Some(
-        crate::util::fs::data_dir()?
-            .join("conversations")
-            .join(hash),
-    )
+    crate::util::fs::repo_data_dir("conversations", repo_root)
 }
 
 #[cfg(test)]

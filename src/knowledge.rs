@@ -256,24 +256,16 @@ impl Store {
             Ok(entry) => format!("{id}: {} — {}", entry.title, entry.summary),
             Err(error) => format!("{id}: (malformed: {error})"),
         };
-        let children = self.children(Some(id)).len();
-        match children {
-            0 => {}
-            1 => line.push_str(" (1 child)"),
-            count => line.push_str(&format!(" ({count} children)")),
-        }
+        line.push_str(&children_note(self.children(Some(id)).len()));
         line
     }
 
     /// The entries under `parent`, one page of them, and the paging that surrounds it.
     fn level_page(&self, parent: Option<&str>, page: usize) -> (Vec<String>, usize, usize) {
         let children = self.children(parent);
-        let pages = children.len().div_ceil(TOC_PAGE).max(1);
-        let page = page.clamp(1, pages);
-        let lines = children
+        let (page, pages, shown) = crate::util::text::page(children.len(), page, TOC_PAGE);
+        let lines = children[shown]
             .iter()
-            .skip((page - 1) * TOC_PAGE)
-            .take(TOC_PAGE)
             .map(|id| format!("- {}\n", self.describe(id)))
             .collect();
         (lines, page, pages)
@@ -410,10 +402,8 @@ impl Store {
         let mut symbols: Vec<(String, String)> = Vec::new();
         for (id, node) in &self.nodes {
             if let Err(error) = self.entry(id) {
-                let children = self.children(Some(id)).len();
-                let more = match (matches!(node, Node::Bare), children) {
-                    (true, 1) => " (1 child)".to_string(),
-                    (true, count) if count > 1 => format!(" ({count} children)"),
+                let more = match node {
+                    Node::Bare => children_note(self.children(Some(id)).len()),
                     _ => String::new(),
                 };
                 problems.push(format!("- {id}: (malformed: {error}){more}"));
@@ -470,18 +460,14 @@ impl Store {
                 self.nodes.len()
             ));
         }
-        let pages = problems.len().div_ceil(CHECK_MAX_PROBLEMS).max(1);
-        let page = page.clamp(1, pages);
+        let (page, pages, shown) =
+            crate::util::text::page(problems.len(), page, CHECK_MAX_PROBLEMS);
         let mut out = format!(
             "Knowledge check: {} problem{} (page {page} of {pages}).\n\n",
             problems.len(),
             if problems.len() == 1 { "" } else { "s" }
         );
-        for problem in problems
-            .iter()
-            .skip((page - 1) * CHECK_MAX_PROBLEMS)
-            .take(CHECK_MAX_PROBLEMS)
-        {
+        for problem in &problems[shown] {
             out.push_str(problem);
             out.push('\n');
         }
@@ -1111,6 +1097,15 @@ fn ids_under(store: &Store, id: &str) -> Vec<String> {
         .filter(|node| node.as_str() == id || node.starts_with(&below))
         .cloned()
         .collect()
+}
+
+/// How many entries sit under one, as a listing ends its line; nothing for none.
+fn children_note(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " (1 child)".to_string(),
+        count => format!(" ({count} children)"),
+    }
 }
 
 #[cfg(test)]

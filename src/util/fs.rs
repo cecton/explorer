@@ -4,6 +4,34 @@ pub fn write_atomic(path: &camino::Utf8Path, content: &str) -> std::io::Result<(
     std::fs::rename(&tmp, path)
 }
 
+/// The file at `path`, or `None` when there is none.
+pub(crate) fn read_optional(path: &camino::Utf8Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// What `parse` makes of the file at `path`; the default when there is no file, and
+/// with a warning when it cannot be read or parsed.
+pub(crate) fn load_or_default<T: Default>(
+    path: &camino::Utf8Path,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> T {
+    match read_optional(path) {
+        Ok(Some(content)) => parse(&content).unwrap_or_else(|error| {
+            tracing::warn!("ignoring {path}: {error}");
+            T::default()
+        }),
+        Ok(None) => T::default(),
+        Err(error) => {
+            tracing::warn!("cannot read {path}: {error}");
+            T::default()
+        }
+    }
+}
+
 pub(crate) fn data_dir() -> Option<camino::Utf8PathBuf> {
     directories::ProjectDirs::from("", "", "explorer")
         .and_then(|dirs| camino::Utf8PathBuf::from_path_buf(dirs.data_dir().to_path_buf()).ok())
@@ -12,6 +40,15 @@ pub(crate) fn data_dir() -> Option<camino::Utf8PathBuf> {
 pub(crate) fn config_dir() -> Option<camino::Utf8PathBuf> {
     directories::ProjectDirs::from("", "", "explorer")
         .and_then(|dirs| camino::Utf8PathBuf::from_path_buf(dirs.config_dir().to_path_buf()).ok())
+}
+
+/// `<data_dir>/<kind>/<repo-hash>/`: where a store of `kind` keeps the repository's data.
+pub(crate) fn repo_data_dir(
+    kind: &str,
+    repo_root: &camino::Utf8Path,
+) -> Option<camino::Utf8PathBuf> {
+    let hash = repo_hash(repo_root)?;
+    Some(data_dir()?.join(kind).join(hash))
 }
 
 /// Stable 16-hex identifier of a repository, derived from its canonical root path.
