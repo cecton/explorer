@@ -88,7 +88,7 @@ impl DiscussionComponent {
         if matches!(drag.kind, DragKind::Select) {
             state.text_selection = None;
         }
-        state.mouse_drag_active = false;
+        state.drag.active = false;
     }
 
     pub fn scrollbar_track(&self) -> (usize, usize, usize) {
@@ -242,7 +242,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
             .node
             .as_ref()
             .and_then(|node| state.running_turns.get(node));
-        let queued = state.queued_turns.iter().any(|entry| entry.window == id);
+        let queued = state
+            .turn_queue
+            .pending
+            .iter()
+            .any(|entry| entry.window == id);
         let scroll = state.pane_manager.window_scroll(&window);
         let page = state.pane_manager.window_page_size(&window).max(1);
 
@@ -798,7 +802,7 @@ mod tests {
             click_anchor: Some(point(0)),
             click_word: Some((point(0), point(shown.len()))),
         });
-        state.mouse_drag_active = true;
+        state.drag.active = true;
         (state, component)
     }
 
@@ -912,7 +916,7 @@ mod tests {
             discussion.draft.set_text(text);
             discussion.node = None;
         }
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 0,
                 parent: None,
@@ -1247,16 +1251,16 @@ mod tests {
         assert!(!state.input_mouse(Window::Discussion(1), &down));
         assert!(!state.input_mouse(Window::Report(1), &down));
         assert!(state.input_mouse(window, &down));
-        assert_eq!(state.input_drag, Some(window));
-        assert!(state.mouse_drag_active);
+        assert_eq!(state.drag.input, Some(window));
+        assert!(state.drag.active);
         assert!(state.input_mouse(window, &up));
-        assert_eq!(state.input_drag, None);
-        assert!(!state.mouse_drag_active);
+        assert_eq!(state.drag.input, None);
+        assert!(!state.drag.active);
         assert!(!state.input_mouse(window, &up));
 
         assert!(state.input_mouse(window, &down));
         state.cancel_input_drag();
-        assert!(!state.mouse_drag_active);
+        assert!(!state.drag.active);
         assert!(!state.discussions[&0].draft.selecting());
     }
 }

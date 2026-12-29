@@ -298,7 +298,7 @@ fn show(
     mode: crate::tui::modal::conversation_tree::state::TreeMode,
 ) {
     state.tree_mode = mode;
-    state.tree_view.notice = None;
+    state.notice = None;
     state.tree_view.armed_delete = None;
     state.todo_view.armed_delete = None;
 }
@@ -381,7 +381,7 @@ pub(crate) fn open(
     use crate::tui::modal::conversation_tree::state::TreeMode;
     state.tree_view.armed_delete = None;
     state.todo_view.armed_delete = None;
-    state.tree_view.notice = None;
+    state.notice = None;
     state.tree_mode = mode;
     if mode == TreeMode::Conversations {
         reveal_focused_conversation(state);
@@ -530,7 +530,7 @@ pub(crate) fn handle(
         // press.
         InputEvent::Mouse(mouse) if tree.scrollbar.takes(mouse) => {
             if matches!(mouse.kind, MouseInputKind::MouseDown(_)) {
-                state.tree_view.notice = None;
+                state.notice = None;
                 state.tree_view.armed_delete = None;
                 state.todo_view.armed_delete = None;
             }

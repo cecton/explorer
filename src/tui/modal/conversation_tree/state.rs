@@ -12,16 +12,12 @@ pub struct TreeViewState {
     pub expanded: HashSet<crate::conversation::NodeId>,
     /// Node a first `d` marked for deletion; a second one on it deletes.
     pub armed_delete: Option<crate::conversation::NodeId>,
-    /// Last message to report in the status bar, cleared by the next key.
-    pub notice: Option<String>,
     /// The `/` filter: while it holds a word, the window lists the matching nodes flat.
     pub query: crate::tui::widgets::input_line::InputLine,
     /// Whether the `/` input is open in the title bar.
     pub search_active: bool,
     /// Row selected when `/` was opened, given back when the filter matches nothing.
     pub before_search: Option<RowTarget>,
-    /// MCP servers added from the command line whose start is still to be reported.
-    pub announced_starts: HashSet<String>,
     /// Nodes whose title and summary are being asked again after the cursor landed on them.
     pub retitling: HashSet<crate::conversation::NodeId>,
     pub scroll: crate::tui::widgets::scrollbar::Scroll,

@@ -112,7 +112,7 @@ pub(crate) fn agent_with_endpoint() -> Arc<crate::agent::AgentConfig> {
 
 pub(crate) fn queue(state: &mut crate::tui::state::AppState, windows: &[usize]) {
     use crate::tui::panes::discussion::state::PendingTurn;
-    state.queued_turns = windows
+    state.turn_queue.pending = windows
         .iter()
         .map(|window| PendingTurn {
             window: *window,
@@ -124,7 +124,8 @@ pub(crate) fn queue(state: &mut crate::tui::state::AppState, windows: &[usize]) 
 
 pub(crate) fn queued_windows(state: &crate::tui::state::AppState) -> Vec<usize> {
     state
-        .queued_turns
+        .turn_queue
+        .pending
         .iter()
         .map(|entry| entry.window)
         .collect()

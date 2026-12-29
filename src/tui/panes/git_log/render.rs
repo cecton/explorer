@@ -117,7 +117,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .is_some_and(|drag| selected_id != Some(drag.commit))
             {
                 self.drag = None;
-                state.mouse_drag_active = false;
+                state.drag.active = false;
             }
             // The same goes for a copy flash: the mark of a copy must never sit on a value
             // nothing was copied from, so it goes when the selection names another commit.

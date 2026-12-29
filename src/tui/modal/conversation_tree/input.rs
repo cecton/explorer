@@ -41,7 +41,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::MouseDown(_),
                 ..
             }) => {
-                state.tree_view.notice = None;
+                state.notice = None;
                 state.tree_view.armed_delete.take()
             }
             _ => None,
@@ -283,7 +283,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     && let Err(e) = state.conversations.write().toggle_favorite(id)
                 {
                     tracing::warn!("failed to save favorite: {e}");
-                    state.tree_view.notice = Some(format!("favorite not saved: {e}"));
+                    state.notice = Some(format!("favorite not saved: {e}"));
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {
@@ -494,14 +494,14 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 .any(|running| tree.lineage(running).contains(&id))
         };
         if running_below {
-            state.tree_view.notice = Some("a turn is running in this branch".to_string());
+            state.notice = Some("a turn is running in this branch".to_string());
             return;
         }
         let removed = match state.conversations.write().delete(&id) {
             Ok(removed) => removed,
             Err(e) => {
                 tracing::warn!("failed to delete conversation node: {e}");
-                state.tree_view.notice = Some(format!("delete failed: {e}"));
+                state.notice = Some(format!("delete failed: {e}"));
                 return;
             }
         };

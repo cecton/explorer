@@ -62,7 +62,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         }
         let page = state.todo_view.scroll.page_size.saturating_sub(1).max(1);
         if matches!(input_event, InputEvent::Keyboard(_)) {
-            state.tree_view.notice = None;
+            state.notice = None;
         }
 
         let delta = match &input_event {
@@ -136,7 +136,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 let rows = Self::todo_rows(state);
                 Self::select_todo(state, &rows, index);
             }
-            Err(error) => state.tree_view.notice = Some(error.to_string()),
+            Err(error) => state.notice = Some(error.to_string()),
         }
     }
 
@@ -462,7 +462,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         drop(store);
         if let Err(e) = result {
             tracing::warn!("failed to change a todo item: {e}");
-            state.tree_view.notice = Some(e.to_string());
+            state.notice = Some(e.to_string());
         }
     }
 }

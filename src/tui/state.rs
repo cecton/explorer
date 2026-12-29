@@ -5,6 +5,14 @@ use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A mouse selection in progress, wherever it started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseDrag {
+    pub active: bool,
+    /// Window whose input holds the selection.
+    pub input: Option<crate::tui::pane_manager::Window>,
+}
+
 /// One commit's data on its way in: asked for and not back yet, answered, or failed.
 #[derive(Clone, Debug)]
 pub enum CommitLoad<T> {
@@ -162,18 +170,12 @@ pub struct AppState {
     pub running_turns: HashMap<crate::conversation::NodeId, crate::agent::turn::TurnHandle>,
     /// Animation step shared by every spinner on screen; advanced by `TurnTick`.
     pub spinner_tick: u8,
-    /// Prompts waiting for their turn, next to start first. Never saved with the session.
-    pub queued_turns: Vec<crate::tui::panes::discussion::state::PendingTurn>,
-    /// The head of the queue left it without a turn finishing: the next tick starts what follows.
-    pub release_pending: bool,
-    /// The `after-agents` command, in memory only; replacing or clearing it kills a running one.
-    pub after_agents: Option<crate::tui::after_agents::AfterAgents>,
-    pub after_agents_grace: Duration,
-    /// Other apps with turns running or queued, as of the last tick of a command that waits for them.
-    pub other_busy_apps: usize,
-    /// This app's turn count, published for the other apps' `after-agents`.
-    pub turn_marker:
-        Option<Arc<parking_lot::Mutex<crate::session_daemon::turn_marker::TurnMarker>>>,
+    pub turn_queue: crate::tui::panes::discussion::queue::TurnQueue,
+    pub after_agents: crate::tui::after_agents::AfterAgentsState,
+    /// Last message to report in the status bar, cleared by the next key.
+    pub notice: Option<String>,
+    /// MCP servers added from the command line whose start is still to be reported.
+    pub announced_starts: HashSet<String>,
     /// Aliases from `config.kdl`.
     pub config_aliases: Vec<crate::config::Alias>,
     /// Session Picker rows: indexes into `sessions`.
@@ -202,10 +204,7 @@ pub struct AppState {
     /// `:restart` was asked for: the app saves its session and exits with
     /// `session_daemon::RESTART_CODE`, which starts a new app on a fresh pty.
     pub restart_requested: bool,
-    pub next_after_agents_run: u64,
-    pub mouse_drag_active: bool,
-    /// Window whose input holds the mouse selection in progress.
-    pub input_drag: Option<crate::tui::pane_manager::Window>,
+    pub drag: crate::tui::state::MouseDrag,
     pub terminal_grabbed: bool,
     /// The side of the focused column `focus::focus_window` opens windows on. A backward
     /// key sets it to `Before` for the event it handles, and for the picker it opens until
@@ -404,20 +403,20 @@ impl AppState {
             return false;
         }
         let selecting = input.selecting();
-        self.input_drag = selecting.then_some(window);
-        self.mouse_drag_active = selecting;
+        self.drag.input = selecting.then_some(window);
+        self.drag.active = selecting;
         true
     }
 
     /// Drops the input selection in progress, if any.
     pub fn cancel_input_drag(&mut self) {
-        let Some(window) = self.input_drag.take() else {
+        let Some(window) = self.drag.input.take() else {
             return;
         };
         if let Some(input) = self.open_input(&window) {
             input.cancel_select();
         }
-        self.mouse_drag_active = false;
+        self.drag.active = false;
     }
 
     pub fn with_terminal<R>(
@@ -459,7 +458,10 @@ impl AppState {
             theme,
             saved_theme,
             mcp,
-            after_agents_grace: Duration::from_secs(crate::config::DEFAULT_GRACE_SECONDS),
+            after_agents: crate::tui::after_agents::AfterAgentsState {
+                grace: Duration::from_secs(crate::config::DEFAULT_GRACE_SECONDS),
+                ..crate::tui::after_agents::AfterAgentsState::default()
+            },
             padding: crate::config::DEFAULT_PADDING,
             keymap,
             ..Self::default()

@@ -229,7 +229,7 @@ impl CommandLine {
         };
         if !matches!(input_event, InputEvent::Mouse(_)) && command_line.input.selecting() {
             command_line.input.cancel_select();
-            global_data.state.mouse_drag_active = false;
+            global_data.state.drag.active = false;
         }
         let entries = |global_data: &GlobalData<
             crate::tui::state::AppState,
@@ -335,13 +335,13 @@ impl CommandLine {
                     if command_line.input.cursor_byte() != cursor {
                         command_line.forget_highlight();
                     }
-                    global_data.state.mouse_drag_active = command_line.input.selecting();
+                    global_data.state.drag.active = command_line.input.selecting();
                     return true;
                 }
                 // A mouse event the input does not take means its release was lost.
                 if command_line.input.selecting() {
                     command_line.input.cancel_select();
-                    global_data.state.mouse_drag_active = false;
+                    global_data.state.drag.active = false;
                 }
             }
             _ => {}
@@ -393,7 +393,7 @@ fn command_hint(typed: &str, state: &crate::tui::state::AppState) -> Option<Stri
         }
         (crate::tui::after_agents::NAME, None, _) => format!(
             "{}{}",
-            crate::tui::after_agents::hint(state.after_agents.as_ref()),
+            crate::tui::after_agents::hint(state.after_agents.command.as_ref()),
             crate::tui::command_line::aliases::aliases_suffix(state)
         ),
         ("alias", None, _) => {

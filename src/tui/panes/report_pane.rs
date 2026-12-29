@@ -37,7 +37,7 @@ impl ReportComponent {
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
         if self.view.dragging() {
             self.view.cancel(&mut state.text_selection);
-            state.mouse_drag_active = false;
+            state.drag.active = false;
         }
     }
 
@@ -73,7 +73,7 @@ impl ReportComponent {
             .view
             .mouse(&mut state.text_selection, &source, &mouse, None);
         if outcome.taken {
-            state.mouse_drag_active = self.view.dragging();
+            state.drag.active = self.view.dragging();
         }
         if let Some(copied) = outcome.copied {
             crate::util::clipboard::copy(copied);
@@ -606,7 +606,7 @@ mod tests {
             Some("some **bold")
         );
         assert!(global_data.state.text_selection.is_none());
-        assert!(!global_data.state.mouse_drag_active);
+        assert!(!global_data.state.drag.active);
     }
 
     /// A report has no highlights: Shift selects like a plain drag.

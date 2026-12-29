@@ -113,7 +113,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             shown_log_start,
             laid_out,
         });
-        state.mouse_drag_active = true;
+        state.drag.active = true;
     }
 
     /// Ends the drag when the text it began in is no longer the one under it.

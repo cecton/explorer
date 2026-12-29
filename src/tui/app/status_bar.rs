@@ -48,7 +48,7 @@ pub(super) fn render_status_bar(
         flags.push(("│ ", "dirty "));
     }
     let usage = focused_usage(state);
-    let after_agents = state.after_agents.as_ref().map(|after| {
+    let after_agents = state.after_agents.command.as_ref().map(|after| {
         crate::tui::after_agents::status_text(
             after,
             Instant::now(),
@@ -248,7 +248,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 state.pane_manager.focused_window(),
                 Some(Window::Terminal(_))
             ) || !state.terminal_grabbed)
-                && !state.mouse_drag_active
+                && !state.drag.active
             {
                 Cow::Owned(format!(
                     "{}:Next/Prev  {}:Resize  {}:Move  {rest}",
@@ -261,7 +261,7 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
             }
         };
         // A notice is the answer to the last key, which outside the panel only this bar shows.
-        let pane = match &state.tree_view.notice {
+        let pane = match &state.notice {
             Some(notice) => Cow::Owned(notice.clone()),
             None => pane,
         };
@@ -366,7 +366,7 @@ fn conversation_tree_alert(state: &crate::tui::state::AppState) -> Option<String
             TreeMode::Todo => format!("{chat}:Chat  {todo}:Close  any other key:Cancel"),
         });
     }
-    if let Some(notice) = &state.tree_view.notice {
+    if let Some(notice) = &state.notice {
         return Some(notice.clone());
     }
     if state.tree_mode == TreeMode::Todo {
@@ -389,8 +389,10 @@ mod tests {
 
     #[test]
     fn a_notice_outside_the_panel_replaces_the_hints() {
-        let mut state = crate::tui::state::AppState::default();
-        state.tree_view.notice = Some("not in a session".to_string());
+        let state = crate::tui::state::AppState {
+            notice: Some("not in a session".to_string()),
+            ..crate::tui::state::AppState::default()
+        };
         assert_eq!(super::hints(&state).1, "not in a session");
     }
 

@@ -117,7 +117,7 @@ pub fn handle(
                 || (!entry.current
                     && crate::session_daemon::state_of(&entry.root) == SessionState::OtherBuild)
             {
-                state.tree_view.notice = Some(
+                state.notice = Some(
                     "another build runs this session; press Ctrl+X twice to end it".to_string(),
                 );
                 return;
@@ -126,7 +126,7 @@ pub fn handle(
             if !entry.current
                 && !crate::session_daemon::ask(&crate::session_daemon::switch_sequence(&entry.root))
             {
-                state.tree_view.notice = Some("not in a session".to_string());
+                state.notice = Some("not in a session".to_string());
                 return;
             }
             quit_launcher(state, &main_tx);
@@ -146,10 +146,10 @@ pub fn handle(
                 && entry.state != SessionState::Stopped
             {
                 if armed.as_ref() == Some(&entry.root) {
-                    state.tree_view.notice = Some(format!("ending {}", entry.name));
+                    state.notice = Some(format!("ending {}", entry.name));
                     spawn_list(state, main_tx, Some(entry.root));
                 } else {
-                    state.tree_view.notice = Some(format!("Ctrl+X again ends {}", entry.name));
+                    state.notice = Some(format!("Ctrl+X again ends {}", entry.name));
                     state.session_armed = Some(entry.root);
                 }
             }
@@ -356,7 +356,7 @@ mod tests {
             main_tx(),
         );
         assert!(state.modal.is_none());
-        assert!(state.tree_view.notice.is_none());
+        assert!(state.notice.is_none());
     }
 
     #[test]
@@ -369,7 +369,7 @@ mod tests {
         );
         assert_eq!(state.modal, Some(Modal::SessionPicker), "not pickable");
         assert_eq!(
-            state.tree_view.notice.as_deref(),
+            state.notice.as_deref(),
             Some("another build runs this session; press Ctrl+X twice to end it")
         );
     }
@@ -382,7 +382,7 @@ mod tests {
             &key(Key::SpecialKey(SpecialKey::Enter)),
             main_tx(),
         );
-        assert_eq!(state.tree_view.notice.as_deref(), Some("not in a session"));
+        assert_eq!(state.notice.as_deref(), Some("not in a session"));
     }
 
     #[test]
@@ -441,10 +441,7 @@ mod tests {
             entry("b", SessionState::Running, false),
         ]);
         handle(&mut state, &ctrl_x(), main_tx());
-        assert_eq!(
-            state.tree_view.notice.as_deref(),
-            Some("Ctrl+X again ends a")
-        );
+        assert_eq!(state.notice.as_deref(), Some("Ctrl+X again ends a"));
         assert!(state.session_armed.is_some());
 
         handle(
@@ -455,13 +452,13 @@ mod tests {
         assert!(state.session_armed.is_none(), "another key disarms");
         handle(&mut state, &ctrl_x(), main_tx());
         assert_eq!(
-            state.tree_view.notice.as_deref(),
+            state.notice.as_deref(),
             Some("Ctrl+X again ends b"),
             "a different row only arms"
         );
 
         handle(&mut state, &ctrl_x(), main_tx());
-        assert_eq!(state.tree_view.notice.as_deref(), Some("ending b"));
+        assert_eq!(state.notice.as_deref(), Some("ending b"));
     }
 
     #[test]
@@ -469,6 +466,6 @@ mod tests {
         let mut state = opened(vec![entry("s", SessionState::Stopped, false)]);
         handle(&mut state, &ctrl_x(), main_tx());
         assert!(state.session_armed.is_none());
-        assert!(state.tree_view.notice.is_none());
+        assert!(state.notice.is_none());
     }
 }

@@ -93,13 +93,13 @@ fn handle_event(
 
     // A notice outside the panel is the answer to the last key, so the next one clears it.
     if keyboard.is_some() {
-        global_data.state.tree_view.notice = None;
+        global_data.state.notice = None;
     }
 
     // Leader key activation.
     if let Some(kp) = keyboard
         && kp == global_data.state.keymap.leader_key
-        && !global_data.state.mouse_drag_active
+        && !global_data.state.drag.active
         && !global_data.state.leader_active
     {
         global_data.state.leader_active = true;
@@ -108,7 +108,7 @@ fn handle_event(
     }
 
     // Leader key dispatch.
-    if global_data.state.leader_active && !global_data.state.mouse_drag_active {
+    if global_data.state.leader_active && !global_data.state.drag.active {
         global_data.state.leader_active = false;
         let action = keyboard.and_then(|kp| global_data.state.keymap.leader_action(&kp));
         if matches!(
@@ -223,7 +223,7 @@ fn handle_event(
         global_data.state.pane_manager.focused_window(),
         Some(Window::Terminal(_))
     ) || !global_data.state.terminal_grabbed)
-        && !global_data.state.mouse_drag_active;
+        && !global_data.state.drag.active;
     if shortcuts_reach_here
         && let Some(action) = keyboard.and_then(|kp| global_data.state.keymap.global_action(&kp))
         && let Some(propagation) = crate::tui::app::input::apply_action(action, global_data)
@@ -238,7 +238,7 @@ fn handle_event(
         maybe_modifier_keys: None,
         pos,
     }) = &input_event
-        && !global_data.state.mouse_drag_active
+        && !global_data.state.drag.active
     {
         let layout = global_data.state.pane_manager.visible();
         for slot in layout {
@@ -325,7 +325,7 @@ fn apply_action(
         Action::Quit => return Some(EventPropagation::ExitMainEventLoop),
         Action::Detach => {
             if !crate::session_daemon::ask(crate::session_daemon::DETACH_SEQUENCE) {
-                state.tree_view.notice = Some("not in a session".to_string());
+                state.notice = Some("not in a session".to_string());
             }
         }
         Action::DismissLeader => {}

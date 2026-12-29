@@ -166,14 +166,19 @@ pub(crate) fn send(
     };
     // A queue held back goes first, so that this prompt cannot overtake it.
     crate::tui::panes::discussion::queue::release(state, main_tx.clone());
-    if state.queued_turns.iter().any(|entry| entry.window == id) {
+    if state
+        .turn_queue
+        .pending
+        .iter()
+        .any(|entry| entry.window == id)
+    {
         return;
     }
     if !has_model {
         model_picker::open(state, main_tx, ModelPickerPurpose::Window(id));
         return;
     }
-    let launched = if state.queued_turns.is_empty() {
+    let launched = if state.turn_queue.pending.is_empty() {
         crate::tui::panes::discussion::launch::launch_window(state, main_tx, id)
     } else {
         Some(Err(Refusal::Busy(
@@ -761,7 +766,7 @@ mod tests {
             ["also handle the parser"]
         );
         assert!(state.discussions[&0].draft.text().is_empty());
-        assert!(state.queued_turns.is_empty());
+        assert!(state.turn_queue.pending.is_empty());
     }
 
     #[tokio::test]
@@ -1450,7 +1455,7 @@ mod tests {
             [0]
         );
         assert!(state.running_turns.is_empty());
-        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        assert_eq!(state.turn_queue.pending[0].hold_until, Some(resets_at));
         assert!(
             queue_hint(&state, 0)
                 .unwrap()
@@ -1467,13 +1472,13 @@ mod tests {
         assert_eq!(state.discussions[&0].notice, None);
 
         // The hold lifts and the window has started over: the prompt starts on its own.
-        state.queued_turns[0].hold_until = Some(crate::util::time::now_secs() - 1);
+        state.turn_queue.pending[0].hold_until = Some(crate::util::time::now_secs() - 1);
         state.usage.insert(
             "mock".to_string(),
             crate::usage::Usage::used_up(Some(resets_at - 7200)),
         );
         crate::tui::panes::discussion::queue::release(&mut state, main_tx);
-        assert!(state.queued_turns.is_empty());
+        assert!(state.turn_queue.pending.is_empty());
         assert_eq!(state.running_turns.len(), 1);
     }
 

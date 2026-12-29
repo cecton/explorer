@@ -13,8 +13,8 @@ pub(crate) fn duplicate(
 ) {
     // Prompts queued ahead of this one start first, so it cannot overtake them.
     crate::tui::panes::discussion::queue::release(state, main_tx.clone());
-    if !state.queued_turns.is_empty() {
-        state.tree_view.notice = Some("prompts are queued ahead of this one".to_string());
+    if !state.turn_queue.pending.is_empty() {
+        state.notice = Some("prompts are queued ahead of this one".to_string());
         return;
     }
     let launch = {
@@ -33,7 +33,7 @@ pub(crate) fn duplicate(
     };
     match crate::tui::panes::discussion::launch::start_turn(state, main_tx.clone(), launch) {
         Ok(sibling) => crate::tui::panes::discussion::window::open(state, main_tx, sibling),
-        Err(refusal) => state.tree_view.notice = Some(refusal.into_reason()),
+        Err(refusal) => state.notice = Some(refusal.into_reason()),
     }
 }
 

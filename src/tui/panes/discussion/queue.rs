@@ -1,15 +1,28 @@
+/// Prompts waiting for their turn, next to start first. Never saved with the session.
+#[derive(Clone, Debug, Default)]
+pub struct TurnQueue {
+    pub pending: Vec<crate::tui::panes::discussion::state::PendingTurn>,
+    /// The head of the queue left it without a turn finishing: the next tick starts what follows.
+    pub release: bool,
+}
+
 /// Forgets the prompt queued by `window`, when it has one.
 pub(crate) fn drop_queue_entry(state: &mut crate::tui::state::AppState, window: usize) {
     let head = state
-        .queued_turns
+        .turn_queue
+        .pending
         .first()
         .is_some_and(|entry| entry.window == window);
     let queued = state
-        .queued_turns
+        .turn_queue
+        .pending
         .iter()
         .any(|entry| entry.window == window);
-    state.queued_turns.retain(|entry| entry.window != window);
-    state.release_pending |= head;
+    state
+        .turn_queue
+        .pending
+        .retain(|entry| entry.window != window);
+    state.turn_queue.release |= head;
     // The notice said the prompt waited in the queue; once taken back it is a draft again.
     if queued && let Some(discussion) = state.discussions.get_mut(&window) {
         discussion.notice = None;
@@ -29,7 +42,7 @@ pub(crate) fn enqueue(
     };
     discussion.notice = None;
     let parent = discussion.node.clone();
-    state.queued_turns.push(PendingTurn {
+    state.turn_queue.pending.push(PendingTurn {
         window,
         parent,
         hold_until,
@@ -44,7 +57,8 @@ pub(crate) fn take_back(
     parent: &crate::conversation::NodeId,
 ) {
     let Some(entry) = state
-        .queued_turns
+        .turn_queue
+        .pending
         .iter()
         .find(|entry| entry.parent.as_ref() == Some(parent))
         .cloned()
@@ -82,7 +96,8 @@ pub(crate) fn ordinal(rank: usize) -> String {
 /// on it.
 pub(crate) fn queue_hint(state: &crate::tui::state::AppState, window: usize) -> Option<String> {
     let index = state
-        .queued_turns
+        .turn_queue
+        .pending
         .iter()
         .position(|entry| entry.window == window)?;
     Some(format!(
@@ -97,7 +112,8 @@ pub(crate) fn quota_hold(state: &crate::tui::state::AppState, window: usize) -> 
     use crate::tui::panes::discussion::launch::Refusal;
     // Only the head waits on its hold: behind another prompt, the hold lifting starts nothing.
     let entry = state
-        .queued_turns
+        .turn_queue
+        .pending
         .first()
         .filter(|entry| entry.window == window)?;
     let until = entry
@@ -108,7 +124,7 @@ pub(crate) fn quota_hold(state: &crate::tui::state::AppState, window: usize) -> 
 
 /// Moves the prompt queued by `window` one place earlier or later.
 pub(crate) fn move_queued(state: &mut crate::tui::state::AppState, window: usize, earlier: bool) {
-    let queue = &mut state.queued_turns;
+    let queue = &mut state.turn_queue.pending;
     let Some(index) = queue.iter().position(|entry| entry.window == window) else {
         return;
     };
@@ -121,7 +137,7 @@ pub(crate) fn move_queued(state: &mut crate::tui::state::AppState, window: usize
         queue.swap(index, target);
         // A new head may have no hold of its own while the old one waited on a quota:
         // nothing else would start it before the next turn ends.
-        state.release_pending |= index == 0 || target == 0;
+        state.turn_queue.release |= index == 0 || target == 0;
     }
 }
 
@@ -163,7 +179,7 @@ pub(crate) fn restore_injected(
 pub(crate) fn release(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
     use crate::tui::panes::discussion::launch::Refusal;
     loop {
-        let Some(entry) = state.queued_turns.first().cloned() else {
+        let Some(entry) = state.turn_queue.pending.first().cloned() else {
             return;
         };
         if entry
@@ -174,13 +190,13 @@ pub(crate) fn release(state: &mut crate::tui::state::AppState, main_tx: crate::s
         }
         let id = entry.window;
         let Some(discussion) = state.discussions.get_mut(&id) else {
-            state.queued_turns.remove(0);
+            state.turn_queue.pending.remove(0);
             continue;
         };
         if discussion.node != entry.parent {
             discussion.notice =
                 Some("this window moved on since the prompt was queued".to_string());
-            state.queued_turns.remove(0);
+            state.turn_queue.pending.remove(0);
             continue;
         }
         let refusal = match crate::tui::panes::discussion::launch::launch_window(
@@ -189,7 +205,7 @@ pub(crate) fn release(state: &mut crate::tui::state::AppState, main_tx: crate::s
             id,
         ) {
             None | Some(Ok(())) => {
-                state.queued_turns.remove(0);
+                state.turn_queue.pending.remove(0);
                 if let Some(discussion) = state.discussions.get_mut(&id) {
                     discussion.notice = None;
                 }
@@ -210,11 +226,11 @@ pub(crate) fn release(state: &mut crate::tui::state::AppState, main_tx: crate::s
         );
         let reason = refusal.into_reason();
         if held {
-            if let Some(head) = state.queued_turns.first_mut() {
+            if let Some(head) = state.turn_queue.pending.first_mut() {
                 head.hold_until = hold_until;
             }
         } else {
-            state.queued_turns.remove(0);
+            state.turn_queue.pending.remove(0);
         }
         if let Some(discussion) = state.discussions.get_mut(&id) {
             discussion.notice = match (held, hold_until) {
@@ -353,7 +369,7 @@ mod tests {
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 1,
                 parent: Some(NodeId::new("a1")),
@@ -392,7 +408,7 @@ mod tests {
         // The head-most entry leaves the queue and its text stays its window's draft;
         // release then drops the other window's entry, whose draft is empty.
         take_back(&mut state, main_tx, &NodeId::new("a1"));
-        assert!(state.queued_turns.is_empty());
+        assert!(state.turn_queue.pending.is_empty());
         assert_eq!(state.discussions[&1].draft.text(), "queued text");
     }
 
@@ -434,7 +450,7 @@ mod tests {
                 .set_text(text);
         }
         let parent = state.discussions[&0].node.clone();
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 0,
                 parent,
@@ -469,7 +485,7 @@ mod tests {
         use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 0,
                 parent: None,
@@ -482,9 +498,9 @@ mod tests {
             },
         ];
         crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 1);
-        assert!(!state.release_pending);
+        assert!(!state.turn_queue.release);
         crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 0);
-        assert!(state.release_pending);
+        assert!(state.turn_queue.release);
     }
 
     #[test]
@@ -492,7 +508,7 @@ mod tests {
         use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 0,
                 parent: None,
@@ -509,7 +525,7 @@ mod tests {
             crate::tui::panes::discussion::test_support::queued_windows(&state),
             [1, 0]
         );
-        assert!(state.release_pending);
+        assert!(state.turn_queue.release);
     }
 
     #[test]
@@ -517,7 +533,7 @@ mod tests {
         use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
-        state.queued_turns = vec![PendingTurn {
+        state.turn_queue.pending = vec![PendingTurn {
             window: 1,
             parent: None,
             hold_until: None,
@@ -554,7 +570,7 @@ mod tests {
             .draft
             .set_text("/compact");
         let parent = state.discussions[&0].node.clone();
-        state.queued_turns = vec![PendingTurn {
+        state.turn_queue.pending = vec![PendingTurn {
             window: 0,
             parent,
             hold_until: None,
@@ -578,7 +594,7 @@ mod tests {
         let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
         state.discussions.get_mut(&0).unwrap().draft.set_text("go");
         state.discussions.get_mut(&1).unwrap().draft.set_text("   ");
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 5,
                 parent: None,
@@ -598,7 +614,7 @@ mod tests {
 
         crate::tui::panes::discussion::queue::release(&mut state, main_tx);
 
-        assert!(state.queued_turns.is_empty());
+        assert!(state.turn_queue.pending.is_empty());
         assert!(state.running_turns.is_empty());
         assert!(state.discussions[&1].notice.is_none());
         assert_eq!(
@@ -623,7 +639,7 @@ mod tests {
             "mock".to_string(),
             crate::usage::Usage::used_up(Some(resets_at)),
         );
-        state.queued_turns = vec![PendingTurn {
+        state.turn_queue.pending = vec![PendingTurn {
             window: 0,
             parent: Some(NodeId::new("a1")),
             hold_until: Some(crate::util::time::now_secs() - 1),
@@ -636,7 +652,7 @@ mod tests {
             crate::tui::panes::discussion::test_support::queued_windows(&state),
             [0]
         );
-        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        assert_eq!(state.turn_queue.pending[0].hold_until, Some(resets_at));
         assert_eq!(state.discussions[&0].notice, None);
         let hold = quota_hold(&state, 0).unwrap();
         assert!(hold.starts_with("the quota is used up"), "{hold}");

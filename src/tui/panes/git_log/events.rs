@@ -285,7 +285,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         anchor: offset,
                         cursor: offset,
                     });
-                    state.mouse_drag_active = true;
+                    state.drag.active = true;
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 if row < self.list_rows {

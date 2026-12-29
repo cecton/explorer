@@ -301,7 +301,7 @@ impl GitLogPaneComponent {
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
         if self.drag.take().is_some() {
             state.text_selection = None;
-            state.mouse_drag_active = false;
+            state.drag.active = false;
         }
     }
 
@@ -455,7 +455,7 @@ impl GitLogPaneComponent {
                     crate::util::clipboard::copy(text);
                 }
                 self.drag = None;
-                state.mouse_drag_active = false;
+                state.drag.active = false;
                 let _ = window_id;
                 true
             }

@@ -268,7 +268,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         }
 
         // An input selection ends with anything but the mouse on its own window.
-        if let Some(window) = global_data.state.input_drag {
+        if let Some(window) = global_data.state.drag.input {
             let selecting = global_data
                 .state
                 .open_input(&window)
@@ -292,7 +292,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for PaneCo
         // Check for scrollbar mouse interaction first. Outside a drag, a row outside the
         // bar's rows is the window's, not the track's: the list of a git log sits over the
         // column its description's bar is in.
-        if !global_data.state.mouse_drag_active
+        if !global_data.state.drag.active
             && let InputEvent::Mouse(mouse) = input_event
             && let Some(ref window) = active_window
             && self.scrollbar.takes(&mouse)
@@ -1166,7 +1166,7 @@ mod tests {
             Some((4, 4)),
             "a click starts the selection at the start of its word"
         );
-        assert!(fixture.global_data.state.mouse_drag_active);
+        assert!(fixture.global_data.state.drag.active);
         fixture.mouse(drag, 0, 11);
         assert_eq!(
             fixture.selection(),
@@ -1214,6 +1214,6 @@ mod tests {
         );
         fixture.mouse(down, 0, 5);
         assert_eq!(fixture.selection(), Some((0, 14)), "the third: the line");
-        assert!(fixture.global_data.state.mouse_drag_active);
+        assert!(fixture.global_data.state.drag.active);
     }
 }

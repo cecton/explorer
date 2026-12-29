@@ -102,7 +102,7 @@ impl crate::tui::panes::todo::TodoComponent {
             anchor,
             revision: state.todos.read().revision(),
         });
-        state.mouse_drag_active = true;
+        state.drag.active = true;
     }
 
     /// Extends the drag to the word under the mouse. A drag never leaves the text it

@@ -257,7 +257,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
 
     let mut initial_state =
         tui::state::AppState::new(Arc::clone(&files), root.clone(), theme.clone(), keymap);
-    initial_state.after_agents_grace =
+    initial_state.after_agents.grace =
         std::time::Duration::from_secs(config.after_agents.grace_seconds);
     initial_state.config_aliases = config.aliases;
     initial_state.padding = config.padding;
@@ -305,7 +305,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
     if cli::in_session()
         && let Some(notice) = environment_notice
     {
-        initial_state.tree_view.notice = Some(notice);
+        initial_state.notice = Some(notice);
     }
     if cli::in_session()
         && let Some(evaluated) = evaluated_flake
@@ -317,8 +317,8 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
             environment::LoadedFlake::EditedDuringEvaluation => {
                 // Joined, not kept in place: the environment notice is set above whenever the
                 // daemon was launched from a nix shell, and would otherwise hide this one.
-                let notice = initial_state.tree_view.notice.take();
-                initial_state.tree_view.notice = Some(environment::join_notice(
+                let notice = initial_state.notice.take();
+                initial_state.notice = Some(environment::join_notice(
                     notice,
                     environment::FLAKE_CHANGED_NOTICE,
                 ));

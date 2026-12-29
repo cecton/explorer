@@ -132,7 +132,7 @@ impl TerminalPaneComponent {
                     });
                 }
                 self.text_drag_active = true;
-                state.mouse_drag_active = true;
+                state.drag.active = true;
                 return true;
             }
             MouseInputKind::MouseDrag(Button::Left)
@@ -232,7 +232,7 @@ impl TerminalPaneComponent {
                 let state = &mut global_data.state;
                 state.text_selection = None;
                 self.text_drag_active = false;
-                state.mouse_drag_active = false;
+                state.drag.active = false;
                 return true;
             }
             _ => {}
@@ -245,7 +245,7 @@ impl TerminalPaneComponent {
         if self.text_drag_active {
             self.text_drag_active = false;
             state.text_selection = None;
-            state.mouse_drag_active = false;
+            state.drag.active = false;
         }
     }
 
@@ -987,7 +987,7 @@ mod tests {
         };
         assert!(!component.handle_mouse(&mut global_data, release, 0));
         assert!(global_data.state.text_selection.is_none());
-        assert!(!global_data.state.mouse_drag_active);
+        assert!(!global_data.state.drag.active);
     }
 
     /// Dragging up from (row 3, col 2) to (row 1, col 9) highlights what dragging down

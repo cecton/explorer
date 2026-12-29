@@ -213,9 +213,9 @@ pub(super) fn handle(
                     Some(ready) => Some(format!("{name}: {}", ready.label())),
                 };
                 if let Some(notice) = reported
-                    && state.tree_view.announced_starts.remove(name)
+                    && state.announced_starts.remove(name)
                 {
-                    state.tree_view.notice = Some(notice);
+                    state.notice = Some(notice);
                 }
             }
             AppSignal::TurnFinished { node, outcome } => {
@@ -256,10 +256,10 @@ pub(super) fn handle(
             AppSignal::AfterAgentsExited { run } => crate::tui::after_agents::exited(state, *run),
             AppSignal::Redraw | AppSignal::TerminalOutput => {}
             AppSignal::Tick => {
-                let released = std::mem::take(&mut state.release_pending);
+                let released = std::mem::take(&mut state.turn_queue.release);
                 // Only the head's hold gates the queue, so a later entry's expiring
                 // hold is nothing to release or repaint for.
-                let hold_lifted = state.queued_turns.first().is_some_and(|entry| {
+                let hold_lifted = state.turn_queue.pending.first().is_some_and(|entry| {
                     entry
                         .hold_until
                         .is_some_and(|until| until <= crate::util::time::now_secs())
@@ -272,13 +272,14 @@ pub(super) fn handle(
                 }
                 // Countdown seconds, a firing or reverting one, a change in the other
                 // apps' busy count, and a released queue or lifted hold repaint.
-                let countdown = matches!(state.after_agents, Some(AfterAgents::Countdown { .. }));
-                let others_before = state.other_busy_apps;
-                crate::tui::after_agents::tick(
+                let countdown = matches!(
+                    state.after_agents.command,
+                    Some(AfterAgents::Countdown { .. })
+                );
+                let others_changed = crate::tui::after_agents::tick(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                 );
-                let others_changed = others_before != state.other_busy_apps;
                 let minute = crate::tui::app::tick::clock_minute();
                 let minute_changed =
                     std::mem::replace(&mut app.last_clock_minute, minute) != minute;
@@ -342,8 +343,8 @@ fn announce_flake_change(
     if flake_touched && crate::environment::flake_changed(&state.root, loaded) {
         state.loaded_flake = None;
         // Joined: the notice still showing may be the nix shell's, which this one must not hide.
-        let notice = state.tree_view.notice.take();
-        state.tree_view.notice = Some(crate::environment::join_notice(
+        let notice = state.notice.take();
+        state.notice = Some(crate::environment::join_notice(
             notice,
             crate::environment::FLAKE_CHANGED_NOTICE,
         ));
@@ -420,13 +421,13 @@ mod tests {
         std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
         announce_flake_change(&mut state, &modified(0));
         assert_eq!(
-            state.tree_view.notice.as_deref(),
+            state.notice.as_deref(),
             Some(crate::environment::FLAKE_CHANGED_NOTICE)
         );
-        state.tree_view.notice = None;
+        state.notice = None;
         std::fs::write(state.root.join("flake.nix"), "{ x = 2; }").unwrap();
         announce_flake_change(&mut state, &modified(0));
-        assert_eq!(state.tree_view.notice, None);
+        assert_eq!(state.notice, None);
     }
 
     #[test]
@@ -434,10 +435,10 @@ mod tests {
         let (_dir, mut state) = flake_state();
         std::fs::write(state.root.join("flake.nix"), "{ }").unwrap();
         announce_flake_change(&mut state, &modified(0));
-        assert_eq!(state.tree_view.notice, None);
+        assert_eq!(state.notice, None);
         std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
         announce_flake_change(&mut state, &modified(1));
-        assert_eq!(state.tree_view.notice, None);
+        assert_eq!(state.notice, None);
     }
 
     #[test]
@@ -446,6 +447,6 @@ mod tests {
         state.loaded_flake = None;
         std::fs::write(state.root.join("flake.nix"), "{ x = 1; }").unwrap();
         announce_flake_change(&mut state, &modified(0));
-        assert_eq!(state.tree_view.notice, None);
+        assert_eq!(state.notice, None);
     }
 }

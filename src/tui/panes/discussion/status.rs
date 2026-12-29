@@ -305,7 +305,7 @@ mod tests {
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
         let until = crate::util::time::now_secs() + 3600;
-        state.queued_turns = vec![
+        state.turn_queue.pending = vec![
             PendingTurn {
                 window: 1,
                 parent: None,
@@ -320,7 +320,7 @@ mod tests {
         let hint = queue_hint(&state, 0).unwrap();
         assert!(hint.starts_with("queued · 2nd · "), "{hint}");
 
-        state.queued_turns.swap(0, 1);
+        state.turn_queue.pending.swap(0, 1);
         let hint = queue_hint(&state, 0).unwrap();
         assert!(hint.starts_with("queued · 1st · "), "{hint}");
         assert!(quota_hold(&state, 0).is_some());
@@ -342,7 +342,7 @@ mod tests {
         use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, mut state) =
             crate::tui::panes::discussion::test_support::state_with_failed_child();
-        state.queued_turns = vec![PendingTurn {
+        state.turn_queue.pending = vec![PendingTurn {
             window: 0,
             parent: None,
             hold_until: Some(crate::util::time::now_secs() + 3600),
@@ -354,7 +354,7 @@ mod tests {
             "{status}"
         );
 
-        state.queued_turns[0].hold_until = Some(crate::util::time::now_secs() - 1);
+        state.turn_queue.pending[0].hold_until = Some(crate::util::time::now_secs() - 1);
         assert_eq!(status_line(&state, 0, &state.discussions[&0]).1, None);
     }
 

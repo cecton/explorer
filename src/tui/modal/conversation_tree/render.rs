@@ -825,7 +825,7 @@ mod tests {
         use crate::tui::panes::discussion::state::PendingTurn;
         let (_tmp, tree) = tree_of(&[("a1", &[(crate::conversation::files::TITLE, "First")])]);
         let mut data = data_over(tree, 3);
-        data.state.queued_turns.push(PendingTurn {
+        data.state.turn_queue.pending.push(PendingTurn {
             window: 0,
             parent: Some(node_id("a1")),
             hold_until: None,

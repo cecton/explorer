@@ -446,7 +446,7 @@ impl FilePreviewComponent {
 
                     self.preview_drag_active = true;
                     self.start_drag(state, key, line, modifier);
-                    state.mouse_drag_active = true;
+                    state.drag.active = true;
                     return true;
                 } else {
                     let state = &mut global_data.state;
@@ -475,7 +475,7 @@ impl FilePreviewComponent {
                                 )),
                             });
                             self.text_drag_active = true;
-                            state.mouse_drag_active = true;
+                            state.drag.active = true;
                         }
                         2 => {
                             let line = data.line(line_idx);
@@ -513,7 +513,7 @@ impl FilePreviewComponent {
                                 click_word: None,
                             });
                             self.text_drag_active = true;
-                            state.mouse_drag_active = true;
+                            state.drag.active = true;
                         }
                         _ => {}
                     }
@@ -584,13 +584,13 @@ impl FilePreviewComponent {
                 }
                 state.text_selection = None;
                 self.text_drag_active = false;
-                state.mouse_drag_active = false;
+                state.drag.active = false;
                 return true;
             }
             MouseInputKind::MouseUp(Button::Left) if self.preview_drag_active => {
                 self.preview_drag_active = false;
                 self.end_drag();
-                global_data.state.mouse_drag_active = false;
+                global_data.state.drag.active = false;
                 return true;
             }
             _ => {}
@@ -602,17 +602,17 @@ impl FilePreviewComponent {
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
         if self.markdown.dragging() {
             self.markdown.cancel(&mut state.text_selection);
-            state.mouse_drag_active = false;
+            state.drag.active = false;
         }
         if self.preview_drag_active {
             self.preview_drag_active = false;
             self.end_drag();
-            state.mouse_drag_active = false;
+            state.drag.active = false;
         }
         if self.text_drag_active {
             self.text_drag_active = false;
             state.text_selection = None;
-            state.mouse_drag_active = false;
+            state.drag.active = false;
             self.clicks.clear();
         }
     }
@@ -1327,7 +1327,7 @@ impl FilePreviewComponent {
             Some(&snapshot_marks),
         );
         if outcome.taken {
-            state.mouse_drag_active = self.markdown.dragging();
+            state.drag.active = self.markdown.dragging();
         }
         if let Some(ranges) = outcome.edited {
             let marks = state
@@ -2670,7 +2670,7 @@ mod mouse_tests {
         assert_eq!(sel.click_anchor, Some(at(7)));
         assert_eq!(sel.click_word, Some((at(6), at(10))));
         assert!(component.text_drag_active);
-        assert!(data.state.mouse_drag_active);
+        assert!(data.state.drag.active);
     }
 
     #[test]
@@ -2732,7 +2732,7 @@ mod mouse_tests {
         component.cancel_drag(&mut data.state);
         assert_eq!(selection(&data), None);
         assert!(!component.text_drag_active);
-        assert!(!data.state.mouse_drag_active);
+        assert!(!data.state.drag.active);
     }
 
     #[test]
@@ -2771,7 +2771,7 @@ mod mouse_tests {
         let press = mouse(MouseInputKind::MouseDown(Button::Left), 1, TEXT_COL, shift);
         assert!(component.handle_mouse(&mut data, press, key));
         assert!(component.preview_drag_active);
-        assert!(data.state.mouse_drag_active);
+        assert!(data.state.drag.active);
         assert_eq!(selection(&data), None, "a marking drag selects no text");
         let drag = mouse(MouseInputKind::MouseDrag(Button::Left), 3, TEXT_COL, shift);
         assert!(component.handle_mouse(&mut data, drag, key));
@@ -2779,7 +2779,7 @@ mod mouse_tests {
         let release = mouse(MouseInputKind::MouseUp(Button::Left), 3, TEXT_COL, shift);
         assert!(component.handle_mouse(&mut data, release, key));
         assert!(!component.preview_drag_active);
-        assert!(!data.state.mouse_drag_active);
+        assert!(!data.state.drag.active);
         assert_eq!(
             data.state.highlights(key).lines,
             [(2, 4).into()],

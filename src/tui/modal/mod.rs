@@ -96,7 +96,7 @@ impl Modal {
         state.modal = Some(modal);
         state.terminal_grabbed = false;
         state.cancel_input_drag();
-        state.mouse_drag_active = false;
+        state.drag.active = false;
         state.leader_active = false;
     }
 
@@ -914,16 +914,16 @@ mod tests {
         let mut state = AppState::blank_for_test();
         crate::tui::focus::focus_window(&mut state, Window::Report(0));
         state.terminal_grabbed = true;
-        state.mouse_drag_active = true;
-        state.input_drag = Some(Window::Report(0));
+        state.drag.active = true;
+        state.drag.input = Some(Window::Report(0));
         state.leader_active = true;
 
         Modal::open(&mut state, Modal::ThemePicker);
 
         assert_eq!(state.modal, Some(Modal::ThemePicker));
         assert!(!state.terminal_grabbed);
-        assert!(!state.mouse_drag_active);
-        assert!(state.input_drag.is_none());
+        assert!(!state.drag.active);
+        assert!(state.drag.input.is_none());
         assert!(!state.leader_active);
         assert_eq!(state.modal_origin, Some(Window::Report(0)));
     }

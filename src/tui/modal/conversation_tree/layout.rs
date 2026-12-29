@@ -55,7 +55,7 @@ pub(crate) fn rows(
     if !state.tree_view.filtering() {
         let rows = with_queued(
             layout_rows(tree, &state.tree_view.expanded),
-            &state.queued_turns,
+            &state.turn_queue.pending,
         );
         return (rows, std::sync::Arc::default());
     }

@@ -215,14 +215,14 @@ pub(crate) fn find_command(word: &str) -> Option<(&'static Command, bool)> {
 fn run_after_agents(run: &mut CommandRun<'_>) -> Result<(), String> {
     use crate::tui::after_agents::AfterAgents;
     if run.argument.is_empty() {
-        run.state.after_agents = None;
+        run.state.after_agents.command = None;
         return Ok(());
     }
     let (scope, argument) = after_agents_scope(run.argument)?;
     let command = crate::tui::command_line::aliases::resolve_alias(run.state, argument);
     let expanded =
         crate::tui::command_line::forms::expand_placeholders(&command, run.file, &run.state.root)?;
-    run.state.after_agents = Some(AfterAgents::Pending {
+    run.state.after_agents.command = Some(AfterAgents::Pending {
         command: expanded,
         scope,
         seen_busy: false,
@@ -325,11 +325,8 @@ fn run_mcp(run: &mut CommandRun<'_>) -> Result<(), String> {
             let notify = crate::agent::mcp::notify(run.main_tx.clone());
             run.state.mcp.start(&decl, notify);
             run.state.mcp_servers.push(decl);
-            run.state
-                .tree_view
-                .announced_starts
-                .insert(name.to_string());
-            run.state.tree_view.notice = Some(format!("{name}: starting"));
+            run.state.announced_starts.insert(name.to_string());
+            run.state.notice = Some(format!("{name}: starting"));
             run.state.mark_session_dirty();
             Ok(())
         }
@@ -345,8 +342,8 @@ fn run_mcp(run: &mut CommandRun<'_>) -> Result<(), String> {
             }
             run.state.mcp_servers.retain(|server| server.name != *name);
             run.state.mcp.remove(name);
-            run.state.tree_view.announced_starts.remove(*name);
-            run.state.tree_view.notice = Some(format!("{name}: removed"));
+            run.state.announced_starts.remove(*name);
+            run.state.notice = Some(format!("{name}: removed"));
             run.state.mark_session_dirty();
             Ok(())
         }
@@ -382,7 +379,7 @@ fn set_environment(state: &mut crate::tui::state::AppState, argument: &str) -> R
     use crate::environment::EnvironmentOverride;
     let wanted = match argument {
         "" => {
-            state.tree_view.notice = Some(format!("environment: {}", state.environment));
+            state.notice = Some(format!("environment: {}", state.environment));
             return Ok(());
         }
         "auto" => EnvironmentOverride::Auto,
@@ -394,7 +391,7 @@ fn set_environment(state: &mut crate::tui::state::AppState, argument: &str) -> R
     }
     state.environment = wanted;
     state.mark_session_dirty();
-    state.tree_view.notice = Some(format!(
+    state.notice = Some(format!(
         "environment: {}; applies after :restart",
         state.environment
     ));
@@ -426,7 +423,7 @@ fn restart_blockers(state: &crate::tui::state::AppState) -> Option<String> {
         1 => Some("1 agent turn running".to_string()),
         turns => Some(format!("{turns} agent turns running")),
     };
-    let queued = match state.queued_turns.len() {
+    let queued = match state.turn_queue.pending.len() {
         0 => None,
         1 => Some("1 prompt queued".to_string()),
         prompts => Some(format!("{prompts} prompts queued")),
@@ -465,7 +462,7 @@ fn run_trust(run: &mut CommandRun<'_>) -> Result<(), String> {
     if flake_is_auto(run.state) {
         match trust_outcome(run.state, crate::cli::in_session()) {
             TrustOutcome::Restart => restart(run.state, &run.main_tx),
-            TrustOutcome::Notice(notice) => run.state.tree_view.notice = Some(notice.to_string()),
+            TrustOutcome::Notice(notice) => run.state.notice = Some(notice.to_string()),
         }
     }
     Ok(())
@@ -474,7 +471,7 @@ fn run_trust(run: &mut CommandRun<'_>) -> Result<(), String> {
 fn run_untrust(run: &mut CommandRun<'_>) -> Result<(), String> {
     set_trust(run.state, false)?;
     if flake_is_auto(run.state) {
-        run.state.tree_view.notice =
+        run.state.notice =
             Some("untrusted; flake.nix stays loaded until the session restarts".to_string());
     }
     Ok(())
@@ -583,7 +580,7 @@ mod tests {
         use crate::environment::EnvironmentOverride;
         let mut state = crate::tui::command_line::test_support::state_with_aliases();
         set_environment(&mut state, "").unwrap();
-        assert_eq!(state.tree_view.notice.as_deref(), Some("environment: auto"));
+        assert_eq!(state.notice.as_deref(), Some("environment: auto"));
         assert!(!state.session_dirty);
         set_environment(&mut state, "direnv exec .").unwrap();
         assert_eq!(
@@ -593,7 +590,6 @@ mod tests {
         assert!(state.session_dirty);
         assert!(
             state
-                .tree_view
                 .notice
                 .as_deref()
                 .is_some_and(|notice| notice.contains(":restart"))
@@ -637,7 +633,8 @@ mod tests {
         );
         state.running_turns.clear();
         state
-            .queued_turns
+            .turn_queue
+            .pending
             .push(crate::tui::panes::discussion::state::PendingTurn {
                 window: 1,
                 parent: None,
@@ -684,13 +681,13 @@ mod tests {
             parent: None,
             hold_until: None,
         };
-        state.queued_turns.push(queued(1));
+        state.turn_queue.pending.push(queued(1));
         assert_eq!(
             restart_blockers(&state).as_deref(),
             Some("2 agent turns running, 1 prompt queued")
         );
         state.running_turns.clear();
-        state.queued_turns.push(queued(2));
+        state.turn_queue.pending.push(queued(2));
         assert_eq!(
             restart_blockers(&state).as_deref(),
             Some("2 prompts queued")

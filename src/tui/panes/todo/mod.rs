@@ -52,7 +52,7 @@ impl TodoComponent {
         if matches!(drag.kind, DragKind::Select) {
             state.text_selection = None;
         }
-        state.mouse_drag_active = false;
+        state.drag.active = false;
     }
 
     /// A hover is no action of the user's, so it alone keeps a pending `d d` armed.
@@ -2162,7 +2162,7 @@ mod edit_tests {
         );
         send(&mut component, &mut global_data, key(Key::Character('e')));
         assert!(global_data.state.todo_windows[&id].edit.is_some());
-        assert!(!global_data.state.mouse_drag_active);
+        assert!(!global_data.state.drag.active);
         let before = global_data
             .state
             .todo_highlights
