@@ -227,6 +227,72 @@ pub(crate) fn swap_in(
     touched
 }
 
+/// Re-walk the tree and merge the delta versus the current file list into
+/// `batch`. Called after an inotify overflow to recover dropped events, and after the
+/// ignore rules changed: files git sees but not active in the list become `created` (the
+/// app handler resurrects a `removed` entry or appends a genuinely-new one), and active
+/// entries git no longer sees, gone or now ignored, become `removed`.
+pub(crate) fn reconcile_into(
+    root: &camino::Utf8Path,
+    files: &arc_swap::ArcSwap<Vec<std::sync::Arc<crate::loader::LoadedFile>>>,
+    batch: &mut crate::loader::watch::Batch,
+) {
+    use std::collections::HashSet;
+    use std::sync::atomic::Ordering;
+
+    // A failed walk would read as every file gone.
+    let on_disk: HashSet<camino::Utf8PathBuf> = match crate::loader::visible::walk(root) {
+        Ok(paths) => paths.into_iter().collect(),
+        Err(e) => {
+            tracing::warn!("watcher: rescan skipped: {e}");
+            return;
+        }
+    };
+
+    let snapshot = files.load();
+
+    // Paths already accounted for by this batch's coalesced events, so the
+    // rescan delta doesn't duplicate them.
+    let mut seen: HashSet<camino::Utf8PathBuf> = batch
+        .created
+        .iter()
+        .chain(batch.modified.iter())
+        .chain(batch.removed.iter())
+        .cloned()
+        .collect();
+
+    // Active (non-removed) paths currently in the list.
+    let active: HashSet<&camino::Utf8PathBuf> = snapshot
+        .iter()
+        .filter(|f| !f.removed.load(Ordering::Relaxed))
+        .map(|f| &f.path)
+        .collect();
+
+    // On disk but not active in the list -> created (new or resurrect).
+    for path in &on_disk {
+        if !active.contains(path) && seen.insert(path.clone()) {
+            batch.created.push(path.clone());
+        }
+    }
+
+    // Active in the list but gone from disk -> removed.
+    for file in snapshot.iter() {
+        if file.removed.load(Ordering::Relaxed) {
+            continue;
+        }
+        if !on_disk.contains(&file.path) && seen.insert(file.path.clone()) {
+            batch.removed.push(file.path.clone());
+        }
+    }
+
+    tracing::info!(
+        "watcher: rescan reconciled {} on-disk files -> {} created, {} removed",
+        on_disk.len(),
+        batch.created.len(),
+        batch.removed.len()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

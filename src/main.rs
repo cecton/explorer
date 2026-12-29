@@ -25,7 +25,6 @@ mod todo;
 mod tui;
 mod usage;
 mod util;
-mod watcher;
 
 /// A reader that closes the pipe early (`| head`) got what it asked for: not an error.
 fn print_ignoring_broken_pipe(text: &str) -> std::io::Result<()> {

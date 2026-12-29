@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 pub mod visible;
 pub(crate) mod watch;
+pub(crate) mod watcher;
 
 /// Stable index into the file list.
 ///

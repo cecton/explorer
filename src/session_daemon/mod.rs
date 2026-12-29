@@ -1,10 +1,14 @@
 //! One background session per repository: a process owns a pty that runs the app, and
 //! each `explorer` started in the repository attaches to it, taking it over from the
-//! terminal that had it. The app itself knows nothing of this and sees a normal terminal.
+//! terminal that had it. The app sees a normal terminal and talks to the daemon through the
+//! escape sequences below, its exit code and the environment the daemon starts it with.
+//! `turn_marker` keeps each app's turn count in the daemon's runtime directory, for
+//! `after-agents`.
 
 pub(crate) mod client;
 mod daemon;
 mod protocol;
+pub(crate) mod turn_marker;
 
 /// What the app prints to talk to the daemon: an OSC with a private number, which a terminal
 /// that sees it anyway ignores. The daemon removes it from the stream.

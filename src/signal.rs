@@ -199,3 +199,12 @@ pub enum AppSignal {
     /// Every minute: polls what the OpenRouter keys have spent. Never repaints.
     UsagePollDue,
 }
+
+/// The interrupt the RRT engine reaches a worker with, for the workers (the file watcher and
+/// the language server) that never have to be woken early, since they poll their own sources.
+#[derive(Debug)]
+pub struct NoOpInterrupt;
+
+impl r3bl_tui::RRTSoftwareInterrupt for NoOpInterrupt {
+    fn trigger_software_interrupt(&self) {}
+}

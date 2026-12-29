@@ -25,7 +25,7 @@ pub struct AppMain {
     lsp_last_gen: u8,
     /// Counts `Housekeeping` calls so the LSP health is logged only every few of them.
     lsp_health_skip: u32,
-    watcher_guard: Option<SubscriberGuard<crate::watcher::WatcherWorker>>,
+    watcher_guard: Option<SubscriberGuard<crate::loader::watcher::WatcherWorker>>,
     /// Local minute (since the epoch) the status-bar clock was last painted at.
     last_clock_minute: i64,
     /// The modals' components, kept across frames: the matchers and the tree's hit-test caches.

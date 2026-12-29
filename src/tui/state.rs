@@ -819,7 +819,8 @@ pub struct AppState {
     /// Other apps with turns running or queued, as of the last tick of a command that waits for them.
     pub other_busy_apps: usize,
     /// This app's turn count, published for the other apps' `after-agents`.
-    pub turn_marker: Option<Arc<parking_lot::Mutex<crate::tui::turn_marker::TurnMarker>>>,
+    pub turn_marker:
+        Option<Arc<parking_lot::Mutex<crate::session_daemon::turn_marker::TurnMarker>>>,
     /// Aliases from `config.kdl`.
     pub config_aliases: Vec<crate::config::Alias>,
     /// Session Picker rows: indexes into `sessions`.

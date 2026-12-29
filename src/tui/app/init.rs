@@ -31,11 +31,11 @@ pub(super) fn background_services(
     app: &mut crate::tui::app::AppMain,
     global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
 ) {
+    use crate::loader::watcher::WatcherConfig;
     use crate::lsp::LspConfig;
     use crate::signal::AppSignal;
     use crate::tui::pane_manager::Window;
     use crate::tui::panes::git_log::GitLogPaneComponent;
-    use crate::watcher::WatcherConfig;
     use std::sync::Arc;
     use std::time::Duration;
     crate::tui::app::top_bar::set_title(&global_data.state);
@@ -77,7 +77,7 @@ pub(super) fn background_services(
         global_data.state.mcp.start(decl, Arc::clone(&notify));
     }
 
-    match crate::watcher::WATCHER_RRT.try_subscribe(WatcherConfig {
+    match crate::loader::watcher::WATCHER_RRT.try_subscribe(WatcherConfig {
         root,
         app_tx: notify_tx.clone(),
         files: Arc::clone(&files),

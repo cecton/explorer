@@ -126,7 +126,7 @@ pub fn busy_apps(state: &crate::tui::state::AppState) -> usize {
 /// Records this app's turn count for the others, and reads theirs when the command waits for them.
 fn refresh(state: &mut crate::tui::state::AppState) {
     if state.turn_marker.is_none() {
-        state.turn_marker = crate::tui::turn_marker::TurnMarker::new(&state.root)
+        state.turn_marker = crate::session_daemon::turn_marker::TurnMarker::new(&state.root)
             .map(|marker| Arc::new(parking_lot::Mutex::new(marker)));
     }
     let own = state.running_turns.len() + state.queued_turns.len();
@@ -140,7 +140,9 @@ fn refresh(state: &mut crate::tui::state::AppState) {
     let mut marker = marker.lock();
     marker.record(own);
     state.other_busy_apps = match marker.dir() {
-        Some(dir) if watches_all => crate::tui::turn_marker::busy_others(dir, std::process::id()),
+        Some(dir) if watches_all => {
+            crate::session_daemon::turn_marker::busy_others(dir, std::process::id())
+        }
         _ => 0,
     };
 }

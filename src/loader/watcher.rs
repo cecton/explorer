@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -42,15 +41,6 @@ fn created_files(
     dir: &camino::Utf8Path,
 ) -> Result<Vec<camino::Utf8PathBuf>, String> {
     crate::loader::visible::walk_dir(root, dir)
-}
-
-/// The interrupt the RRT engine reaches a worker with, for the workers (this one and the
-/// language server's) that never have to be woken early, since they poll their own sources.
-#[derive(Debug)]
-pub struct NoOpInterrupt;
-
-impl r3bl_tui::RRTSoftwareInterrupt for NoOpInterrupt {
-    fn trigger_software_interrupt(&self) {}
 }
 
 #[derive(Clone)]
@@ -98,7 +88,7 @@ impl Debug for WatcherWorker {
 impl r3bl_tui::RRTWorker for WatcherWorker {
     type Config = WatcherConfig;
     type Output = ();
-    type Interrupt = NoOpInterrupt;
+    type Interrupt = crate::signal::NoOpInterrupt;
 
     fn create_and_register_os_sources(
         config: Self::Config,
@@ -133,7 +123,7 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                 pending_rules: false,
                 _watcher: watcher,
             },
-            NoOpInterrupt,
+            crate::signal::NoOpInterrupt,
         ))
     }
 
@@ -260,7 +250,7 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                 }
                 if self.pending_rescan {
                     self.pending_rescan = false;
-                    self.reconcile_into(&mut batch);
+                    crate::loader::watch::reconcile_into(&self.root, &self.files, &mut batch);
                 }
                 tracing::debug!(
                     "watcher: dispatching batch: {} modified, {} created, {} removed",
@@ -287,67 +277,6 @@ impl r3bl_tui::RRTWorker for WatcherWorker {
                 r3bl_tui::Continuation::Continue
             }
         }
-    }
-}
-
-impl WatcherWorker {
-    /// Re-walk the tree and merge the delta versus the current file list into
-    /// `batch`. Called after an inotify overflow to recover dropped events, and after the
-    /// ignore rules changed: files git sees but not active in the list become `created` (the
-    /// app handler resurrects a `removed` entry or appends a genuinely-new one), and active
-    /// entries git no longer sees, gone or now ignored, become `removed`.
-    fn reconcile_into(&self, batch: &mut crate::loader::watch::Batch) {
-        // A failed walk would read as every file gone.
-        let on_disk: HashSet<camino::Utf8PathBuf> = match crate::loader::visible::walk(&self.root) {
-            Ok(paths) => paths.into_iter().collect(),
-            Err(e) => {
-                tracing::warn!("watcher: rescan skipped: {e}");
-                return;
-            }
-        };
-
-        let snapshot = self.files.load();
-
-        // Paths already accounted for by this batch's coalesced events, so the
-        // rescan delta doesn't duplicate them.
-        let mut seen: HashSet<camino::Utf8PathBuf> = batch
-            .created
-            .iter()
-            .chain(batch.modified.iter())
-            .chain(batch.removed.iter())
-            .cloned()
-            .collect();
-
-        // Active (non-removed) paths currently in the list.
-        let active: HashSet<&camino::Utf8PathBuf> = snapshot
-            .iter()
-            .filter(|f| !f.removed.load(Ordering::Relaxed))
-            .map(|f| &f.path)
-            .collect();
-
-        // On disk but not active in the list -> created (new or resurrect).
-        for path in &on_disk {
-            if !active.contains(path) && seen.insert(path.clone()) {
-                batch.created.push(path.clone());
-            }
-        }
-
-        // Active in the list but gone from disk -> removed.
-        for file in snapshot.iter() {
-            if file.removed.load(Ordering::Relaxed) {
-                continue;
-            }
-            if !on_disk.contains(&file.path) && seen.insert(file.path.clone()) {
-                batch.removed.push(file.path.clone());
-            }
-        }
-
-        tracing::info!(
-            "watcher: rescan reconciled {} on-disk files -> {} created, {} removed",
-            on_disk.len(),
-            batch.created.len(),
-            batch.removed.len()
-        );
     }
 }
 
