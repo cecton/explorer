@@ -4,22 +4,10 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
-pub(crate) enum DragKind {
-    /// A plain drag: a selection, copied when the button is released.
-    Select,
-    /// A Shift or Ctrl drag: adds to or removes from the highlights `todo` had when the
-    /// drag began.
-    Highlight {
-        modifier: crate::tui::selection::DragModifier,
-        snapshot: Vec<(usize, usize)>,
-    },
-}
-
 /// A mouse drag over the document, from the word under the first click.
 pub(crate) struct Drag {
     pub(crate) window_id: usize,
-    pub(crate) todo: crate::todo::TodoId,
-    pub(crate) kind: DragKind,
+    pub(crate) kind: crate::tui::selection::DragKind<crate::todo::TodoId>,
     pub(crate) part: crate::tui::selection::TodoPart,
     /// Byte offset under the click.
     pub(crate) anchor: usize,
@@ -45,6 +33,7 @@ impl crate::tui::panes::todo::TodoComponent {
         mouse: &MouseInput,
     ) {
         use crate::tui::pane_manager::Window;
+        use crate::tui::selection::DragKind;
         use crate::tui::selection::SelPoint;
         use crate::tui::selection::TextSelection;
         let Some(id) = self.window_id(state) else {
@@ -81,6 +70,7 @@ impl crate::tui::panes::todo::TodoComponent {
                     .get(&todo)
                     .map(|highlights| highlights.part(part).to_vec())
                     .unwrap_or_default(),
+                owner: todo,
             },
             None => {
                 let point = |offset| SelPoint::Todo { part, offset };
@@ -96,7 +86,6 @@ impl crate::tui::panes::todo::TodoComponent {
         };
         self.drag = Some(Drag {
             window_id: id,
-            todo,
             kind,
             part,
             anchor,
@@ -108,6 +97,7 @@ impl crate::tui::panes::todo::TodoComponent {
     /// Extends the drag to the word under the mouse. A drag never leaves the text it
     /// began in: past it, it reaches that text's start or end.
     pub(crate) fn update_drag(&mut self, state: &mut crate::tui::state::AppState, pos: VPPos) {
+        use crate::tui::selection::DragKind;
         use crate::tui::selection::SelPoint;
         let Some(drag) = &self.drag else {
             return;
@@ -140,9 +130,13 @@ impl crate::tui::panes::todo::TodoComponent {
                     selection.end = SelPoint::Todo { part, offset: hi };
                 }
             }
-            DragKind::Highlight { modifier, snapshot } => {
+            DragKind::Highlight {
+                modifier,
+                owner,
+                snapshot,
+            } => {
                 let ranges = crate::tui::document::dragged_ranges(*modifier, snapshot, lo, hi);
-                let todo = drag.todo.clone();
+                let todo = owner.clone();
                 let highlights = state.todo_highlights.entry(todo.clone()).or_default();
                 let changed = highlights.part(part) != ranges.as_slice();
                 highlights.set(part, ranges, &text);
@@ -166,6 +160,7 @@ impl crate::tui::panes::todo::TodoComponent {
 
     /// The text a plain drag covers, when it still stands.
     pub(crate) fn selected_text(&self, state: &crate::tui::state::AppState) -> Option<String> {
+        use crate::tui::selection::DragKind;
         let drag = self.drag.as_ref()?;
         if !matches!(drag.kind, DragKind::Select) || !drag.still_stands(state) {
             return None;

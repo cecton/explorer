@@ -1,18 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
-pub(crate) enum DragKind {
-    /// A plain drag: a selection, copied when the button is released.
-    Select,
-    /// A Shift or Ctrl drag: adds to or removes from the highlights `node` had when the
-    /// drag began.
-    Highlight {
-        modifier: crate::tui::selection::DragModifier,
-        node: crate::conversation::NodeId,
-        snapshot: Vec<(usize, usize)>,
-    },
-}
-
 /// Whether `part` has lines in the document the window shows. The work log leaves it
 /// without a byte of its text changing, once the node is done with its reply or a round
 /// of it is dropped, and the offsets of a drag then name cells that are not painted.
@@ -45,6 +33,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     ) {
         use crate::tui::pane_manager::Window;
         use crate::tui::selection::DocPart;
+        use crate::tui::selection::DragKind;
         use crate::tui::selection::SelPoint;
         use crate::tui::selection::TextSelection;
         let Some(id) = self.window_id(state) else {
@@ -84,7 +73,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
                 }
                 DragKind::Highlight {
                     modifier,
-                    node: node.clone(),
+                    owner: node.clone(),
                     snapshot: state
                         .discussion_highlights
                         .get(node)
@@ -131,6 +120,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     /// Extends the drag to the word under the mouse. A drag never leaves the text it
     /// began in: past it, it reaches that text's start or end.
     pub(crate) fn update_drag(&mut self, state: &mut crate::tui::state::AppState, pos: VPPos) {
+        use crate::tui::selection::DragKind;
         use crate::tui::selection::SelPoint;
         if !self.drag_stands(state) {
             return;
@@ -159,7 +149,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
             }
             DragKind::Highlight {
                 modifier,
-                node,
+                owner: node,
                 snapshot,
             } => {
                 let ranges = crate::tui::document::dragged_ranges(*modifier, snapshot, lo, hi);
@@ -191,6 +181,7 @@ impl crate::tui::panes::discussion::DiscussionComponent {
     /// The text a plain drag covers, when it still stands: the source text between its
     /// offsets, in the text the drag began in.
     pub(crate) fn selected_text(&self, state: &crate::tui::state::AppState) -> Option<String> {
+        use crate::tui::selection::DragKind;
         let drag = self.drag.as_ref()?;
         if !matches!(drag.kind, DragKind::Select) || !drag.still_stands(state) {
             return None;

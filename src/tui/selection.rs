@@ -82,6 +82,29 @@ pub enum DragModifier {
     Ctrl,
 }
 
+/// What a drag over a document does: select its words, or change the highlights `owner` (the
+/// node or the todo item shown) had when the drag began.
+pub(crate) enum DragKind<K> {
+    /// A plain drag: a selection, copied when the button is released.
+    Select,
+    /// A Shift or Ctrl drag: adds to or removes from `snapshot`.
+    Highlight {
+        modifier: DragModifier,
+        owner: K,
+        snapshot: Vec<(usize, usize)>,
+    },
+}
+
+impl<K> DragKind<K> {
+    /// Ends the drag; a selection goes with it, highlights already changed stay.
+    pub(crate) fn cancel(&self, state: &mut crate::tui::state::AppState) {
+        if matches!(self, Self::Select) {
+            state.text_selection = None;
+        }
+        state.drag.active = false;
+    }
+}
+
 /// The modifier a mouse event carries, when it carries exactly one of the two that mark.
 pub(crate) fn drag_modifier_from_mouse(mouse: &MouseInput) -> Option<DragModifier> {
     let mask = mouse.maybe_modifier_keys?;

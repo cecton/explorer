@@ -15,7 +15,7 @@ pub(crate) mod window;
 /// A mouse drag over the document, from the word under the first click.
 struct Drag {
     window_id: usize,
-    kind: crate::tui::panes::discussion::selection::DragKind,
+    kind: crate::tui::selection::DragKind<crate::conversation::NodeId>,
     part: crate::tui::selection::DocPart,
     /// Byte offset under the click.
     anchor: usize,
@@ -81,14 +81,9 @@ impl DiscussionComponent {
 
     /// Drops the drag in progress, if any, and its selection.
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
-        use crate::tui::panes::discussion::selection::DragKind;
-        if matches!(drag.kind, DragKind::Select) {
-            state.text_selection = None;
+        if let Some(drag) = self.drag.take() {
+            drag.kind.cancel(state);
         }
-        state.drag.active = false;
     }
 
     pub fn scrollbar_track(&self) -> (usize, usize, usize) {
@@ -761,9 +756,9 @@ mod tests {
         log_start: usize,
     ) -> (crate::tui::state::AppState, DiscussionComponent) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::discussion::selection::DragKind;
         use crate::tui::panes::discussion::state::DiscussionState;
         use crate::tui::selection::DocPart;
+        use crate::tui::selection::DragKind;
         use crate::tui::selection::SelPoint;
         use crate::tui::selection::TextSelection;
         use crate::tui::state::AppState;

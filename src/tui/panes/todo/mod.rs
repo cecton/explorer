@@ -45,14 +45,9 @@ impl TodoComponent {
 
     /// Drops the drag in progress, if any, and its selection.
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
-        use crate::tui::panes::todo::selection::DragKind;
-        if matches!(drag.kind, DragKind::Select) {
-            state.text_selection = None;
+        if let Some(drag) = self.drag.take() {
+            drag.kind.cancel(state);
         }
-        state.drag.active = false;
     }
 
     /// A hover is no action of the user's, so it alone keeps a pending `d d` armed.
