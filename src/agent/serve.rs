@@ -55,11 +55,7 @@ impl Server {
         privileged_socket: Option<camino::Utf8PathBuf>,
         knowledge: crate::knowledge::Access,
     ) -> Self {
-        let mcp = std::sync::Arc::new(crate::agent::mcp::McpHost::new(root.clone()));
-        let notify: crate::agent::mcp::Notify = std::sync::Arc::new(|_| {});
-        for decl in &servers {
-            mcp.start(decl, std::sync::Arc::clone(&notify));
-        }
+        let mcp = crate::agent::mcp::McpHost::start_quietly(root.clone(), &servers);
         Self {
             root,
             tree: std::sync::Arc::default(),

@@ -14,6 +14,7 @@ const SHELL_MAX_OUTPUT_BYTES: usize = 30_000;
 const DESCRIBE_MAX_CHARS: usize = 200;
 
 /// What the tools of one turn act on.
+#[derive(Clone)]
 pub struct ToolContext {
     pub root: camino::Utf8PathBuf,
     pub tree: Arc<parking_lot::RwLock<crate::conversation::ConversationTree>>,

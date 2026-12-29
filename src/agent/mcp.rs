@@ -111,6 +111,16 @@ impl McpHost {
         }
     }
 
+    /// A host running `servers`, for a process with no window to tell when one is ready.
+    pub fn start_quietly(root: camino::Utf8PathBuf, servers: &[McpServerDecl]) -> Arc<Self> {
+        let host = Arc::new(Self::new(root));
+        let notify: Notify = Arc::new(|_| {});
+        for decl in servers {
+            host.start(decl, Arc::clone(&notify));
+        }
+        host
+    }
+
     /// Starts `decl` in the background, replacing a server of the same name.
     pub fn start(&self, decl: &McpServerDecl, notify: Notify) {
         let server = Arc::new(Server {

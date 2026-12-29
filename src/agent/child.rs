@@ -81,7 +81,7 @@ impl crate::agent::sink::Sink for WireSink {
 async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<(), String> {
     use crate::agent::Message;
     use crate::agent::agent_loop::Limits;
-    use crate::agent::mcp::{McpHost, McpTools, Notify};
+    use crate::agent::mcp::{McpHost, McpTools};
     use crate::agent::sink::Sink;
     use crate::agent::subagent::Subagents;
     use crate::agent::tools::ToolContext;
@@ -152,11 +152,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
         });
         return Ok(());
     }
-    let host = Arc::new(McpHost::new(root.clone()));
-    let notify: Notify = Arc::new(|_| {});
-    for decl in &mcp {
-        host.start(decl, Arc::clone(&notify));
-    }
+    let host = McpHost::start_quietly(root.clone(), &mcp);
     let mcp = if mcp.is_empty() {
         McpTools::default()
     } else {
@@ -176,19 +172,12 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
     });
     use crate::agent::todo_tool::Access;
     let subagent_context = Arc::new(ToolContext {
-        root: context.root.clone(),
-        tree: Arc::clone(&context.tree),
-        node: context.node.clone(),
-        node_dir: context.node_dir.clone(),
-        background: Arc::clone(&context.background),
-        mcp: context.mcp.clone(),
-        privileged: context.privileged.clone(),
         todo: crate::agent::todo_tool::TodoHandle {
             access: Access::ReadOnly,
             ..Default::default()
         },
-        knowledge: context.knowledge,
         ui: Default::default(),
+        ..(*context).clone()
     });
     let mut subagents = agents.map(|agents| {
         Subagents::new(
