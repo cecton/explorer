@@ -7,6 +7,7 @@ pub mod driver;
 #[cfg(test)]
 mod fake_llm;
 pub mod fragments;
+pub mod knowledge_tool;
 pub mod llm;
 pub mod mcp;
 pub mod models;

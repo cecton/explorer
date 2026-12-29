@@ -97,7 +97,7 @@ fn base_specs(context: &ToolContext) -> Vec<crate::agent::llm::ToolSpec> {
 
 fn knowledge_spec(access: crate::knowledge::Access) -> crate::agent::llm::ToolSpec {
     use crate::agent::llm::ToolSpec;
-    let spec = crate::knowledge::spec(access);
+    let spec = crate::agent::knowledge_tool::spec(access);
     ToolSpec {
         name: "knowledge".into(),
         description: spec.description,
@@ -310,7 +310,7 @@ pub async fn try_run(
         "knowledge" => {
             let root = root.to_owned();
             let access = context.knowledge;
-            blocking(move || crate::knowledge::run(&root, &args, access)).await
+            blocking(move || crate::agent::knowledge_tool::run(&root, &args, access)).await
         }
         "glob" => {
             let root = root.to_owned();
@@ -340,13 +340,13 @@ async fn blocking(
         .map_err(|e| e.to_string())?
 }
 
-pub(super) fn str_arg<'a>(args: &'a serde_json::Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn str_arg<'a>(args: &'a serde_json::Value, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| format!("missing string argument `{key}`"))
 }
 
-fn usize_arg(args: &serde_json::Value, key: &str) -> Option<usize> {
+pub(crate) fn usize_arg(args: &serde_json::Value, key: &str) -> Option<usize> {
     args.get(key)
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| usize::try_from(n).ok())

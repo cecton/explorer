@@ -1,10 +1,10 @@
 ---
 title: Who writes the base, and how a change is staged
 summary: Who may change the base, why every change is staged at once, and what `check` reports.
-refs: src/knowledge.rs, Access, settle, is_mutation, missing_symbols, strays, src/agent/tools.rs, BODY_TARGET, BODY_HINT, BODY_MAX
+refs: src/knowledge.rs, src/agent/knowledge_tool.rs, Access, settle, is_mutation, missing_symbols, strays, src/agent/tools.rs, BODY_TARGET, BODY_HINT, BODY_MAX
 ---
 
-What a turn may do with the store follows its mode. A commit turn records, changes and removes entries, and each change is staged (`git add` on the exact path, retried while another git process holds `index.lock`) so the turn's own commit carries it. A feedback turn only reads: its work is discarded when it ends. `Access` carries this, and `spec(Access)` offers a reading turn only the read actions.
+What a turn may do with the store follows its mode. A commit turn records, changes and removes entries, and each change is staged (`git add` on the exact path, retried while another git process holds `index.lock`) so the turn's own commit carries it. A feedback turn only reads: its work is discarded when it ends. `Access` carries this, and `crate::agent::knowledge_tool::spec(Access)` offers a reading turn only the read actions.
 
 Because the change is staged at once, every change's answer ends by telling the turn not to unstage it, and `knowledge::settle` takes and drops the change mutex so a turn's close cannot race a change in flight. `delete`, `move` and `rename` act on `x.md` and the directory `x/` as wholes (`remove_dir_all`, `rename`) and stage those two paths, so whatever sits in the directory goes along, links and odd names included. The `write` and `edit` tools refuse `docs/knowledge/`, but the shell can reach it: a hand-edited entry is read by its metadata all the same, and the update turn stages the whole directory before its commit. Only `check` cares about the layout: an entry whose file drifted from `render` is named there, and a `write` with only its `id` lays it out again.
 

@@ -15,7 +15,7 @@ pub fn serves(name: &str, arguments: &serde_json::Value) -> bool {
     name == "conversation"
         || name == "todo"
         || name == "ui"
-        || (name == "knowledge" && crate::knowledge::is_mutation(arguments))
+        || (name == "knowledge" && crate::agent::knowledge_tool::is_mutation(arguments))
 }
 
 /// `/explorer-turn-` and six random characters, then `/tools.sock`.
