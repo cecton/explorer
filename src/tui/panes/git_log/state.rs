@@ -65,9 +65,9 @@ pub struct GitLogWindowState {
     /// What the help page says pushing would do, and why it cannot, as git answered when
     /// the page opened: asking again on every frame would run `git config` on each repaint.
     pub push_row: Option<(String, Option<String>)>,
-    /// Why the last action the user asked for did not happen, and when: the title bar says
-    /// so for a moment, since nothing else on screen would.
-    pub notice: Option<(String, std::time::Instant)>,
+    /// Why the last action the user asked for did not happen: the title bar says so for a
+    /// moment, since an action that refuses changes nothing else on screen.
+    pub notice: Option<crate::tui::notice::Notice>,
 }
 
 impl GitLogWindowState {

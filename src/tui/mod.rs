@@ -6,6 +6,7 @@ pub(crate) mod file_highlights;
 mod focus;
 pub(crate) mod keymap;
 pub(crate) mod modal;
+pub(crate) mod notice;
 mod pane_component;
 mod pane_manager;
 mod panes;

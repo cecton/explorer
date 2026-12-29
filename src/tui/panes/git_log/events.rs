@@ -386,17 +386,14 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 run_action(state)
             };
             if let Some(win) = state.git_logs.get_mut(&window_id) {
-                win.notice = notice.map(|text| (text, std::time::Instant::now()));
+                win.notice = notice.map(crate::tui::notice::Notice::new);
             }
             if state
                 .git_logs
                 .get(&window_id)
                 .is_some_and(|win| win.notice.is_some())
             {
-                crate::tui::panes::git_log::actions::repaint_when_notice_expires(
-                    &main_tx,
-                    crate::tui::panes::git_log::NOTICE_SHOWN_FOR,
-                );
+                crate::tui::notice::redraw_after(&main_tx, crate::tui::notice::SHOWN_FOR);
             }
             return Ok(EventPropagation::ConsumedRender);
         }

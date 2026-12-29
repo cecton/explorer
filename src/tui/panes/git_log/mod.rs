@@ -34,10 +34,6 @@ pub(crate) mod test_support;
 /// to see, short enough not to be mistaken for the selection.
 pub(crate) const COPIED_FLASH: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// How long the title bar says why an action did not happen: an action that refuses changes
-/// nothing on screen, so the reason has to be said somewhere and then go away by itself.
-pub(crate) const NOTICE_SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(3);
-
 /// The commits the list holds. Stepping back further is what the `/` filter is for: it
 /// walks the whole history, so a reader is never more than a query away from an old commit.
 pub(crate) const LOG_LIST_LIMIT: usize = 50;

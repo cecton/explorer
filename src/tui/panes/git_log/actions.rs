@@ -43,22 +43,7 @@ pub(crate) fn live_notice(
 ) -> Option<&str> {
     win.notice
         .as_ref()
-        .filter(|(_, at)| at.elapsed() < crate::tui::panes::git_log::NOTICE_SHOWN_FOR)
-        .map(|(text, _)| text.as_str())
-}
-
-/// Asks for the frame that drops the notice once it has run out: the tick that would
-/// repaint for it is a whole second away, and the notice would outlive its moment.
-pub(crate) fn repaint_when_notice_expires(
-    main_tx: &crate::signal::MainTx,
-    after: std::time::Duration,
-) {
-    use crate::signal::AppSignal;
-    let main_tx = main_tx.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(after).await;
-        crate::signal::try_send(&main_tx, AppSignal::Redraw);
-    });
+        .and_then(crate::tui::notice::Notice::live)
 }
 
 /// One line of the help page.

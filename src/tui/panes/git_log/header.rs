@@ -48,11 +48,7 @@ pub(crate) fn field_value(
 /// Asks for the frame that turns a copy flash off: the click's own frame cannot, since the
 /// flash has not started yet when it is painted.
 pub(crate) fn spawn_flash_end(main_tx: crate::signal::MainTx) {
-    use crate::signal::AppSignal;
-    tokio::spawn(async move {
-        tokio::time::sleep(crate::tui::panes::git_log::COPIED_FLASH).await;
-        crate::signal::try_send(&main_tx, AppSignal::Redraw);
-    });
+    crate::tui::notice::redraw_after(&main_tx, crate::tui::panes::git_log::COPIED_FLASH);
 }
 
 /// The commit's header out of the cache, when it has arrived.

@@ -51,9 +51,11 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 }) {
                     win.copied = None;
                 }
-                if win.notice.as_ref().is_some_and(|(_, at)| {
-                    at.elapsed() >= crate::tui::panes::git_log::NOTICE_SHOWN_FOR
-                }) {
+                if win
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.live().is_none())
+                {
                     win.notice = None;
                 }
             }

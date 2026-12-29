@@ -20,10 +20,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How long a search error stays in the title bar.
-const ERROR_SHOWN_FOR: Duration = Duration::from_secs(3);
 
 const MIN_BAR_WIDTH: usize = 10;
 
@@ -250,8 +246,7 @@ impl CommitDiffPaneComponent {
             .diff_searches
             .get(&id)
             .and_then(|search| search.error.as_ref())
-            .filter(|(_, set_at)| set_at.elapsed() < ERROR_SHOWN_FOR)
-            .map(|(message, _)| message.as_str())
+            .and_then(crate::tui::notice::Notice::live)
     }
 
     /// What the window's `/` and `?` work with, kept in `AppState::diff_searches`.
@@ -849,7 +844,6 @@ impl CommitDiffPaneComponent {
         global_data: &GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
         id: [u8; 20],
     ) {
-        use crate::signal::AppSignal;
         if global_data
             .state
             .diff_searches
@@ -858,11 +852,10 @@ impl CommitDiffPaneComponent {
         {
             return;
         }
-        let main_tx = global_data.main_thread_channel_sender.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(ERROR_SHOWN_FOR).await;
-            crate::signal::try_send(&main_tx, AppSignal::Redraw);
-        });
+        crate::tui::notice::redraw_after(
+            &global_data.main_thread_channel_sender,
+            crate::tui::notice::SHOWN_FOR,
+        );
     }
 }
 
@@ -926,7 +919,9 @@ impl CommitDiffPaneComponent {
                 Self::goto_match(state, id, direction);
             }
             Err(error) => {
-                search.error = Some((format!("bad regex: {error}"), Instant::now()));
+                search.error = Some(crate::tui::notice::Notice::new(format!(
+                    "bad regex: {error}"
+                )));
             }
         }
     }
@@ -979,7 +974,7 @@ impl CommitDiffPaneComponent {
         };
         let matches = diff_matches(&lines, search);
         if matches.is_empty() {
-            Self::search_mut(state, id).error = Some(("no matches".to_string(), Instant::now()));
+            Self::search_mut(state, id).error = Some(crate::tui::notice::Notice::new("no matches"));
             if let Some(search) = state
                 .diff_searches
                 .get_mut(&id)
@@ -1471,7 +1466,7 @@ pub struct DiffSearchState {
     pub input: Option<crate::tui::widgets::input_line::InputLine>,
     pub search: Option<crate::tui::state::TextSearch>,
     /// The last search error and when it was set, shown in the title bar for a few seconds.
-    pub error: Option<(String, std::time::Instant)>,
+    pub error: Option<crate::tui::notice::Notice>,
 }
 
 impl DiffSearchState {
@@ -2077,7 +2072,7 @@ mod tests {
             .unwrap();
         let state = &global.state.diff_searches[&id];
         assert_eq!(
-            state.error.as_ref().map(|(message, _)| message.as_str()),
+            state.error.as_ref().map(|notice| notice.text.as_str()),
             Some("no matches")
         );
         assert!(CommitDiffPaneComponent::title(&global.state, id).contains("no matches"));
@@ -2126,7 +2121,7 @@ mod tests {
             state
                 .error
                 .as_ref()
-                .is_some_and(|(message, _)| message.starts_with("bad regex")),
+                .is_some_and(|notice| notice.text.starts_with("bad regex")),
             "{:?}",
             state.error
         );

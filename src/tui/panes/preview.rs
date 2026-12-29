@@ -79,9 +79,6 @@ const SEARCH_CURRENT_FG: RgbValue = RgbValue {
     blue: 20,
 };
 
-/// How long an error or notice of the file preview's title bar stays up.
-const ERROR_SHOWN_FOR: Duration = Duration::from_secs(3);
-
 impl FilePreviewComponent {
     pub fn new(id: FlexBoxId) -> Self {
         Self {
@@ -106,7 +103,6 @@ impl FilePreviewComponent {
         global_data: &GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
         key: crate::loader::FileKey,
     ) {
-        use crate::signal::AppSignal;
         if global_data
             .state
             .previews
@@ -115,11 +111,10 @@ impl FilePreviewComponent {
         {
             return;
         }
-        let main_tx = global_data.main_thread_channel_sender.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(ERROR_SHOWN_FOR).await;
-            crate::signal::try_send(&main_tx, AppSignal::Redraw);
-        });
+        crate::tui::notice::redraw_after(
+            &global_data.main_thread_channel_sender,
+            crate::tui::notice::SHOWN_FOR,
+        );
     }
 
     /// The file's path in the title, and whether the file was deleted: what comes before the
@@ -184,8 +179,7 @@ impl FilePreviewComponent {
             .previews
             .get(&key)
             .and_then(|p| p.error.as_ref())
-            .filter(|(_, set_at)| set_at.elapsed() < ERROR_SHOWN_FOR)
-            .map(|(msg, _)| msg.as_str())
+            .and_then(crate::tui::notice::Notice::live)
     }
 
     /// Whether the title bar shows the highlight ranges: not while an error or the search input
@@ -288,7 +282,8 @@ impl FilePreviewComponent {
                 Self::goto_match(state, key, direction);
             }
             Err(e) => {
-                state.preview_mut(key).error = Some((format!("bad regex: {e}"), Instant::now()));
+                state.preview_mut(key).error =
+                    Some(crate::tui::notice::Notice::new(format!("bad regex: {e}")));
             }
         }
     }
@@ -325,7 +320,7 @@ impl FilePreviewComponent {
             if let Some(search) = state.previews.get_mut(&key).and_then(|p| p.search.as_mut()) {
                 search.current = None;
             }
-            state.preview_mut(key).error = Some(("no matches".to_string(), Instant::now()));
+            state.preview_mut(key).error = Some(crate::tui::notice::Notice::new("no matches"));
             return;
         }
 
@@ -1758,7 +1753,7 @@ pub struct PreviewState {
     pub(crate) rendered: Option<crate::tui::widgets::markdown::Rendered>,
     /// The last search error and when it was set, shown in the title bar for a few
     /// seconds; dropped when the window closes.
-    pub error: Option<(String, std::time::Instant)>,
+    pub error: Option<crate::tui::notice::Notice>,
 }
 
 impl PreviewState {
@@ -2337,12 +2332,12 @@ mod tests {
         let key = crate::loader::FileKey(0);
         // " src/main.rs  [" is 15 wide; the 3 of 3-5 is under column 15.
         assert_eq!(component.range_at_title_col(&state, 15, 200), Some((3, 5)));
-        state.preview_mut(key).error = Some(("no match".to_string(), std::time::Instant::now()));
+        state.preview_mut(key).error = Some(crate::tui::notice::Notice::new("no match"));
         assert_eq!(component.range_at_title_col(&state, 15, 200), None, "error");
-        state.preview_mut(key).error = Some((
-            "old".to_string(),
-            std::time::Instant::now() - ERROR_SHOWN_FOR - Duration::from_secs(1),
-        ));
+        state.preview_mut(key).error = Some(crate::tui::notice::Notice {
+            text: "old".to_string(),
+            at: std::time::Instant::now() - crate::tui::notice::SHOWN_FOR - Duration::from_secs(1),
+        });
         assert_eq!(component.range_at_title_col(&state, 15, 200), Some((3, 5)));
         state.preview_mut(key).error = None;
         state.preview_mut(key).input = Some(PreviewInput::Search(
