@@ -81,7 +81,6 @@ pub fn handle(
     main_tx: crate::signal::MainTx,
 ) {
     use crate::tui::modal::Modal;
-    use crate::tui::panes::discussion::DiscussionComponent;
     use crate::tui::state::ModelPickerPurpose;
     match input_event {
         InputEvent::Keyboard(KeyPress::Plain {
@@ -112,7 +111,7 @@ pub fn handle(
                     state.last_picked_model = Some(spec);
                 }
                 ModelPickerPurpose::Duplicate(node) => {
-                    DiscussionComponent::duplicate(state, main_tx, &node, spec);
+                    crate::tui::panes::discussion::window::duplicate(state, main_tx, &node, spec);
                 }
             }
             return;

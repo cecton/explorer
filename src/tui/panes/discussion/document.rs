@@ -356,4 +356,16 @@ mod tests {
         assert!(doc.line(rows).is_none());
         assert!(doc.line(0).is_some());
     }
+
+    #[test]
+    fn the_work_log_text_follows_the_entries_shown() {
+        use crate::tui::selection::DocPart;
+        use crate::tui::state::DiscussionState;
+        let discussion = DiscussionState {
+            work_log: vec!["old".into(), "new".into()],
+            log_start: 1,
+            ..crate::tui::state::DiscussionState::default()
+        };
+        assert_eq!(part_text(&discussion, DocPart::WorkLog), "new");
+    }
 }

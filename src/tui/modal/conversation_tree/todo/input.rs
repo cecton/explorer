@@ -272,9 +272,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             }) => {
                 if let Some(row) = current {
                     crate::tui::modal::conversation_tree::close(state);
-                    crate::tui::panes::discussion::DiscussionComponent::open_investigation(
-                        state, &row.id,
-                    );
+                    crate::tui::panes::discussion::window::open_investigation(state, &row.id);
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {

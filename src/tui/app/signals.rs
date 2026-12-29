@@ -13,7 +13,6 @@ pub(super) fn handle(
     use crate::tui::modal::Modal;
     use crate::tui::modal::window_picker;
     use crate::tui::pane_manager::Window;
-    use crate::tui::panes::discussion::DiscussionComponent;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     crate::tui::app::sync_has_focus(&global_data.state, has_focus);
@@ -178,7 +177,7 @@ pub(super) fn handle(
                 reply,
                 work_log,
             } => {
-                crate::tui::panes::discussion::content_loaded(
+                crate::tui::panes::discussion::window::content_loaded(
                     state, *window_id, node, prompt, reply, work_log,
                 );
             }
@@ -220,7 +219,7 @@ pub(super) fn handle(
                 }
             }
             AppSignal::TurnFinished { node, outcome } => {
-                DiscussionComponent::turn_finished(
+                crate::tui::panes::discussion::window::turn_finished(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                     node,
@@ -228,7 +227,7 @@ pub(super) fn handle(
                 );
             }
             AppSignal::TurnCopyMade => {
-                DiscussionComponent::release_queue(
+                crate::tui::panes::discussion::queue::release(
                     state,
                     global_data.main_thread_channel_sender.clone(),
                 );
@@ -266,7 +265,7 @@ pub(super) fn handle(
                         .is_some_and(|until| until <= crate::util::time::now_secs())
                 });
                 if released || hold_lifted {
-                    DiscussionComponent::release_queue(
+                    crate::tui::panes::discussion::queue::release(
                         state,
                         global_data.main_thread_channel_sender.clone(),
                     );

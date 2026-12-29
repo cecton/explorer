@@ -156,7 +156,6 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     ) -> EventPropagation {
         use crate::tui::modal::conversation_tree::layout::Fold;
         use crate::tui::modal::model_picker;
-        use crate::tui::panes::discussion::DiscussionComponent;
         use crate::tui::state::ModelPickerPurpose;
         use crate::tui::state::RowTarget;
         let Shown { rows, index, .. } = shown;
@@ -242,13 +241,16 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 key: Key::Character('n'),
             }) => {
                 crate::tui::modal::conversation_tree::close(state);
-                DiscussionComponent::open_new_root(state);
+                crate::tui::panes::discussion::window::open_new_root(state);
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('N'),
             }) => {
                 crate::tui::modal::conversation_tree::close(state);
-                crate::tui::focus::open_before(state, DiscussionComponent::open_new_root);
+                crate::tui::focus::open_before(
+                    state,
+                    crate::tui::panes::discussion::window::open_new_root,
+                );
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('m'),
@@ -264,7 +266,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             }) => {
                 if let Some(id) = rows.get(index).and_then(|row| row.target.node()) {
                     crate::tui::modal::conversation_tree::close(state);
-                    DiscussionComponent::open_edit(state, main_tx, id);
+                    crate::tui::panes::discussion::window::open_edit(state, main_tx, id);
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {
@@ -402,12 +404,15 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         main_tx: crate::signal::MainTx,
         target: &crate::tui::state::RowTarget,
     ) {
-        use crate::tui::panes::discussion::DiscussionComponent;
         use crate::tui::state::RowTarget;
         crate::tui::modal::conversation_tree::close(state);
         match target {
-            RowTarget::Queued { window, .. } => DiscussionComponent::show(state, *window),
-            RowTarget::Node(id) => DiscussionComponent::open(state, main_tx, id.clone()),
+            RowTarget::Queued { window, .. } => {
+                crate::tui::panes::discussion::window::show(state, *window)
+            }
+            RowTarget::Node(id) => {
+                crate::tui::panes::discussion::window::open(state, main_tx, id.clone())
+            }
         }
     }
 

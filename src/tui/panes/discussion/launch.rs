@@ -133,11 +133,121 @@ pub(crate) fn launch_window(
             if let Some(discussion) = state.discussions.get_mut(&id) {
                 discussion.investigates = None;
             }
-            crate::tui::panes::discussion::DiscussionComponent::apply_sent(state, id, node, prompt);
+            crate::tui::panes::discussion::launch::apply_sent(state, id, node, prompt);
             Some(Ok(()))
         }
         Err(refusal) => Some(Err(refusal)),
     }
+}
+
+/// Sends the draft of window `id`. A turn running on the node it shows takes it
+/// directly: it joins the loop at its next round and the draft is cleared. A prompt
+/// for any other turn is queued, and stays in the input until its turn starts. A
+/// refused send keeps the draft and explains itself in the window's notice.
+pub(crate) fn send(
+    state: &mut crate::tui::state::AppState,
+    main_tx: crate::signal::MainTx,
+    id: usize,
+) {
+    use crate::tui::modal::model_picker;
+    use crate::tui::panes::discussion::launch::Refusal;
+    use crate::tui::state::ModelPickerPurpose;
+    if crate::tui::panes::discussion::launch::inject(state, id) {
+        return;
+    }
+    let has_model = {
+        let Some(discussion) = state.discussions.get(&id) else {
+            return;
+        };
+        if discussion.draft.text().trim().is_empty() {
+            return;
+        }
+        discussion.model.is_some()
+    };
+    // A queue held back goes first, so that this prompt cannot overtake it.
+    crate::tui::panes::discussion::queue::release(state, main_tx.clone());
+    if state.queued_turns.iter().any(|entry| entry.window == id) {
+        return;
+    }
+    if !has_model {
+        model_picker::open(state, main_tx, ModelPickerPurpose::Window(id));
+        return;
+    }
+    let launched = if state.queued_turns.is_empty() {
+        crate::tui::panes::discussion::launch::launch_window(state, main_tx, id)
+    } else {
+        Some(Err(Refusal::Busy(
+            "prompts are queued ahead of this one".to_string(),
+        )))
+    };
+    match launched {
+        None | Some(Ok(())) => {}
+        Some(Err(Refusal::Busy(_))) => {
+            crate::tui::panes::discussion::queue::enqueue(state, id, None);
+        }
+        Some(Err(Refusal::Quota { until })) => {
+            crate::tui::panes::discussion::queue::enqueue(state, id, Some(until));
+        }
+        Some(Err(refusal)) => {
+            if let Some(discussion) = state.discussions.get_mut(&id) {
+                discussion.notice = Some(refusal.into_reason());
+            }
+        }
+    }
+}
+
+/// Hands the draft of window `id` to the turn running on the node it shows, when
+/// there is one: it joins the loop at its next round and the draft is cleared.
+/// Returns whether it did.
+fn inject(state: &mut crate::tui::state::AppState, id: usize) -> bool {
+    let Some(discussion) = state.discussions.get_mut(&id) else {
+        return false;
+    };
+    let typed = discussion.draft.text().trim().to_string();
+    if typed.is_empty() {
+        return false;
+    }
+    let running = discussion
+        .node
+        .clone()
+        .and_then(|node| state.running_turns.get(&node));
+    let Some(handle) = running else {
+        return false;
+    };
+    {
+        let mut live = handle.live.lock();
+        if live.closed {
+            return false;
+        }
+        live.injected.push_back(typed);
+    }
+    discussion.draft.clear();
+    discussion.notice = None;
+    state.mark_session_dirty();
+    true
+}
+
+/// Makes window `id` show `node`, the node its draft was just sent as.
+fn apply_sent(
+    state: &mut crate::tui::state::AppState,
+    id: usize,
+    node: crate::conversation::NodeId,
+    prompt: String,
+) {
+    let Some(discussion) = state.discussions.get_mut(&id) else {
+        return;
+    };
+    discussion.node = Some(node);
+    discussion.prompt = prompt;
+    discussion.reply.clear();
+    discussion.work_log.clear();
+    discussion.log_start = 0;
+    discussion.thinking.clear();
+    discussion.draft.clear();
+    discussion.loaded = true;
+    discussion.notice = None;
+    discussion.content_revision += 1;
+    crate::tui::panes::discussion::document::start_view(state, id);
 }
 
 /// Whether the node shown by Discussion window `id` has a turn running.
@@ -552,4 +662,869 @@ pub(crate) fn start_turn(
     state.running_turns.insert(node.clone(), handle);
     state.mark_session_dirty();
     Ok(node)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use crate::tui::panes::discussion::launch::Launch;
+    use crate::tui::panes::discussion::launch::Refusal;
+    use crate::tui::panes::discussion::launch::TurnKind;
+    use crate::tui::panes::discussion::launch::compose_launch;
+    use crate::tui::panes::discussion::launch::node_mode;
+    use crate::tui::panes::discussion::launch::start_turn;
+
+    use crate::tui::panes::discussion::queue::queue_hint;
+    use crate::tui::panes::discussion::queue::quota_hold;
+
+    use camino::Utf8PathBuf;
+
+    #[test]
+    fn model_spec_needs_endpoint_model_and_a_known_effort() {
+        let (_tmp, tree, id) = crate::tui::panes::discussion::test_support::node_with_metadata(
+            "endpoint: router\nmodel: org/model-x\neffort: high\n",
+        );
+        let spec = tree.node(&id).unwrap().meta.model_spec().unwrap();
+        assert_eq!(spec.to_string(), "router/org/model-x/high");
+
+        let (_tmp, tree, id) = crate::tui::panes::discussion::test_support::node_with_metadata(
+            "endpoint: router\nmodel: m\n",
+        );
+        assert!(tree.node(&id).unwrap().meta.model_spec().is_none());
+    }
+
+    #[test]
+    fn node_mode_follows_the_node_type() {
+        use crate::agent::Mode;
+        let (_tmp, tree, id) =
+            crate::tui::panes::discussion::test_support::node_with_metadata("type: commit\n");
+        assert_eq!(node_mode(tree.node(&id).unwrap()), Mode::Commit);
+        let (_tmp, tree, id) =
+            crate::tui::panes::discussion::test_support::node_with_metadata("type: compact\n");
+        assert_eq!(node_mode(tree.node(&id).unwrap()), Mode::Feedback);
+    }
+
+    #[tokio::test]
+    async fn no_turn_runs_in_a_repository_the_user_has_not_trusted() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = false;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let refused = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        );
+        assert_eq!(refused, Err(Refusal::Untrusted));
+        assert!(
+            Refusal::Untrusted
+                .into_reason()
+                .contains("trust on the command line")
+        );
+
+        state.trusted = true;
+        let started = start_turn(
+            &mut state,
+            main_tx,
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        );
+        assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_while_the_turn_runs_reaches_the_turn_instead_of_the_queue() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let node = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        )
+        .unwrap();
+        state.discussions.get_mut(&0).unwrap().node = Some(node.clone());
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("also handle the parser");
+
+        crate::tui::panes::discussion::launch::send(&mut state, main_tx, 0);
+
+        let handle = state.running_turns.get(&node).unwrap();
+        assert_eq!(
+            handle.live.lock().take_injected(),
+            ["also handle the parser"]
+        );
+        assert!(state.discussions[&0].draft.text().is_empty());
+        assert!(state.queued_turns.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_message_for_a_closed_turn_is_queued_instead() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let node = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        )
+        .unwrap();
+        state.discussions.get_mut(&0).unwrap().node = Some(node.clone());
+        state.running_turns.get(&node).unwrap().live.lock().closed = true;
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("too late");
+
+        assert!(!crate::tui::panes::discussion::launch::inject(
+            &mut state, 0
+        ));
+        let handle = state.running_turns.get(&node).unwrap();
+        assert!(handle.live.lock().injected.is_empty());
+        assert_eq!(state.discussions[&0].draft.text(), "too late");
+
+        // Sent, it queues on the running turn rather than reaching it.
+        crate::tui::panes::discussion::launch::send(&mut state, main_tx, 0);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0]
+        );
+        assert!(
+            state
+                .running_turns
+                .get(&node)
+                .unwrap()
+                .live
+                .lock()
+                .injected
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resume_is_allowed_on_an_interrupted_node_that_already_has_children() {
+        use crate::conversation::ConversationTree;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        // a2 already has a child, and its own turn failed.
+        let root = state
+            .conversations
+            .read()
+            .node_dir(&NodeId::new("a1"))
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let dir = root.join("a1").join("a2");
+        std::fs::create_dir_all(dir.join("a3")).unwrap();
+        std::fs::write(
+            dir.join("a3").join(crate::conversation::files::METADATA),
+            "status: done\n",
+        )
+        .unwrap();
+        *state.conversations.write() = ConversationTree::load(&root);
+        assert!(
+            !state
+                .conversations
+                .read()
+                .node(&NodeId::new("a2"))
+                .unwrap()
+                .children
+                .is_empty()
+        );
+
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("go on");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(matches!(launch.kind, TurnKind::Continue { .. }));
+        assert!(
+            start_turn(&mut state, main_tx, launch).is_ok(),
+            "a resume of an interrupted node with children must be allowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_model_of_a_window_whose_turn_runs_cannot_be_changed() {
+        use crate::tui::modal::Modal;
+        use crate::tui::modal::model_picker;
+        use crate::tui::state::ModelPickerPurpose;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let node = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        )
+        .unwrap();
+        state.discussions.get_mut(&0).unwrap().node = Some(node);
+
+        model_picker::open(&mut state, main_tx, ModelPickerPurpose::Window(0));
+
+        assert!(
+            !matches!(state.modal, Some(Modal::ModelPicker(_))),
+            "the picker of a running turn never opens"
+        );
+        assert_eq!(
+            state.discussions[&0].notice.as_deref(),
+            Some("this turn is running: its model is fixed until it ends")
+        );
+    }
+
+    #[test]
+    fn a_draft_is_composed_below_a_done_node_and_beside_a_failed_one() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        assert!(compose_launch(&state, 0).is_none());
+
+        for discussion in state.discussions.values_mut() {
+            discussion.draft.set_text("/review bar");
+        }
+        let below = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(below.parent, Some(NodeId::new("a1")));
+        assert_eq!(below.prompt, "Review it.\n\nbar");
+        assert_eq!(below.input.as_deref(), Some("/review bar"));
+        assert_eq!(below.command.as_deref(), Some("review"));
+        assert!(matches!(below.kind, TurnKind::Prompt(Mode::Feedback)));
+
+        let beside = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(beside.parent, Some(NodeId::new("a1")));
+
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/squash main");
+        let squash = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(squash.prompt, "Squash since:\n\nmain");
+        assert_eq!(squash.input.as_deref(), Some("/squash main"));
+        assert_eq!(squash.command.as_deref(), Some("squash"));
+        assert!(matches!(squash.kind, TurnKind::NoSystemPrompt));
+
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("as typed");
+        let typed = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(typed.prompt, "as typed");
+        assert!(typed.input.is_none());
+        assert!(typed.command.is_none());
+
+        state.discussions.get_mut(&0).unwrap().model = None;
+        assert!(compose_launch(&state, 0).is_none());
+    }
+
+    #[test]
+    fn a_whitespace_padded_draft_is_trimmed_and_the_draft_keeps_its_text() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("\n  review the parser  \n");
+        let launch = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(launch.prompt, "review the parser");
+        assert!(launch.input.is_none());
+        assert_eq!(
+            state.discussions[&0].draft.text(),
+            "\n  review the parser  \n"
+        );
+    }
+
+    #[test]
+    fn continue_composes_a_child_of_the_node_shown() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeType;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/continue");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a2")));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
+        assert!(launch.command.is_none());
+
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.node_type = Some(NodeType::Commit);
+            })
+            .unwrap();
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                system_prompt: true
+            }
+        ));
+        assert!(launch.command.is_none());
+        // Resuming an interrupted update keeps it an update, so it is never nudged to commit.
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.command = Some("update".to_string());
+                meta.no_system_prompt = true;
+            })
+            .unwrap();
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                system_prompt: false
+            }
+        ));
+        assert_eq!(launch.command.as_deref(), Some("update"));
+        // The note carries the recorded error and the prompt as typed.
+        assert!(launch.prompt.contains("was interrupted"));
+        assert!(launch.prompt.contains("[Note from Explorer:"));
+        assert!(launch.input.as_deref() == Some("/continue"));
+
+        // Bare, in a new conversation: nothing to resume.
+        state.discussions.get_mut(&0).unwrap().node = None;
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/continue");
+        assert!(matches!(
+            compose_launch(&state, 0),
+            Some(Err(Refusal::Rejected(reason))) if reason.contains("nothing to resume")
+        ));
+    }
+
+    #[test]
+    fn continue_note_carries_the_error_and_says_the_work_was_discarded() {
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.error = Some("rate limited".into());
+                meta.scratch_reset = true;
+            })
+            .unwrap();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/continue finish it");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(launch.prompt.contains("was interrupted: rate limited"));
+        assert!(launch.prompt.contains("discarded"));
+        assert!(!launch.prompt.contains("stash"));
+        assert!(
+            launch
+                .prompt
+                .ends_with("Additional instructions from the user: finish it")
+        );
+    }
+
+    #[test]
+    fn continue_note_does_not_claim_a_discard_when_the_turn_left_nothing() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/continue");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(!launch.prompt.contains("discarded"));
+        assert!(launch.prompt.contains("nothing was lost"));
+    }
+
+    #[test]
+    fn commit_command_composes_a_go_ahead_in_commit_mode() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/commit");
+        let bare = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(bare.parent, Some(NodeId::new("a1")));
+        assert_eq!(bare.prompt, "OK, go ahead.");
+        assert_eq!(bare.input.as_deref(), Some("/commit"));
+        assert!(bare.command.is_none());
+        assert!(matches!(bare.kind, TurnKind::Prompt(Mode::Commit)));
+
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/commit keep the name");
+        let detailed = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(
+            detailed.prompt,
+            "OK, go ahead.\n\nAdditional instructions:\n\nkeep the name"
+        );
+        assert_eq!(detailed.input.as_deref(), Some("/commit keep the name"));
+
+        let root = state.discussions.get_mut(&0).unwrap();
+        root.node = None;
+        assert!(matches!(
+            compose_launch(&state, 0),
+            Some(Ok(Launch { parent: None, .. }))
+        ));
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/commit ");
+        assert!(matches!(
+            compose_launch(&state, 0),
+            Some(Err(Refusal::Rejected(_)))
+        ));
+    }
+
+    #[test]
+    fn a_plain_message_on_a_failed_node_resumes_it() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("keep going, use the other parser");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a2")));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
+        assert!(launch.prompt.contains("was interrupted"));
+        assert_eq!(
+            launch.input.as_deref(),
+            Some("keep going, use the other parser")
+        );
+        assert!(launch.command.is_none());
+
+        // A slash command keeps its meaning: it runs as a sibling of the failed node.
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/review bar");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a1")));
+        assert!(matches!(launch.kind, TurnKind::Prompt(Mode::Feedback)));
+
+        // A done node takes a child as before.
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("and now this");
+        let launch = compose_launch(&state, 0).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a1")));
+        assert!(matches!(launch.kind, TurnKind::Prompt(Mode::Feedback)));
+    }
+
+    #[test]
+    fn update_command_composes_its_task_as_a_commit_turn() {
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        for (typed, expected) in [
+            ("/update", crate::agent::commands::update_prompt("")),
+            (
+                "/update docs/ only",
+                crate::agent::commands::update_prompt("docs/ only"),
+            ),
+        ] {
+            state.discussions.get_mut(&0).unwrap().draft.set_text(typed);
+            let launch = compose_launch(&state, 0).unwrap().unwrap();
+            assert_eq!(launch.parent, Some(NodeId::new("a1")));
+            assert_eq!(launch.prompt, expected);
+            assert_eq!(launch.input.as_deref(), Some(typed));
+            assert_eq!(launch.command.as_deref(), Some("update"));
+            assert!(matches!(launch.kind, TurnKind::Update));
+        }
+
+        // Unlike `/commit`, an update needs no node to go with: it runs in a new conversation too.
+        let root = state.discussions.get_mut(&0).unwrap();
+        root.node = None;
+        root.draft.set_text("/update ");
+        assert!(matches!(
+            compose_launch(&state, 0),
+            Some(Ok(Launch { parent: None, .. }))
+        ));
+    }
+
+    #[test]
+    fn an_update_node_replays_as_an_update_turn() {
+        use crate::conversation::ConversationTree;
+        use crate::conversation::NodeId;
+        use crate::model_spec::ModelSpec;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        let update = root.join("a1");
+        std::fs::create_dir_all(&update).unwrap();
+        std::fs::write(
+            update.join(crate::conversation::files::METADATA),
+            "type: commit\ncommand: update\nsystem-prompt: off\n",
+        )
+        .unwrap();
+        let tree = ConversationTree::load(&root);
+        let spec = ModelSpec::parse("mock/m/low").unwrap();
+        let launch = Launch::replay(&tree, &NodeId::new("a1"), "go".to_string(), spec).unwrap();
+        assert!(matches!(launch.kind, TurnKind::Update));
+        assert_eq!(launch.command.as_deref(), Some("update"));
+    }
+
+    #[test]
+    fn a_message_on_a_cancelled_node_resumes_it() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeStatus;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.status = Some(NodeStatus::Cancelled);
+            })
+            .unwrap();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("go on");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a2")));
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Feedback,
+                ..
+            }
+        ));
+        assert!(launch.prompt.contains(crate::conversation::CANCELLED_ERROR));
+    }
+
+    #[test]
+    fn a_failed_commit_node_resumes_in_commit_mode() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeType;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.node_type = Some(NodeType::Commit);
+            })
+            .unwrap();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("go on");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert!(matches!(
+            launch.kind,
+            TurnKind::Continue {
+                mode: Mode::Commit,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_message_on_a_failed_compact_node_does_not_resume_it() {
+        use crate::agent::Mode;
+        use crate::conversation::NodeId;
+        use crate::conversation::NodeType;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state
+            .conversations
+            .write()
+            .update_meta(&NodeId::new("a2"), |meta| {
+                meta.node_type = Some(NodeType::Compact);
+            })
+            .unwrap();
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("try again");
+        let launch = compose_launch(&state, 1).unwrap().unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a1")));
+        assert!(matches!(launch.kind, TurnKind::Prompt(Mode::Feedback)));
+
+        // And `/continue` there is refused rather than building on nothing.
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/continue");
+        assert!(matches!(
+            compose_launch(&state, 1),
+            Some(Err(Refusal::Rejected(reason))) if reason.contains("no work to resume")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_feedback_turn_in_place_starts_beside_copies() {
+        use crate::agent::turn::TurnHandle;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state
+            .running_turns
+            .insert(NodeId::new("c1"), TurnHandle::for_test_copy(true));
+
+        // The repository of the test has no build, so the turn is planned in place.
+        let started = start_turn(
+            &mut state,
+            main_tx,
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        );
+        assert!(started.is_ok(), "{started:?}");
+        assert_eq!(state.running_turns.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_turns_of_the_repository_still_exclude_each_other() {
+        use crate::agent::Mode;
+        use crate::agent::turn::TurnHandle;
+        use crate::conversation::NodeId;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state
+            .running_turns
+            .insert(NodeId::new("c1"), TurnHandle::for_test_copy(true));
+        let commit = Launch {
+            kind: TurnKind::Prompt(Mode::Commit),
+            ..crate::tui::panes::discussion::test_support::feedback_launch()
+        };
+        assert!(start_turn(&mut state, main_tx.clone(), commit).is_ok());
+
+        // The commit now works the repository itself: nothing else may join it.
+        let other = Launch {
+            kind: TurnKind::Prompt(Mode::Commit),
+            ..crate::tui::panes::discussion::test_support::feedback_launch()
+        };
+        let Err(Refusal::Busy(reason)) = start_turn(&mut state, main_tx.clone(), other) else {
+            panic!("a second repository turn started");
+        };
+        assert!(reason.contains("repository itself"), "{reason}");
+        let Err(Refusal::Busy(reason)) = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        ) else {
+            panic!("a feedback turn started beside a commit");
+        };
+        assert!(reason.contains("repository itself"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_used_up_quota_refuses_a_turn_until_the_reset() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+
+        let refused = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        );
+        assert_eq!(refused, Err(Refusal::Quota { until: resets_at }));
+        assert!(
+            Refusal::Quota { until: resets_at }
+                .into_reason()
+                .contains("used up until")
+        );
+
+        // The window has started over: the turn runs.
+        state.usage.get_mut("mock").unwrap().windows[0].resets_at =
+            Some(crate::util::time::now_secs() - 1);
+        let started = start_turn(
+            &mut state,
+            main_tx,
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        );
+        assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_with_the_quota_used_up_is_queued_until_the_reset() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state.discussions.get_mut(&0).unwrap().draft.set_text("go");
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+
+        // The prompt is accepted and queued rather than sent into the used-up quota.
+        crate::tui::panes::discussion::launch::send(&mut state, main_tx.clone(), 0);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0]
+        );
+        assert!(state.running_turns.is_empty());
+        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        assert!(
+            queue_hint(&state, 0)
+                .unwrap()
+                .starts_with("queued · 1st · ")
+        );
+        assert!(quota_hold(&state, 0).is_some());
+
+        // Nothing tries the prompt again before the reset passes.
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx.clone());
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0]
+        );
+        assert_eq!(state.discussions[&0].notice, None);
+
+        // The hold lifts and the window has started over: the prompt starts on its own.
+        state.queued_turns[0].hold_until = Some(crate::util::time::now_secs() - 1);
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at - 7200)),
+        );
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx);
+        assert!(state.queued_turns.is_empty());
+        assert_eq!(state.running_turns.len(), 1);
+    }
+
+    #[test]
+    fn replay_keeps_parent_mode_and_command_of_the_node() {
+        use crate::agent::Mode;
+        use crate::conversation::ConversationTree;
+        use crate::conversation::NodeId;
+        use crate::model_spec::ModelSpec;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        let parent = root.join("a1");
+        let commit = parent.join("a2");
+        let compact = parent.join("a3");
+        let squash = parent.join("a4");
+        for (dir, metadata) in [
+            (&parent, "type: feedback\n"),
+            (&commit, "type: commit\ncommand: review\n"),
+            (&compact, "type: compact\n"),
+            (
+                &squash,
+                "type: commit\ncommand: squash\nsystem-prompt: off\n",
+            ),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(crate::conversation::files::METADATA), metadata).unwrap();
+        }
+        let tree = ConversationTree::load(&root);
+        let spec = ModelSpec::parse("mock/m/low").unwrap();
+
+        let launch =
+            Launch::replay(&tree, &NodeId::new("a2"), "do it".to_string(), spec.clone()).unwrap();
+        assert_eq!(launch.parent, Some(NodeId::new("a1")));
+        assert_eq!(launch.prompt, "do it");
+        assert!(matches!(launch.kind, TurnKind::Prompt(Mode::Commit)));
+        assert_eq!(launch.command.as_deref(), Some("review"));
+
+        let typed = "/compact keep names".to_string();
+        let launch = Launch::replay(&tree, &NodeId::new("a3"), typed, spec.clone()).unwrap();
+        assert!(
+            matches!(launch.kind, TurnKind::Compact { ref instructions } if instructions == "keep names")
+        );
+
+        let launch =
+            Launch::replay(&tree, &NodeId::new("a4"), "x".to_string(), spec.clone()).unwrap();
+        assert!(matches!(launch.kind, TurnKind::NoSystemPrompt));
+        assert_eq!(launch.command.as_deref(), Some("squash"));
+
+        let root_launch =
+            Launch::replay(&tree, &NodeId::new("a1"), "hi".to_string(), spec).unwrap();
+        assert_eq!(root_launch.parent, None);
+        assert!(matches!(root_launch.kind, TurnKind::Prompt(Mode::Feedback)));
+    }
 }

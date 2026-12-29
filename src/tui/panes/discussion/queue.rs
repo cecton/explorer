@@ -52,7 +52,7 @@ pub(crate) fn take_back(
         return;
     };
     drop_queue_entry(state, entry.window);
-    crate::tui::panes::discussion::DiscussionComponent::release_queue(state, main_tx);
+    crate::tui::panes::discussion::queue::release(state, main_tx);
 }
 
 /// Takes back the prompt window `window` queued, if any. Its text stays the draft of
@@ -64,7 +64,7 @@ pub(crate) fn take_back_window(
     window: usize,
 ) {
     drop_queue_entry(state, window);
-    crate::tui::panes::discussion::DiscussionComponent::release_queue(state, main_tx);
+    crate::tui::panes::discussion::queue::release(state, main_tx);
 }
 
 pub(crate) fn ordinal(rank: usize) -> String {
@@ -125,167 +125,520 @@ pub(crate) fn move_queued(state: &mut crate::tui::state::AppState, window: usize
     }
 }
 
-impl crate::tui::panes::discussion::DiscussionComponent {
-    /// Gives the messages the user sent that the turn never read back to the windows
-    /// showing `node`, under whatever they hold now.
-    pub(crate) fn restore_injected(
-        state: &mut crate::tui::state::AppState,
-        node: &crate::conversation::NodeId,
-        handle: &crate::agent::turn::TurnHandle,
-    ) {
-        let pending = handle.live.lock().take_injected();
-        if pending.is_empty() {
-            return;
+/// Gives the messages the user sent that the turn never read back to the windows
+/// showing `node`, under whatever they hold now.
+pub(crate) fn restore_injected(
+    state: &mut crate::tui::state::AppState,
+    node: &crate::conversation::NodeId,
+    handle: &crate::agent::turn::TurnHandle,
+) {
+    let pending = handle.live.lock().take_injected();
+    if pending.is_empty() {
+        return;
+    }
+    let shown: Vec<usize> = state
+        .discussions
+        .iter()
+        .filter(|(_, discussion)| discussion.node.as_ref() == Some(node))
+        .map(|(id, _)| *id)
+        .collect();
+    let Some(&first) = shown.first() else {
+        return;
+    };
+    if let Some(discussion) = state.discussions.get_mut(&first) {
+        let mut text = discussion.draft.text().to_string();
+        for content in &pending {
+            if !text.trim().is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(content);
         }
-        let shown: Vec<usize> = state
-            .discussions
-            .iter()
-            .filter(|(_, discussion)| discussion.node.as_ref() == Some(node))
-            .map(|(id, _)| *id)
-            .collect();
-        let Some(&first) = shown.first() else {
+        discussion.draft.set_text(text);
+    }
+    state.mark_session_dirty();
+}
+
+/// Starts the queued prompts in order, for as long as each is admitted and none
+/// waits on its quota.
+pub(crate) fn release(state: &mut crate::tui::state::AppState, main_tx: crate::signal::MainTx) {
+    use crate::tui::panes::discussion::launch::Refusal;
+    loop {
+        let Some(entry) = state.queued_turns.first().cloned() else {
             return;
         };
-        if let Some(discussion) = state.discussions.get_mut(&first) {
-            let mut text = discussion.draft.text().to_string();
-            for content in &pending {
-                if !text.trim().is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(content);
-            }
-            discussion.draft.set_text(text);
+        if entry
+            .hold_until
+            .is_some_and(|until| until > crate::util::time::now_secs())
+        {
+            return;
         }
-        state.mark_session_dirty();
-    }
-
-    /// Starts the queued prompts in order, for as long as each is admitted and none
-    /// waits on its quota.
-    pub(crate) fn release_queue(
-        state: &mut crate::tui::state::AppState,
-        main_tx: crate::signal::MainTx,
-    ) {
-        use crate::tui::panes::discussion::launch::Refusal;
-        loop {
-            let Some(entry) = state.queued_turns.first().cloned() else {
-                return;
-            };
-            if entry
-                .hold_until
-                .is_some_and(|until| until > crate::util::time::now_secs())
-            {
-                return;
-            }
-            let id = entry.window;
-            let Some(discussion) = state.discussions.get_mut(&id) else {
+        let id = entry.window;
+        let Some(discussion) = state.discussions.get_mut(&id) else {
+            state.queued_turns.remove(0);
+            continue;
+        };
+        if discussion.node != entry.parent {
+            discussion.notice =
+                Some("this window moved on since the prompt was queued".to_string());
+            state.queued_turns.remove(0);
+            continue;
+        }
+        let refusal = match crate::tui::panes::discussion::launch::launch_window(
+            state,
+            main_tx.clone(),
+            id,
+        ) {
+            None | Some(Ok(())) => {
                 state.queued_turns.remove(0);
-                continue;
-            };
-            if discussion.node != entry.parent {
-                discussion.notice =
-                    Some("this window moved on since the prompt was queued".to_string());
-                state.queued_turns.remove(0);
+                if let Some(discussion) = state.discussions.get_mut(&id) {
+                    discussion.notice = None;
+                }
                 continue;
             }
-            let refusal = match crate::tui::panes::discussion::launch::launch_window(
-                state,
-                main_tx.clone(),
-                id,
-            ) {
-                None | Some(Ok(())) => {
-                    state.queued_turns.remove(0);
-                    if let Some(discussion) = state.discussions.get_mut(&id) {
-                        discussion.notice = None;
-                    }
-                    continue;
-                }
-                Some(Err(refusal)) => refusal,
+            Some(Err(refusal)) => refusal,
+        };
+        let busy = matches!(refusal, Refusal::Busy(_));
+        let hold_until = match &refusal {
+            Refusal::Quota { until } => Some(*until),
+            Refusal::Busy(_) | Refusal::DirtyTree | Refusal::Untrusted | Refusal::Rejected(_) => {
+                None
+            }
+        };
+        let held = matches!(
+            refusal,
+            Refusal::Busy(_) | Refusal::DirtyTree | Refusal::Quota { .. }
+        );
+        let reason = refusal.into_reason();
+        if held {
+            if let Some(head) = state.queued_turns.first_mut() {
+                head.hold_until = hold_until;
+            }
+        } else {
+            state.queued_turns.remove(0);
+        }
+        if let Some(discussion) = state.discussions.get_mut(&id) {
+            discussion.notice = match (held, hold_until) {
+                (false, _) => Some(reason),
+                // The status line derives the quota hold from the queue entry.
+                (true, Some(_)) => None,
+                // "queued" already says it, and the end of the blocking turn retries.
+                (true, None) if busy => None,
+                (true, None) => Some(format!("{reason} · Enter:Retry")),
             };
-            let busy = matches!(refusal, Refusal::Busy(_));
-            let hold_until = match &refusal {
-                Refusal::Quota { until } => Some(*until),
-                Refusal::Busy(_)
-                | Refusal::DirtyTree
-                | Refusal::Untrusted
-                | Refusal::Rejected(_) => None,
-            };
-            let held = matches!(
-                refusal,
-                Refusal::Busy(_) | Refusal::DirtyTree | Refusal::Quota { .. }
-            );
-            let reason = refusal.into_reason();
-            if held {
-                if let Some(head) = state.queued_turns.first_mut() {
-                    head.hold_until = hold_until;
-                }
-            } else {
-                state.queued_turns.remove(0);
-            }
-            if let Some(discussion) = state.discussions.get_mut(&id) {
-                discussion.notice = match (held, hold_until) {
-                    (false, _) => Some(reason),
-                    // The status line derives the quota hold from the queue entry.
-                    (true, Some(_)) => None,
-                    // "queued" already says it, and the end of the blocking turn retries.
-                    (true, None) if busy => None,
-                    (true, None) => Some(format!("{reason} · Enter:Retry")),
-                };
-            }
-            if held {
-                return;
-            }
+        }
+        if held {
+            return;
         }
     }
+}
 
-    /// Settles the turn of `node` that ended with `outcome` and moves the queue on.
-    pub(crate) fn turn_finished(
-        state: &mut crate::tui::state::AppState,
-        main_tx: crate::signal::MainTx,
-        node: &crate::conversation::NodeId,
-        outcome: &crate::conversation::metadata::TurnOutcome,
-    ) {
-        use crate::conversation::NodeStatus;
-        use crate::tui::pane_manager::Window;
-        use crate::tui::panes::git_log::GitLogPaneComponent;
-        let finished = state.running_turns.remove(node);
-        if let Some(handle) = &finished {
-            let (reply, work_log) = {
-                let live = handle.live.lock();
-                (live.reply.clone(), live.work_log.clone())
-            };
-            for (id, discussion) in state.discussions.iter_mut() {
-                if discussion.node.as_ref() == Some(node) {
-                    discussion.show_finished_turn(&reply, &work_log);
-                    if outcome.status == NodeStatus::Done {
-                        discussion.thinking.clear();
-                        state
-                            .pane_manager
-                            .set_window_scroll(&Window::Discussion(*id), 0);
-                    }
-                }
-            }
+#[cfg(test)]
+mod tests {
+
+    use crate::tui::panes::discussion::launch::Launch;
+    use crate::tui::panes::discussion::launch::Refusal;
+    use crate::tui::panes::discussion::launch::TurnKind;
+
+    use crate::tui::panes::discussion::launch::start_turn;
+    use crate::tui::panes::discussion::queue::drop_queue_entry;
+    use crate::tui::panes::discussion::queue::move_queued;
+    use crate::tui::panes::discussion::queue::ordinal;
+    use crate::tui::panes::discussion::queue::queue_hint;
+    use crate::tui::panes::discussion::queue::quota_hold;
+    use crate::tui::panes::discussion::queue::take_back;
+
+    #[tokio::test]
+    async fn a_message_the_turn_never_read_goes_back_to_the_input() {
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let node = start_turn(
+            &mut state,
+            main_tx.clone(),
+            crate::tui::panes::discussion::test_support::feedback_launch(),
+        )
+        .unwrap();
+        let handle = state.running_turns.get(&node).unwrap().clone();
+        handle
+            .live
+            .lock()
+            .injected
+            .push_back("never read".to_string());
+
+        // The window has something newer typed in it; the message lands under it.
+        state.discussions.get_mut(&0).unwrap().node = Some(node.clone());
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("typed later");
+        crate::tui::panes::discussion::queue::restore_injected(&mut state, &node, &handle);
+        assert_eq!(
+            state.discussions[&0].draft.text(),
+            "typed later\nnever read"
+        );
+
+        // An empty input takes the message as is.
+        state.discussions.get_mut(&0).unwrap().draft.clear();
+        handle.live.lock().injected.push_back("again".to_string());
+        crate::tui::panes::discussion::queue::restore_injected(&mut state, &node, &handle);
+        assert_eq!(state.discussions[&0].draft.text(), "again");
+    }
+
+    #[test]
+    fn ordinal_names_a_place_in_the_queue() {
+        let places: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111]
+            .into_iter()
+            .map(ordinal)
+            .collect();
+        assert_eq!(
+            places,
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st",
+                "111th"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_queued_prompt_moves_one_place_at_a_time_and_stops_at_the_ends() {
+        use crate::tui::state::AppState;
+        let mut state = AppState::blank_for_test();
+        crate::tui::panes::discussion::test_support::queue(&mut state, &[7, 8, 9]);
+
+        move_queued(&mut state, 9, true);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [7, 9, 8]
+        );
+        move_queued(&mut state, 9, true);
+        move_queued(&mut state, 9, true);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [9, 7, 8]
+        );
+        move_queued(&mut state, 7, false);
+        move_queued(&mut state, 7, false);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [9, 8, 7]
+        );
+        move_queued(&mut state, 4, true);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [9, 8, 7]
+        );
+
+        drop_queue_entry(&mut state, 8);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [9, 7]
+        );
+        assert!(
+            queue_hint(&state, 7)
+                .unwrap()
+                .starts_with("queued · 2nd · ")
+        );
+        assert!(queue_hint(&state, 8).is_none());
+    }
+
+    #[test]
+    fn take_back_takes_the_head_most_prompt_below_the_node() {
+        use crate::conversation::NodeId;
+        use crate::tui::state::DiscussionState;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 1,
+                parent: Some(NodeId::new("a1")),
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 2,
+                parent: Some(NodeId::new("a1")),
+                hold_until: None,
+            },
+        ];
+        state.discussions.insert(
+            2,
+            DiscussionState {
+                node: Some(NodeId::new("a1")),
+                ..Default::default()
+            },
+        );
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("queued text");
+
+        take_back(
+            &mut state,
+            tokio::sync::mpsc::channel(1).0,
+            &NodeId::new("a3"),
+        );
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [1, 2]
+        );
+
+        // The head-most entry leaves the queue and its text stays its window's draft;
+        // release then drops the other window's entry, whose draft is empty.
+        take_back(&mut state, main_tx, &NodeId::new("a1"));
+        assert!(state.queued_turns.is_empty());
+        assert_eq!(state.discussions[&1].draft.text(), "queued text");
+    }
+
+    #[tokio::test]
+    async fn a_copy_still_being_made_holds_the_repository_and_the_queue_in_order() {
+        use crate::agent::Mode;
+        use crate::agent::turn::TurnHandle;
+        use crate::conversation::NodeId;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state
+            .running_turns
+            .insert(NodeId::new("c1"), TurnHandle::for_test_copy(false));
+
+        // A copy still being walked reads the tree: the commit waits for the walk to end.
+        let commit = Launch {
+            kind: TurnKind::Prompt(Mode::Commit),
+            ..crate::tui::panes::discussion::test_support::feedback_launch()
+        };
+        let Err(Refusal::Busy(reason)) = start_turn(&mut state, main_tx.clone(), commit) else {
+            panic!("a commit started while a copy was being made");
+        };
+        assert!(
+            reason.contains("1 feedback turn is still copying"),
+            "{reason}"
+        );
+
+        // The commit is first in the queue: a feedback prompt behind it does not jump ahead.
+        for (window, text) in [(0, "/commit"), (1, "look at x")] {
+            state
+                .discussions
+                .get_mut(&window)
+                .unwrap()
+                .draft
+                .set_text(text);
         }
-        let updated = state
-            .conversations
-            .write()
-            .update_meta(node, |meta| meta.record_outcome(outcome));
-        if let Err(e) = updated {
-            tracing::warn!("failed to save the outcome of {}: {e}", node.as_str());
-        }
-        // A failed turn does not hand its prompt back: the input stays as the
-        // user left it, and a message sent there resumes the turn.
-        //
-        // What the user sent that the turn never read goes back to the input
-        // rather than vanishing with it.
-        if let Some(handle) = &finished {
-            Self::restore_injected(state, node, handle);
-        }
-        // A turn may have moved HEAD or discarded its work: refresh what shows git state.
-        for (id, win) in &state.git_logs {
-            GitLogPaneComponent::reload_log(state.repo.clone(), main_tx.clone(), *id, &win.source);
-        }
-        Self::release_queue(state, main_tx.clone());
-        crate::tui::after_agents::arm(state, main_tx.clone());
-        state.spawn_status_check(main_tx);
+        let parent = state.discussions[&0].node.clone();
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 0,
+                parent,
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 1,
+                parent: Some(NodeId::new("a2")),
+                hold_until: None,
+            },
+        ];
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx.clone());
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0, 1]
+        );
+        assert_eq!(state.running_turns.len(), 1);
+        assert_eq!(state.discussions[&0].notice, None);
+        assert_eq!(state.discussions[&1].notice, None);
+
+        // The copy is made: the commit starts without waiting for the turn made in it.
+        state
+            .running_turns
+            .insert(NodeId::new("c1"), TurnHandle::for_test_copy(true));
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx);
+        assert_eq!(state.running_turns.len(), 2);
+        assert!(!crate::tui::panes::discussion::test_support::queued_windows(&state).contains(&0));
+    }
+
+    #[test]
+    fn dropping_the_head_of_the_queue_asks_for_a_release() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 0,
+                parent: None,
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 1,
+                parent: None,
+                hold_until: None,
+            },
+        ];
+        crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 1);
+        assert!(!state.release_pending);
+        crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 0);
+        assert!(state.release_pending);
+    }
+
+    #[test]
+    fn moving_a_prompt_past_a_quota_held_head_asks_for_a_release() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 0,
+                parent: None,
+                hold_until: Some(crate::util::time::now_secs() + 3600),
+            },
+            PendingTurn {
+                window: 1,
+                parent: None,
+                hold_until: None,
+            },
+        ];
+        crate::tui::panes::discussion::queue::move_queued(&mut state, 1, true);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [1, 0]
+        );
+        assert!(state.release_pending);
+    }
+
+    #[test]
+    fn taking_back_a_queued_prompt_clears_the_held_notice() {
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.queued_turns = vec![PendingTurn {
+            window: 1,
+            parent: None,
+            hold_until: None,
+        }];
+        state.discussions.get_mut(&1).unwrap().notice =
+            Some("the working tree has uncommitted changes · Enter:Retry".to_string());
+        crate::tui::panes::discussion::queue::drop_queue_entry(&mut state, 1);
+        assert_eq!(state.discussions[&1].notice, None);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_behind_a_held_commit_queues_behind_it() {
+        use crate::agent::turn::TurnHandle;
+        use crate::conversation::NodeId;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(8);
+        state
+            .running_turns
+            .insert(NodeId::new("c1"), TurnHandle::for_test_copy(false));
+        state
+            .discussions
+            .get_mut(&0)
+            .unwrap()
+            .draft
+            .set_text("/commit");
+        state
+            .discussions
+            .get_mut(&1)
+            .unwrap()
+            .draft
+            .set_text("/compact");
+        let parent = state.discussions[&0].node.clone();
+        state.queued_turns = vec![PendingTurn {
+            window: 0,
+            parent,
+            hold_until: None,
+        }];
+
+        // A compact turn would be admitted beside the copy, but the commit ahead of it waits.
+        crate::tui::panes::discussion::launch::send(&mut state, main_tx, 1);
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0, 1]
+        );
+        assert_eq!(state.running_turns.len(), 1);
+    }
+
+    #[test]
+    fn a_queued_prompt_that_cannot_be_sent_leaves_the_queue() {
+        use crate::conversation::NodeId;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
+        state.discussions.get_mut(&0).unwrap().draft.set_text("go");
+        state.discussions.get_mut(&1).unwrap().draft.set_text("   ");
+        state.queued_turns = vec![
+            PendingTurn {
+                window: 5,
+                parent: None,
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 1,
+                parent: Some(NodeId::new("a2")),
+                hold_until: None,
+            },
+            PendingTurn {
+                window: 0,
+                parent: None,
+                hold_until: None,
+            },
+        ];
+
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx);
+
+        assert!(state.queued_turns.is_empty());
+        assert!(state.running_turns.is_empty());
+        assert!(state.discussions[&1].notice.is_none());
+        assert_eq!(
+            state.discussions[&0].notice.as_deref(),
+            Some("this window moved on since the prompt was queued")
+        );
+        assert_eq!(state.discussions[&0].draft.text(), "go");
+    }
+
+    #[test]
+    fn a_hold_that_lifts_into_a_still_used_up_quota_is_held_again() {
+        use crate::conversation::NodeId;
+        use crate::tui::state::PendingTurn;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _main_rx) = tokio::sync::mpsc::channel(1);
+        state.discussions.get_mut(&0).unwrap().draft.set_text("go");
+        let resets_at = crate::util::time::now_secs() + 3600;
+        state.usage.insert(
+            "mock".to_string(),
+            crate::usage::Usage::used_up(Some(resets_at)),
+        );
+        state.queued_turns = vec![PendingTurn {
+            window: 0,
+            parent: Some(NodeId::new("a1")),
+            hold_until: Some(crate::util::time::now_secs() - 1),
+        }];
+
+        crate::tui::panes::discussion::queue::release(&mut state, main_tx);
+
+        // The quota is still used up: the prompt waits for the new reset, not a failure.
+        assert_eq!(
+            crate::tui::panes::discussion::test_support::queued_windows(&state),
+            [0]
+        );
+        assert_eq!(state.queued_turns[0].hold_until, Some(resets_at));
+        assert_eq!(state.discussions[&0].notice, None);
+        let hold = quota_hold(&state, 0).unwrap();
+        assert!(hold.starts_with("the quota is used up"), "{hold}");
     }
 }

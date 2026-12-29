@@ -212,7 +212,6 @@ pub(crate) fn conversations_loaded(
     main_tx: crate::signal::MainTx,
 ) {
     use crate::tui::pane_manager::Window;
-    use crate::tui::panes::discussion::DiscussionComponent;
     let tree = std::sync::Arc::clone(&state.conversations);
     let tree = tree.read();
     state
@@ -232,7 +231,7 @@ pub(crate) fn conversations_loaded(
         .collect();
     for (id, exists) in restored {
         if exists {
-            DiscussionComponent::load_content(state, main_tx.clone(), id);
+            crate::tui::panes::discussion::window::load_content(state, main_tx.clone(), id);
         } else {
             crate::tui::focus::close_window(state, Window::Discussion(id));
         }

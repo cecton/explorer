@@ -154,9 +154,7 @@ impl TodoComponent {
             return;
         };
         match key {
-            'i' => {
-                crate::tui::panes::discussion::DiscussionComponent::open_investigation(state, &todo)
-            }
+            'i' => crate::tui::panes::discussion::window::open_investigation(state, &todo),
             's' => Self::open_picker(state, &todo, true),
             _ => Self::open_picker(state, &todo, false),
         }
@@ -416,7 +414,7 @@ impl TodoComponent {
                 // A conversation deleted since the item was linked shows as missing: there is
                 // nothing to open.
                 if state.conversations.read().node(&node).is_some() {
-                    crate::tui::panes::discussion::DiscussionComponent::open(state, main_tx, node);
+                    crate::tui::panes::discussion::window::open(state, main_tx, node);
                 }
             }
             document::Block::Title
