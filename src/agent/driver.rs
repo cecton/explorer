@@ -187,7 +187,7 @@ async fn drive(
     closing: Closing<'_>,
     recorder: &mut crate::agent::turn::live::Recorder,
 ) -> Result<(), String> {
-    use crate::agent::wire::{Command, Event};
+    use crate::agent::wire::{Command, Event, Report};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     let injector = recorder.injector();
     // The recorder may come from a run that closed it when it finished.
@@ -254,43 +254,15 @@ async fn drive(
             Err(_) => continue,
         };
         let reply = match event {
-            Event::Message { message } => {
-                streaming = false;
-                recorder.message(&message);
-                None
-            }
-            Event::BeginAnswer => {
-                streaming = true;
-                recorder.begin_answer();
-                None
-            }
-            Event::Chunk { thinking, text } => {
-                recorder.chunk(thinking, &text);
-                None
-            }
-            Event::FlushPartialAnswer => {
-                streaming = false;
-                recorder.flush_partial_answer();
-                None
-            }
-            Event::AnswerCallsTools => {
-                streaming = false;
-                recorder.answer_calls_tools();
-                None
-            }
-            Event::RequestSize {
-                tokens_in,
-                cached_in,
-            } => {
-                recorder.request_size(tokens_in, cached_in);
-                None
-            }
-            Event::ToolCall { description } => {
-                recorder.tool_call(description);
-                None
-            }
-            Event::Activity { activity } => {
-                recorder.activity(activity);
+            Event::Report { report } => {
+                match report {
+                    Report::BeginAnswer => streaming = true,
+                    Report::Message { .. }
+                    | Report::FlushPartialAnswer
+                    | Report::AnswerCallsTools => streaming = false,
+                    _ => {}
+                }
+                recorder.apply(report);
                 None
             }
             // A cancelled run starts no round and asks for no commit.

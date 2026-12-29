@@ -15,8 +15,6 @@ struct WireSink {
     commands: tokio::sync::mpsc::UnboundedReceiver<crate::agent::wire::Command>,
     /// What came with the answer to a `Settle`, for the next round to take.
     arrived: Vec<crate::agent::Message>,
-    /// The sub-agents the run may call, set once it has its tools.
-    agents: Option<crate::agent::subagent::Subagents>,
 }
 
 impl WireSink {
@@ -73,64 +71,9 @@ impl crate::agent::sink::Sink for WireSink {
         })
     }
 
-    fn message(&mut self, message: &crate::agent::Message) {
+    fn report(&mut self, report: crate::agent::wire::Report) {
         use crate::agent::wire::Event;
-        Self::emit(&Event::Message {
-            message: message.clone(),
-        });
-    }
-
-    fn begin_answer(&mut self) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::BeginAnswer);
-    }
-
-    fn chunk(&mut self, is_thinking: bool, text: &str) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::Chunk {
-            thinking: is_thinking,
-            text: text.to_string(),
-        });
-    }
-
-    fn flush_partial_answer(&mut self) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::FlushPartialAnswer);
-    }
-
-    fn answer_calls_tools(&mut self) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::AnswerCallsTools);
-    }
-
-    fn request_size(&mut self, tokens_in: Option<u64>, cached_in: Option<u64>) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::RequestSize {
-            tokens_in,
-            cached_in,
-        });
-    }
-
-    fn tool_call(&mut self, description: String) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::ToolCall { description });
-    }
-
-    fn activity(&mut self, activity: Option<String>) {
-        use crate::agent::wire::Event;
-        Self::emit(&Event::Activity { activity });
-    }
-
-    fn run_agent<'a>(
-        &'a mut self,
-        call: &'a crate::agent::ToolCall,
-    ) -> Pin<Box<dyn Future<Output = String> + Send + 'a>> {
-        Box::pin(async move {
-            match &mut self.agents {
-                Some(agents) => agents.run(call).await,
-                None => "error: this run may not start sub-agents".to_string(),
-            }
-        })
+        Self::emit(&Event::Report { report });
     }
 }
 
@@ -142,6 +85,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
     use crate::agent::sink::Sink;
     use crate::agent::subagent::Subagents;
     use crate::agent::tools::ToolContext;
+    use crate::agent::wire::Report;
     use crate::agent::wire::Start;
     use crate::conversation::NodeId;
     use std::sync::Arc;
@@ -174,27 +118,37 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
     }
     if compact {
         // A compact turn is a single answer, without tools.
-        sink.begin_answer();
+        sink.report(Report::BeginAnswer);
         let response = match crate::agent::llm::stream_chat(
             &target,
             &session,
             &system,
             &messages,
             &[],
-            |is_thinking, text| sink.chunk(is_thinking, text),
+            |thinking, text| {
+                sink.report(Report::Chunk {
+                    thinking,
+                    text: text.to_string(),
+                })
+            },
         )
         .await
         {
             Ok(response) => response,
             Err(error) => {
-                sink.flush_partial_answer();
+                sink.report(Report::FlushPartialAnswer);
                 return Err(error);
             }
         };
-        sink.request_size(response.tokens_in, response.cached_in);
-        sink.message(&Message::Assistant {
-            content: response.text,
-            tool_calls: Vec::new(),
+        sink.report(Report::RequestSize {
+            tokens_in: response.tokens_in,
+            cached_in: response.cached_in,
+        });
+        sink.report(Report::Message {
+            message: Message::Assistant {
+                content: response.text,
+                tool_calls: Vec::new(),
+            },
         });
         return Ok(());
     }
@@ -220,7 +174,6 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
         knowledge,
         ui: Default::default(),
     });
-    let agent_tool = agents.as_ref().map(|agents| agents.tool.clone());
     use crate::agent::todo_tool::Access;
     let subagent_context = Arc::new(ToolContext {
         root: context.root.clone(),
@@ -237,7 +190,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
         knowledge: context.knowledge,
         ui: Default::default(),
     });
-    sink.agents = agents.map(|agents| {
+    let mut subagents = agents.map(|agents| {
         Subagents::new(
             agents,
             subagent_context,
@@ -251,7 +204,7 @@ async fn run(start: crate::agent::wire::Start, sink: &mut WireSink) -> Result<()
     };
     crate::agent::agent_loop::run(
         &context,
-        agent_tool,
+        subagents.as_mut(),
         &target,
         &session,
         &system,
@@ -300,15 +253,13 @@ pub async fn main() -> i32 {
     let mut sink = WireSink {
         commands,
         arrived: Vec::new(),
-        agents: None,
     };
     let finished = tokio::select! {
         result = run(start, &mut sink) => result,
         _ = terminate.recv() => return 143,
         _ = &mut parent => return 1,
     };
-    // Kills the background commands before the parent sees the run end.
-    sink.agents = None;
+    // `run` has dropped the sub-agents and their background commands by now.
     WireSink::emit(&Event::Finished {
         error: finished.err(),
     });

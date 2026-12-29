@@ -160,11 +160,24 @@ fn stall_error(call: &crate::agent::ToolCall, limit: u32) -> String {
     )
 }
 
-/// Our own agent loop, until an answer asks for no tool; `agent_tool` is None for a sub-agent.
+/// Records `message` and adds it to the history the next request sends.
+fn keep(
+    recorder: &mut dyn crate::agent::sink::Sink,
+    messages: &mut Vec<crate::agent::Message>,
+    message: crate::agent::Message,
+) {
+    use crate::agent::wire::Report;
+    recorder.report(Report::Message {
+        message: message.clone(),
+    });
+    messages.push(message);
+}
+
+/// Our own agent loop, until an answer asks for no tool; `subagents` is None for a sub-agent.
 #[allow(clippy::too_many_arguments)] // the turn's inputs
 pub async fn run(
     context: &crate::agent::tools::ToolContext,
-    agent_tool: Option<crate::agent::llm::ToolSpec>,
+    mut subagents: Option<&mut crate::agent::subagent::Subagents>,
     target: &crate::agent::llm::LlmTarget,
     session: &str,
     system: &str,
@@ -174,7 +187,8 @@ pub async fn run(
 ) -> Result<(), String> {
     use crate::agent::Message;
     use crate::agent::ToolCall;
-    let can_call_agents = agent_tool.is_some();
+    use crate::agent::wire::Report;
+    let agent_tool = subagents.as_ref().map(|s| s.agents.tool.clone());
     let tool_specs = crate::agent::tools::specs(context, agent_tool);
     let mut warned = false;
     let mut stalls = StallDetector::new(limits.repeat_limit);
@@ -190,18 +204,22 @@ pub async fn run(
                     content: nudge_text(nudge, elapsed, limit),
                     injected: true,
                 };
-                recorder.message(&wrap_up);
-                messages.push(wrap_up);
+                keep(recorder, messages, wrap_up);
             }
         }
-        recorder.begin_answer();
+        recorder.report(Report::BeginAnswer);
         let response = match crate::agent::llm::stream_chat(
             target,
             session,
             system,
             messages,
             &tool_specs,
-            |is_thinking, text| recorder.chunk(is_thinking, text),
+            |thinking, text| {
+                recorder.report(Report::Chunk {
+                    thinking,
+                    text: text.to_string(),
+                })
+            },
         )
         .await
         {
@@ -210,11 +228,14 @@ pub async fn run(
                 // Whatever streamed before the failure joins the transcript as the
                 // incomplete answer it stands for; a /continue replay shows the model
                 // where it stopped, instead of making it redo the round from scratch.
-                recorder.flush_partial_answer();
+                recorder.report(Report::FlushPartialAnswer);
                 return Err(error);
             }
         };
-        recorder.request_size(response.tokens_in, response.cached_in);
+        recorder.report(Report::RequestSize {
+            tokens_in: response.tokens_in,
+            cached_in: response.cached_in,
+        });
 
         // Detect if response contains excessive Chinese before moving the text.
         let detected_chinese = has_excessive_chinese(&response.text);
@@ -225,8 +246,7 @@ pub async fn run(
                 content: response.text,
                 tool_calls: response.tool_calls.clone(),
             };
-            recorder.message(&answer);
-            messages.push(answer);
+            keep(recorder, messages, answer);
         }
 
         // The correction for excessive Chinese joins the history once the round is
@@ -239,13 +259,12 @@ pub async fn run(
         if response.tool_calls.is_empty()
             && let Some(correction) = correction.take()
         {
-            recorder.message(&correction);
-            messages.push(correction);
+            keep(recorder, messages, correction);
         }
 
         if nameless {
             // The model meant to call a tool, so its text is work in progress, not a reply.
-            recorder.answer_calls_tools();
+            recorder.report(Report::AnswerCallsTools);
             // Same context, same answer: the model has to be told what went wrong.
             nameless_rounds += 1;
             if nameless_rounds > MAX_NAMELESS_ROUNDS {
@@ -257,8 +276,7 @@ pub async fn run(
                     .to_string(),
                 injected: true,
             };
-            recorder.message(&note);
-            messages.push(note);
+            keep(recorder, messages, note);
             continue;
         }
         nameless_rounds = 0;
@@ -269,21 +287,24 @@ pub async fn run(
             }
             continue;
         }
-        recorder.answer_calls_tools();
+        recorder.report(Report::AnswerCallsTools);
         // Acted on once every call of the round has its result.
         let mut failed: Option<&ToolCall> = None;
         let mut nudged: Vec<&ToolCall> = Vec::new();
         for call in &response.tool_calls {
             let is_agent = call.name == crate::agent::subagent::TOOL;
-            recorder.tool_call(if is_agent {
-                crate::agent::subagent::describe(&call.arguments)
-            } else {
-                crate::agent::tools::describe(call)
+            recorder.report(Report::ToolCall {
+                description: if is_agent {
+                    crate::agent::subagent::describe(&call.arguments)
+                } else {
+                    crate::agent::tools::describe(call)
+                },
             });
-            let content = if is_agent && can_call_agents {
-                recorder.run_agent(call).await
-            } else {
-                crate::agent::tools::run(context, call).await
+            let content = match subagents.as_deref_mut() {
+                // Boxed: a sub-agent's run is this loop again, which an async fn
+                // cannot hold inline.
+                Some(subagents) if is_agent => Box::pin(subagents.run(call)).await,
+                _ => crate::agent::tools::run(context, call).await,
             };
             match stalls.record(signature(call, &content)) {
                 Some(Stall::Fail) => failed = Some(call),
@@ -295,13 +316,11 @@ pub async fn run(
                 name: call.name.clone(),
                 content,
             };
-            recorder.message(&result);
-            messages.push(result);
+            keep(recorder, messages, result);
         }
-        recorder.activity(None);
+        recorder.report(Report::Activity { activity: None });
         if let Some(correction) = correction {
-            recorder.message(&correction);
-            messages.push(correction);
+            keep(recorder, messages, correction);
         }
         if let Some(call) = failed {
             return Err(stall_error(call, limits.repeat_limit));
@@ -312,8 +331,7 @@ pub async fn run(
                 content: stall_text(call, limits.repeat_limit),
                 injected: true,
             };
-            recorder.message(&nudge);
-            messages.push(nudge);
+            keep(recorder, messages, nudge);
         }
     }
 }

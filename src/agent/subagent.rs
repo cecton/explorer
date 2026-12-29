@@ -270,39 +270,20 @@ impl crate::agent::sink::Sink for Quiet {
         Box::pin(std::future::ready(false))
     }
 
-    fn message(&mut self, message: &crate::agent::Message) {
+    fn report(&mut self, report: crate::agent::wire::Report) {
         use crate::agent::Message;
-        if let Message::Assistant {
-            content,
-            tool_calls,
-        } = message
+        use crate::agent::wire::Report;
+        if let Report::Message {
+            message:
+                Message::Assistant {
+                    content,
+                    tool_calls,
+                },
+        } = report
             && tool_calls.is_empty()
         {
-            self.answer.clone_from(content);
+            self.answer = content;
         }
-    }
-
-    fn begin_answer(&mut self) {}
-
-    fn chunk(&mut self, _is_thinking: bool, _text: &str) {}
-
-    fn flush_partial_answer(&mut self) {}
-
-    fn answer_calls_tools(&mut self) {}
-
-    fn request_size(&mut self, _tokens_in: Option<u64>, _cached_in: Option<u64>) {}
-
-    fn tool_call(&mut self, _description: String) {}
-
-    fn activity(&mut self, _activity: Option<String>) {}
-
-    fn run_agent<'a>(
-        &'a mut self,
-        _call: &'a crate::agent::ToolCall,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
-        Box::pin(std::future::ready(
-            "error: a sub-agent may not start sub-agents".to_string(),
-        ))
     }
 }
 

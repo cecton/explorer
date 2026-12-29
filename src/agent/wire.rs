@@ -33,38 +33,41 @@ pub struct Start {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Message {
-        message: crate::agent::Message,
-    },
+    /// What the run did, for the parent's recorder to apply.
+    Report { report: crate::agent::wire::Report },
+    /// A round starts: the run waits to be told what the user sent since the last one.
+    Poll,
+    /// A message of the user joined the conversation: it leaves the parent's queue now.
+    Injected { content: String },
+    /// The last answer called no tool: the run waits to be told whether it goes on.
+    Settle,
+    /// The run is over; `error` is why it failed.
+    Finished { error: Option<String> },
+}
+
+/// What a run of the loop reports as it goes, whoever hosts it.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "report", rename_all = "snake_case")]
+pub enum Report {
+    /// One message of the transcript.
+    Message { message: crate::agent::Message },
+    /// A new model answer starts streaming.
     BeginAnswer,
-    Chunk {
-        thinking: bool,
-        text: String,
-    },
+    /// One streamed chunk of an answer: thinking or reply text.
+    Chunk { thinking: bool, text: String },
+    /// The answer in progress died mid-stream; what streamed is kept.
     FlushPartialAnswer,
+    /// The answer in progress calls tools: its text is work in progress, not the reply.
     AnswerCallsTools,
+    /// The sizes one request reported, as far as it reported them.
     RequestSize {
         tokens_in: Option<u64>,
         cached_in: Option<u64>,
     },
-    ToolCall {
-        description: String,
-    },
-    Activity {
-        activity: Option<String>,
-    },
-    /// A round starts: the run waits to be told what the user sent since the last one.
-    Poll,
-    /// A message of the user joined the conversation: it leaves the parent's queue now.
-    Injected {
-        content: String,
-    },
-    /// The last answer called no tool: the run waits to be told whether it goes on.
-    Settle,
-    /// The run is over; `error` is why it failed.
-    Finished {
-        error: Option<String>,
-    },
+    /// A tool call starts: its description joins the work log.
+    ToolCall { description: String },
+    /// What the turn is doing now; `None` once the round's tools are done.
+    Activity { activity: Option<String> },
 }
 
 /// What the parent tells a running child.
@@ -93,15 +96,20 @@ mod tests {
     #[test]
     fn an_event_is_one_line_that_reads_back() {
         use crate::agent::Message;
-        let event = Event::Message {
-            message: Message::User {
-                content: "line one\nline two".to_string(),
-                injected: true,
+        let event = Event::Report {
+            report: Report::Message {
+                message: Message::User {
+                    content: "line one\nline two".to_string(),
+                    injected: true,
+                },
             },
         };
         let written = line(&event);
         assert_eq!(written.matches('\n').count(), 1);
-        let Ok(Event::Message { message }) = serde_json::from_str::<Event>(&written) else {
+        let Ok(Event::Report {
+            report: Report::Message { message },
+        }) = serde_json::from_str::<Event>(&written)
+        else {
             panic!("the event did not read back");
         };
         assert_eq!(

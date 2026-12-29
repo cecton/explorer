@@ -364,6 +364,24 @@ impl Recorder {
         append_transcript(&self.node_dir, message);
     }
 
+    /// Applies what a run of the loop reported.
+    pub(crate) fn apply(&mut self, report: crate::agent::wire::Report) {
+        use crate::agent::wire::Report;
+        match report {
+            Report::Message { message } => self.message(&message),
+            Report::BeginAnswer => self.begin_answer(),
+            Report::Chunk { thinking, text } => self.chunk(thinking, &text),
+            Report::FlushPartialAnswer => self.flush_partial_answer(),
+            Report::AnswerCallsTools => self.answer_calls_tools(),
+            Report::RequestSize {
+                tokens_in,
+                cached_in,
+            } => self.request_size(tokens_in, cached_in),
+            Report::ToolCall { description } => self.tool_call(description),
+            Report::Activity { activity } => self.activity(activity),
+        }
+    }
+
     /// The injector of this turn, for what the user sends while it works.
     pub(crate) fn injector(&self) -> Injector {
         Injector {
