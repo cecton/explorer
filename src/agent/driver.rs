@@ -5,12 +5,6 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// How long a process that was told to stop has before it is killed.
-pub(crate) const STOP_GRACE: Duration = Duration::from_secs(5);
-
-/// How often a stop checks whether its process has gone.
-const POLL: Duration = Duration::from_millis(5);
-
 /// How long a cancelled run's output is still read, for what it wrote before it stopped.
 pub(crate) const DRAIN: Duration = Duration::from_secs(1);
 
@@ -27,95 +21,11 @@ pub fn set_log(file: &str, level: tracing_core::LevelFilter) {
     let _ = LOG.set((file, level));
 }
 
-/// Whether `pid` has exited, without reaping it: its owner still holds the child.
-pub(crate) fn exited(pid: u32) -> bool {
-    // SAFETY: `info` is written by the call and `WNOWAIT` leaves the child unreaped.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let rc = libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        );
-        // An error is a child that is already reaped.
-        rc != 0 || info.si_pid() != 0
-    }
-}
-
-/// The process of one run: `stop` ends it and its group, a guard dropped without it kills the group.
-pub(crate) struct ChildGuard {
-    child: tokio::process::Child,
-    pid: u32,
-    reaped: bool,
-}
-
-impl ChildGuard {
-    pub(crate) fn new(child: tokio::process::Child) -> Result<Self, String> {
-        let Some(pid) = child.id() else {
-            return Err("the agent process exited before the turn took hold of it".to_string());
-        };
-        Ok(Self {
-            child,
-            pid,
-            reaped: false,
-        })
-    }
-
-    /// The handle itself, for the pipes of a run that reads it while it works.
-    pub(crate) fn child_mut(&mut self) -> &mut tokio::process::Child {
-        &mut self.child
-    }
-
-    /// Waits until the process has exited, without reaping it; whether it did in time.
-    async fn wait_exit(&self, grace: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + grace;
-        while !exited(self.pid) {
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        true
-    }
-
-    /// SIGTERM if the leader runs, then SIGKILL to its group before the leader is reaped.
-    pub(crate) async fn stop(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        if !self.reaped {
-            if !exited(self.pid) {
-                crate::util::process::kill_group(self.pid, libc::SIGTERM);
-                self.wait_exit(STOP_GRACE).await;
-            }
-            crate::util::process::kill_group(self.pid, crate::util::process::KILL);
-        }
-        let status = self.child.wait().await;
-        self.reaped = true;
-        status
-    }
-
-    /// Like `stop`, for a process that was told to finish: it has `STOP_GRACE` to exit alone.
-    pub(crate) async fn finish(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.wait_exit(STOP_GRACE).await;
-        self.stop().await
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if !self.reaped {
-            crate::util::process::kill_group(self.pid, crate::util::process::KILL);
-            // Reaps what has already exited; tokio reaps the rest in the background.
-            let _ = self.child.try_wait();
-        }
-    }
-}
-
 /// The command that starts `explorer agent`.
 fn command(
     sandbox: Option<&crate::agent::workspace::Sandbox>,
     socket: Option<&camino::Utf8Path>,
 ) -> tokio::process::Command {
-    use std::process::Stdio;
     // The program of this process, even if the file was replaced since it started.
     #[cfg(not(test))]
     let (program, args) = (std::path::PathBuf::from("/proc/self/exe"), ["agent"]);
@@ -141,11 +51,6 @@ fn command(
         ]);
     }
     command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    command
 }
 
 /// The error of a run that stopped because its turn was cancelled.
@@ -170,10 +75,9 @@ pub async fn run(
     if *closing.cancel.borrow() {
         return Err(CANCELLED.to_string());
     }
-    let mut child = ChildGuard::new(
-        command(closing.sandbox, start.socket.as_deref())
-            .spawn()
-            .map_err(|e| format!("failed to start the agent process: {e}"))?,
+    let mut child = crate::util::process::ChildGuard::spawn_piped(
+        &mut command(closing.sandbox, start.socket.as_deref()),
+        |e| format!("failed to start the agent process: {e}"),
     )?;
     let result = drive(&mut child, start, closing, recorder).await;
     let _ = child.stop().await;
@@ -182,7 +86,7 @@ pub async fn run(
 
 /// Feeds the process `start`, then applies what it reports until it finishes.
 async fn drive(
-    child: &mut ChildGuard,
+    child: &mut crate::util::process::ChildGuard,
     start: &crate::agent::wire::Start,
     closing: Closing<'_>,
     recorder: &mut crate::agent::turn::live::Recorder,
@@ -193,16 +97,16 @@ async fn drive(
     // The recorder may come from a run that closed it when it finished.
     injector.open();
     let mut stdin = child
-        .child
+        .child_mut()
         .stdin
         .take()
-        .expect("command() pipes the child's stdin");
+        .expect("spawn_piped pipes the child's stdin");
     let stdout = child
-        .child
+        .child_mut()
         .stdout
         .take()
-        .expect("command() pipes the child's stdout");
-    let stderr = child.child.stderr.take().map(|mut stderr| {
+        .expect("spawn_piped pipes the child's stdout");
+    let stderr = child.child_mut().stderr.take().map(|mut stderr| {
         tokio::spawn(async move {
             let mut text = String::new();
             let _ = stderr.read_to_string(&mut text).await;
@@ -234,7 +138,7 @@ async fn drive(
             None => tokio::select! {
                 biased;
                 _ = cancel.wait_for(|cancelled| *cancelled) => {
-                    crate::util::process::kill_group(child.pid, libc::SIGTERM);
+                    crate::util::process::kill_group(child.pid(), libc::SIGTERM);
                     drain_until = Some(tokio::time::Instant::now() + DRAIN);
                     continue;
                 }
@@ -337,7 +241,7 @@ async fn drive(
                 .unwrap_or_default(),
             None => String::new(),
         };
-        return Err(stderr_reason(&stderr).map_or(error, str::to_string));
+        return Err(crate::util::process::stderr_reason(&stderr).map_or(error, str::to_string));
     }
     // Closes the child's input: it has nothing more to wait for.
     drop(stdin);
@@ -349,91 +253,30 @@ async fn drive(
     match finished {
         Some(None) => Ok(()),
         Some(Some(error)) => Err(error),
-        None => Err(match (stderr_reason(&stderr), start_failed, status) {
-            (Some(reason), _, _) => reason.to_string(),
-            (None, Some(error), _) => {
-                format!("the agent process did not take its start: {error}")
-            }
-            (None, None, Ok(status)) => {
-                format!("the agent process ended without a result ({status})")
-            }
-            (None, None, Err(e)) => {
-                format!("the agent process could not be waited for: {e}")
-            }
-        }),
+        None => Err(
+            match (
+                crate::util::process::stderr_reason(&stderr),
+                start_failed,
+                status,
+            ) {
+                (Some(reason), _, _) => reason.to_string(),
+                (None, Some(error), _) => {
+                    format!("the agent process did not take its start: {error}")
+                }
+                (None, None, Ok(status)) => {
+                    format!("the agent process ended without a result ({status})")
+                }
+                (None, None, Err(e)) => {
+                    format!("the agent process could not be waited for: {e}")
+                }
+            },
+        ),
     }
-}
-
-/// The first line of a child's stderr that says why it failed.
-fn stderr_reason(stderr: &str) -> Option<&str> {
-    // A panic's header names where it happened; its message is the line after.
-    stderr
-        .lines()
-        .find(|line| !line.trim().is_empty() && !line.starts_with("thread '"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn spawn_sh(script: &str) -> (ChildGuard, u32) {
-        let child = tokio::process::Command::new("sh")
-            .args(["-c", script])
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = child.id().unwrap();
-        (ChildGuard::new(child).unwrap(), pid)
-    }
-
-    /// What `pgrep` finds in the process group `pid`; empty once the group is gone.
-    fn group_members(pid: u32) -> String {
-        let out = std::process::Command::new("pgrep")
-            .args(["-g", &pid.to_string()])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    #[tokio::test]
-    async fn stopping_the_guard_waits_for_the_process_to_stop_alone() {
-        // Exits a second after SIGTERM: the stop must wait for that, not return at once.
-        let (mut guard, pid) = spawn_sh("trap 'sleep 1; exit 0' TERM; sleep 300 & wait");
-        // Lets the shell install its trap.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let started = std::time::Instant::now();
-        guard.stop().await.unwrap();
-        assert!(started.elapsed() >= Duration::from_secs(1));
-        assert!(exited(pid), "the process {pid} still runs after the stop");
-    }
-
-    #[tokio::test]
-    async fn stopping_the_guard_kills_what_a_finished_leader_left_in_its_group() {
-        // The leader exits at once; its background `sleep` stays in the group.
-        let (mut guard, pid) = spawn_sh("sleep 300 & echo $! ; exit 0");
-        guard.wait_exit(STOP_GRACE).await;
-        guard.stop().await.unwrap();
-        let leftover = group_members(pid);
-        assert!(leftover.is_empty(), "group {pid} still has {leftover}");
-    }
-
-    #[tokio::test]
-    async fn dropping_the_guard_kills_the_group_without_waiting() {
-        // Ignores SIGTERM: only a kill ends it, and the drop must not wait on a grace period.
-        let (guard, pid) = spawn_sh("trap '' TERM; sleep 300 & wait");
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let started = std::time::Instant::now();
-        drop(guard);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        // The leader is reaped in the background, and its `sleep` dies with the group.
-        for _ in 0..200 {
-            if exited(pid) && group_members(pid).is_empty() {
-                return;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        panic!("group {pid} still has {}", group_members(pid));
-    }
 
     fn start(system: &str) -> crate::agent::wire::Start {
         use crate::agent::llm::LlmTarget;

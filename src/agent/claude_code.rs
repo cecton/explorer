@@ -415,7 +415,6 @@ async fn run(
     recorder: &mut crate::agent::turn::live::Recorder,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), RunError> {
-    use crate::agent::driver::ChildGuard;
     use crate::agent::turn::live::Injector;
     use tokio::io::AsyncBufReadExt;
     use tokio::io::AsyncReadExt;
@@ -431,16 +430,12 @@ async fn run(
             command
         }
     };
-    let child = command
-        .args(arguments(config, resume))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| RunError::Failed(spawn_error(e)))?;
     // SIGTERM first, so Claude Code stops the commands it started; then a kill.
-    let mut guard = ChildGuard::new(child).map_err(RunError::Failed)?;
+    let mut guard = crate::util::process::ChildGuard::spawn_piped(
+        command.args(arguments(config, resume)),
+        spawn_error,
+    )
+    .map_err(RunError::Failed)?;
 
     // stdin stays open for steering; the run ends once `Settling` lets stdin close.
     let first = input_frame(prompt);
@@ -552,7 +547,7 @@ async fn run(
         Some((Some(_), true)) if resumed => Err(RunError::SessionGone),
         Some((Some(error), _)) => Err(RunError::Failed(error)),
         None => {
-            let reason = stderr.lines().find(|line| !line.trim().is_empty());
+            let reason = crate::util::process::stderr_reason(&stderr);
             Err(RunError::Failed(match (reason, status) {
                 (Some(reason), _) => reason.to_string(),
                 (None, Ok(status)) => format!("claude exited without a result ({status})"),
@@ -598,7 +593,7 @@ pub async fn complete(target: &ClaudeTarget, system: &str, user: &str) -> Result
     let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !output.status.success() || answer.is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr.lines().find(|line| !line.trim().is_empty());
+        let reason = crate::util::process::stderr_reason(&stderr);
         return Err(reason.unwrap_or("claude gave no answer").to_string());
     }
     Ok(answer)
