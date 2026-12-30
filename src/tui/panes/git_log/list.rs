@@ -851,9 +851,9 @@ mod tests {
     /// rows to the header and the description instead of painting empty list rows.
     #[test]
     fn the_list_stops_growing_at_the_commits_it_can_hold() {
-        let (list, detail) = crate::tui::panes::git_log::layout::split_rows(200);
+        let (list, detail) = crate::tui::panes::git_log::layout::split_rows(400);
         assert_eq!(list, LOG_LIST_LIMIT);
-        assert_eq!(detail, 200 - LOG_LIST_LIMIT);
+        assert_eq!(detail, 400 - LOG_LIST_LIMIT);
     }
 
     /// The list holds the newest commits, and a filter reaches past its end: the whole

@@ -36,7 +36,7 @@ pub(crate) const COPIED_FLASH: std::time::Duration = std::time::Duration::from_m
 
 /// The commits the list holds. Stepping back further is what the `/` filter is for: it
 /// walks the whole history, so a reader is never more than a query away from an old commit.
-pub(crate) const LOG_LIST_LIMIT: usize = 50;
+pub(crate) const LOG_LIST_LIMIT: usize = 100;
 
 /// The widest the labels of the header block are allowed to be, so a long trailer token
 /// does not push every value to the right of the pane.
@@ -1230,7 +1230,7 @@ mod tests {
 
     /// Erasing the query one character at a time ends with an empty query, which is the
     /// keystroke one a reader erases with: it keeps the commit they picked rather than
-    /// starting the newest-50 list again from row 0.
+    /// starting the newest-100 list again from row 0.
     #[tokio::test]
     async fn erasing_the_query_keeps_the_commit_of_the_selection() {
         use crate::tui::pane_manager::Window;
