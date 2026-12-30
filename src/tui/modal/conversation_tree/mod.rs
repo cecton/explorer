@@ -567,14 +567,7 @@ pub(crate) fn render(
     panel.area.origin = panel.area.origin + vp_row(state.pane_manager.surface_top());
     state.modal_area = Some(panel.area);
     let surface_color = state.theme.ui.overlay;
-    let area = panel.area;
-    let mut ops = RenderOpIRVec::new();
-    let fill = surface_color.on(surface_color);
-    for offset in 0..area.rows {
-        ops += RenderOpCommon::MoveCursorPositionAbs(area.origin + vp_row(offset as u16));
-        ops += RenderOpCommon::ApplyColors(Some(fill));
-        ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(area.width).into(), Some(fill));
-    }
+    let mut ops = panel.area.render_frame(surface_color);
 
     let (origin, width, content_rows) = panel.content();
     let title_box = FlexBox {
