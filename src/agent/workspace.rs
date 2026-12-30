@@ -16,7 +16,9 @@
 //!
 //! A commit turn works in the repository itself, with no copy to shadow it, and its sandbox
 //! mounts nothing read-only yet: the `--ro` paths `sandbox-exec` takes are the hook for the
-//! parts of the tree that will be.
+//! parts of the tree that will be. A repository whose `:writes` is limited is the exception:
+//! its turns run with everything read-only but what `writable` names, and are refused rather
+//! than run unprotected where the sandbox does not work.
 //!
 //! Every sandboxed turn gets a private `/tmp`, `<pid>-<node>.tmp` beside the copies, so what
 //! agents leave in `/tmp` stays out of the user's and goes with the turn. It is only made
@@ -116,6 +118,8 @@ pub struct Sandbox {
     pub tmp: Option<camino::Utf8PathBuf>,
     /// Directories the agent cannot write.
     pub read_only: Vec<camino::Utf8PathBuf>,
+    /// What the agent can write beside `root` and `/tmp`; `None` limits nothing.
+    pub writable: Option<Vec<camino::Utf8PathBuf>>,
 }
 
 impl Sandbox {
@@ -141,6 +145,14 @@ impl Sandbox {
         for path in &self.read_only {
             command.arg("--ro").arg(path);
         }
+        if let Some(writable) = &self.writable {
+            // The root is always given: without any `--rw` nothing would be limited.
+            command.arg("--rw").arg(&self.root);
+            // `/tmp` stays writable whole, and a private one would hide a path of the host's.
+            for path in writable.iter().filter(|path| !path.starts_with("/tmp")) {
+                command.arg("--rw").arg(path);
+            }
+        }
         command.arg("--").arg(program).current_dir("/");
         command
     }
@@ -148,18 +160,25 @@ impl Sandbox {
     /// The sandbox of a turn that works in the repository itself, a commit or a feedback turn
     /// planned in place: no copy, and no read-only path yet. Only the copy depends on the
     /// plan; the private `/tmp` does not. `None` where the host has no namespaces, and the
-    /// turn then runs unprotected. Blocking: the first call runs the namespace check.
-    pub fn in_place(root: &camino::Utf8Path, node: &str) -> Option<Self> {
+    /// turn then runs unprotected, unless `writable` limits it: that is an error. Blocking: the
+    /// first call runs the namespace check.
+    pub fn in_place(
+        root: &camino::Utf8Path,
+        node: &str,
+        writable: Option<Vec<camino::Utf8PathBuf>>,
+    ) -> Result<Option<Self>, String> {
         if let Err(reason) = sandbox_works(root) {
+            enforceable(Err(reason.clone()), writable.as_deref())?;
             tracing::warn!("a turn runs unprotected, the sandbox does not work here: {reason}");
-            return None;
+            return Ok(None);
         }
-        Some(Self {
+        Ok(Some(Self {
             root: root.to_path_buf(),
             workspace: None,
             tmp: private_tmp(root, &format!("{}-{node}", std::process::id())),
             read_only: Vec::new(),
-        })
+            writable,
+        }))
     }
 
     /// Deletes the private `/tmp` in the background, as `Workspace::release` does the copy.
@@ -180,6 +199,64 @@ impl Drop for Sandbox {
             forget(path);
         }
     }
+}
+
+/// Whether a turn limited to `writable` can be held to it here. Blocking on the first call.
+pub fn check_writes(
+    root: &camino::Utf8Path,
+    writable: Option<&[camino::Utf8PathBuf]>,
+) -> Result<(), String> {
+    match writable {
+        Some(_) => enforceable(sandbox_works(root), writable),
+        None => Ok(()),
+    }
+}
+
+fn enforceable(
+    sandbox: Result<(), String>,
+    writable: Option<&[camino::Utf8PathBuf]>,
+) -> Result<(), String> {
+    match (sandbox, writable) {
+        (Err(reason), Some(_)) => Err(format!(
+            "writes are limited in this repository, but the sandbox does not work here: {reason}; \
+             :writes anywhere lifts the limit"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What a limited turn can write beside the repository and `/tmp`: the `chosen` directories,
+/// the git directory where it is elsewhere (a linked worktree), and what the tools need.
+pub fn writable(
+    root: &camino::Utf8Path,
+    repo: Option<&gix::ThreadSafeRepository>,
+    chosen: Vec<camino::Utf8PathBuf>,
+) -> Vec<camino::Utf8PathBuf> {
+    let git = repo
+        .and_then(|repo| std::fs::canonicalize(repo.to_thread_local().common_dir()).ok())
+        .and_then(|dir| camino::Utf8PathBuf::from_path_buf(dir).ok())
+        .filter(|dir| !dir.starts_with(root));
+    let mut dirs: Vec<camino::Utf8PathBuf> = Vec::new();
+    for dir in chosen.into_iter().chain(git).chain(tool_dirs()) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn tool_dirs() -> Vec<camino::Utf8PathBuf> {
+    let Some(home) = directories::BaseDirs::new()
+        .and_then(|dirs| camino::Utf8PathBuf::from_path_buf(dirs.home_dir().to_path_buf()).ok())
+    else {
+        return Vec::new();
+    };
+    // Without `~/.claude`, Claude Code runs but silently saves no session to resume.
+    [".claude", ".cargo/registry", ".cargo/git"]
+        .into_iter()
+        .map(|dir| home.join(dir))
+        .filter(|dir| dir.is_dir())
+        .collect()
 }
 
 /// Makes the private `/tmp` named `<name>.tmp`, held until its sandbox goes.
@@ -315,17 +392,23 @@ impl Workspace {
     }
 
     /// Blocking: making the private `/tmp` runs git.
-    pub fn sandbox(&self, root: &camino::Utf8Path, node: &str) -> Option<Sandbox> {
+    pub fn sandbox(
+        &self,
+        root: &camino::Utf8Path,
+        node: &str,
+        writable: Option<Vec<camino::Utf8PathBuf>>,
+    ) -> Result<Option<Sandbox>, String> {
         match self {
-            Self::Cloned(workspace) => Some(Sandbox {
+            Self::Cloned(workspace) => Ok(Some(Sandbox {
                 root: root.to_path_buf(),
                 workspace: Some(workspace.clone()),
                 tmp: workspace
                     .file_name()
                     .and_then(|name| private_tmp(root, name)),
                 read_only: Vec::new(),
-            }),
-            Self::InPlace { .. } => Sandbox::in_place(root, node),
+                writable,
+            })),
+            Self::InPlace { .. } => Sandbox::in_place(root, node, writable),
         }
     }
 
@@ -1320,6 +1403,7 @@ mod tests {
             workspace: Some(camino::Utf8PathBuf::from("/repo/target/explorer/1-n")),
             tmp: Some(camino::Utf8PathBuf::from("/repo/target/explorer/1-n.tmp")),
             read_only: Vec::new(),
+            writable: None,
         };
         let command = sandbox.command(
             "claude",
@@ -1356,6 +1440,7 @@ mod tests {
             workspace: None,
             tmp: None,
             read_only: Vec::new(),
+            writable: None,
         };
         let command = sandbox.command("claude", None);
         let args: Vec<_> = command
@@ -1367,14 +1452,70 @@ mod tests {
     }
 
     #[test]
+    fn a_limited_sandbox_always_passes_its_root_and_nothing_under_tmp() {
+        let sandbox = Sandbox {
+            root: camino::Utf8PathBuf::from("/repo"),
+            workspace: None,
+            tmp: None,
+            read_only: Vec::new(),
+            writable: Some(vec!["/tmp/log".into(), "/work".into()]),
+        };
+        let command = sandbox.command("claude", None);
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "sandbox-exec",
+                "--root",
+                "/repo",
+                "--rw",
+                "/repo",
+                "--rw",
+                "/work",
+                "--",
+                "claude"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_limited_turn_is_refused_without_a_sandbox() {
+        let broken = || Err("no namespaces".to_string());
+        assert_eq!(enforceable(broken(), None), Ok(()));
+        assert_eq!(enforceable(Ok(()), Some(&[])), Ok(()));
+        let refusal = enforceable(broken(), Some(&[])).unwrap_err();
+        assert!(refusal.contains("no namespaces"), "{refusal}");
+    }
+
+    #[test]
+    fn a_linked_worktree_keeps_its_git_directory_writable() {
+        use crate::util::test_support::{commit, git, temp_repo};
+        let (_tmp, root) = temp_repo();
+        commit(&root, "a", "a", "init");
+        let worktree = root.join("linked");
+        git(&root, &["worktree", "add", worktree.as_str()]);
+        let common = |at: &camino::Utf8Path| {
+            let repo = gix::open(at.as_std_path()).unwrap().into_sync();
+            writable(at, Some(&repo), Vec::new())
+        };
+        let git_dir = root.join(".git").canonicalize_utf8().unwrap();
+        assert!(common(&worktree).contains(&git_dir));
+        assert!(!common(&root).contains(&git_dir));
+    }
+
+    #[test]
     fn a_turn_in_place_is_sandboxed_without_a_copy() {
         let (_tmp, root) = temp_root();
         let in_place = Workspace::InPlace {
             reason: "no build".to_string(),
         };
         let sandboxes = [
-            Sandbox::in_place(&root, "n1"),
-            in_place.sandbox(&root, "n2"),
+            Sandbox::in_place(&root, "n1", None).unwrap(),
+            in_place.sandbox(&root, "n2", None).unwrap(),
         ];
         assert_eq!(
             sandboxes.iter().all(Option::is_some),
@@ -1394,7 +1535,8 @@ mod tests {
         std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
         let copy = root.join(DIR).join(format!("{}-n1", std::process::id()));
         let sandbox = Workspace::Cloned(copy.clone())
-            .sandbox(&root, "n1")
+            .sandbox(&root, "n1", None)
+            .unwrap()
             .unwrap();
         let tmp = root
             .join(DIR)

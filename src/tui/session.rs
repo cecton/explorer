@@ -43,6 +43,9 @@ pub struct Session {
     /// How the session daemon loads this repository's environment.
     #[serde(default)]
     pub environment: crate::environment::EnvironmentOverride,
+    /// How much of the host an agent turn may write.
+    #[serde(default)]
+    pub writes: crate::write_scope::WriteScope,
     /// The branch the worktree was on when Explorer detached it, and the one it goes back
     /// to. Never a commit: a branch is what `git switch` can restore by name.
     #[serde(default)]
@@ -259,6 +262,7 @@ impl Session {
             aliases: state.project_aliases.clone(),
             trusted: state.trusted,
             environment: state.environment.clone(),
+            writes: state.writes.clone(),
             detached_from: state.detached_from.clone(),
             view_start,
             root: Some(state.root.clone()),
@@ -444,6 +448,7 @@ impl Session {
         state.project_aliases = self.aliases;
         state.trusted = self.trusted;
         state.environment = self.environment;
+        state.writes = self.writes;
         state.detached_from = self.detached_from;
 
         let view_start = self.view_start.as_ref().and_then(|saved| {
@@ -771,6 +776,7 @@ mod tests {
     fn session_serialization_round_trip() {
         use crate::environment::EnvironmentOverride;
         use crate::lsp::CargoFeatureSelection;
+        use crate::write_scope::WriteScope;
         let session = Session {
             panes: vec![
                 PaneRecord {
@@ -830,6 +836,7 @@ mod tests {
             aliases: Vec::new(),
             trusted: false,
             environment: EnvironmentOverride::Command("direnv exec .".to_string()),
+            writes: WriteScope::Repository(vec!["/work".into()]),
             detached_from: Some("main".to_string()),
             view_start: None,
             root: Some(Utf8PathBuf::from("/tmp/repo")),
@@ -1506,6 +1513,29 @@ mod tests {
             .apply(&mut old);
         assert!(!old.trusted);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_write_scope_round_trips_and_an_older_file_has_none() {
+        use crate::tui::state::AppState;
+        use crate::write_scope::WriteScope;
+        let (_dir, root) = temp_root();
+        let mut state = AppState::for_test(root.clone());
+        assert_eq!(state.writes, WriteScope::Anywhere);
+        for writes in [
+            WriteScope::Repository(Vec::new()),
+            WriteScope::Projects(vec!["/work".into()]),
+        ] {
+            state.writes = writes.clone();
+            let json = serde_json::to_string(&Session::from_state(&state)).expect("serialize");
+            let restored: Session = serde_json::from_str(&json).expect("deserialize session");
+            let mut fresh = AppState::for_test(root.clone());
+            restored.apply(&mut fresh);
+            assert_eq!(fresh.writes, writes);
+        }
+        let old: Session = serde_json::from_str("{}").expect("an older file must load");
+        old.apply(&mut state);
+        assert_eq!(state.writes, WriteScope::Anywhere);
     }
 
     #[test]

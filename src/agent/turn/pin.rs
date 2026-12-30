@@ -105,6 +105,7 @@ mod tests {
             root: root.clone(),
             workspace: (mode == Mode::Feedback)
                 .then(|| crate::agent::workspace::plan_with(&root, &Default::default())),
+            writable: None,
             repo: Some(gix::open(root.as_std_path()).unwrap().into_sync()),
             prompt: "do the thing".to_string(),
             date: "2026-11-22".to_string(),
@@ -707,6 +708,50 @@ mod tests {
         assert!(!setup.root.join("scratch.txt").exists());
         assert!(last_user_text(&setup, 0).contains(FEEDBACK_NOTE));
         assert!(!last_user_text(&setup, 0).contains(SANDBOX_NOTE));
+    }
+
+    #[tokio::test]
+    async fn a_limited_commit_turn_commits_and_cannot_write_elsewhere() {
+        let (_outside_tmp, outside) = temp_root_in_target("pin-outside-");
+        let listed = outside.join("listed");
+        std::fs::create_dir_all(&listed).unwrap();
+        let script = vec![
+            Reply::new().call(
+                "c1",
+                "shell",
+                json!({"command": format!(
+                    "echo x > {listed}/f; echo x > {outside}/f; echo x > made.txt; \
+                     git add -A && git commit -qm made"
+                )}),
+            ),
+            Reply::new().call(
+                "c2",
+                "shell",
+                json!({"command": "true", "background": true}),
+            ),
+            Reply::new().text("Done."),
+        ];
+        let mut setup = setup(Mode::Commit, script).await;
+        setup.request.writable = Some(vec![listed.clone()]);
+        // Out of `/tmp`, which is writable whole: the turn must open its node's directory.
+        setup.request.node_dir = outside.join("node");
+        std::fs::create_dir_all(&setup.request.node_dir).unwrap();
+        let (_, outcome, _) = run_turn(&setup, async |_| {}).await;
+        if outcome.status == NodeStatus::Failed {
+            let error = outcome.error.unwrap();
+            assert!(error.contains("sandbox does not work"), "{error}");
+            return;
+        }
+        assert_eq!(outcome.commits.len(), 1);
+        assert!(listed.join("f").exists());
+        assert!(!outside.join("f").exists());
+        assert!(tool_result(&setup, 1, "c1").contains("Read-only file system"));
+        let background = tool_result(&setup, 2, "c2");
+        assert!(
+            background.contains("started in the background"),
+            "{background}"
+        );
+        assert!(last_user_text(&setup, 0).contains(&format!("- {listed}\n")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

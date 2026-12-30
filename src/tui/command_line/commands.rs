@@ -33,7 +33,7 @@ struct CommandRun<'a> {
 }
 
 /// Every command the line runs, in the order the palette lists it.
-pub(crate) const COMMANDS: [Command; 13] = [
+pub(crate) const COMMANDS: [Command; 14] = [
     Command {
         name: crate::tui::after_agents::NAME,
         argument: "[shell command]",
@@ -125,6 +125,13 @@ pub(crate) const COMMANDS: [Command; 13] = [
         description: "forbid agent turns in this repository",
         forceable: false,
         run: run_untrust,
+    },
+    Command {
+        name: "writes",
+        argument: "[anywhere | repository [dir...] | projects [dir...]]",
+        description: "limit where agent turns can write, as a guard against mistakes",
+        forceable: false,
+        run: run_writes,
     },
 ];
 
@@ -398,6 +405,30 @@ fn set_environment(state: &mut crate::tui::state::AppState, argument: &str) -> R
     Ok(())
 }
 
+fn run_writes(run: &mut CommandRun<'_>) -> Result<(), String> {
+    set_writes(run.state, run.argument)
+}
+
+fn set_writes(state: &mut crate::tui::state::AppState, argument: &str) -> Result<(), String> {
+    use crate::write_scope::WriteScope;
+    if argument.is_empty() {
+        state.notice = Some(format!(
+            "writes: {}",
+            state.writes.describe(&state.path_style)
+        ));
+        return Ok(());
+    }
+    let wanted = WriteScope::parse(argument, &state.path_style)?;
+    let described = wanted.describe(&state.path_style);
+    if state.writes == wanted {
+        return Err(format!("writes: already {described}"));
+    }
+    state.writes = wanted;
+    state.mark_session_dirty();
+    state.notice = Some(format!("writes: {described}; applies from the next turn"));
+    Ok(())
+}
+
 /// Asks the daemon for a new app: it loads the environment again and starts it on a fresh
 /// pty, so the terminal stays attached. Everything the app holds goes with it, except what
 /// its session file records.
@@ -599,6 +630,27 @@ mod tests {
         assert!(set_environment(&mut state, "none").is_err());
         set_environment(&mut state, "auto").unwrap();
         assert_eq!(state.environment, EnvironmentOverride::Auto);
+    }
+
+    #[test]
+    fn writes_shows_sets_and_refuses_a_missing_directory() {
+        use crate::util::path_style::PathStyle;
+        use crate::write_scope::WriteScope;
+        let (_tmp, home) = crate::util::test_support::temp_root_in_target("writes-");
+        std::fs::create_dir_all(home.join("repos")).unwrap();
+        let mut state = crate::tui::command_line::test_support::state_with_aliases();
+        state.path_style = PathStyle::new(Some("~/repos"), Some(&home));
+        set_writes(&mut state, "").unwrap();
+        assert_eq!(state.notice.as_deref(), Some("writes: anywhere"));
+        assert!(set_writes(&mut state, "repository ~/missing").is_err());
+        assert_eq!(state.writes, WriteScope::Anywhere);
+        assert!(!state.session_dirty);
+        set_writes(&mut state, "projects").unwrap();
+        assert_eq!(state.writes, WriteScope::Projects(Vec::new()));
+        assert!(state.session_dirty);
+        assert!(set_writes(&mut state, "projects").is_err());
+        set_writes(&mut state, "").unwrap();
+        assert_eq!(state.notice.as_deref(), Some("writes: projects (~/repos)"));
     }
 
     #[test]

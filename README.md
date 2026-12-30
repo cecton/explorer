@@ -396,7 +396,8 @@ agent {
 - `keybindings`: rebinds a shortcut by the name of its action (`open-git-log`,
   `send-to-back`, …). The names are the slugs in `Action::from_slug` (`src/tui/keymap.rs`).
 - `projects`: the directory your repositories live in (`projects "~/repos"`). The session
-  picker lists the repositories below it and writes their paths relative to it.
+  picker lists the repositories below it and writes their paths relative to it, and
+  `:writes projects` lets agent turns write in it (see Status).
 - `after-agents`: `grace-seconds` is the time during which a key press, paste or mouse
   event cancels the command once the agents are done. The default is 5, and 0 runs it at once.
 - `padding`: the space a window leaves around text you read, in rows; the sides take twice
@@ -473,6 +474,27 @@ Explorer is used every day by its owner and by nobody else. Know this before try
   `target/explorer/`, every feedback and commit turn also gets its own `/tmp`, kept under it
   and deleted with the turn, so files an agent writes to `/tmp` stay out of the host's
   `/tmp`, whether or not the turn works in a copy.
+- For a repository where a mistake elsewhere would be costly, `:writes` limits where agent
+  turns can write. The setting is saved with the repository's session and applies from the
+  next turn; `:writes` alone shows it.
+  - `:writes anywhere` is the default: no limit.
+  - `:writes repository [dir...]` leaves only the repository and the directories you list
+    writable.
+  - `:writes projects [dir...]` also leaves the `projects` directory of `config.kdl`
+    writable. It follows the configuration, after a `:restart`, while a directory you list
+    stays the one you typed.
+
+  Listed directories must exist, be absolute or start with `~`, and hold no space. Under a
+  limit a turn can also write `/tmp`, `~/.claude`, `~/.cargo/registry` and `~/.cargo/git`,
+  the git directory of a linked worktree, and the files Explorer keeps for the turn. The
+  rest of the host is read-only, so list what else your builds write: `/nix` for `nix`, or
+  a target directory outside the repository. A turn is refused when a directory is missing
+  or the sandbox does not work on this host.
+
+  This guards against mistakes; it is not a security boundary. The agent still reads your
+  files and uses the network, it can ask a program outside the sandbox to write for it
+  (`systemd-run --user`), and the MCP servers and terminals Explorer itself runs are not
+  limited.
 - Code intelligence is Rust only.
 - There is no file tree: files are opened by name.
 - Not built yet: git status and blame panes, an export of the tree into the repository,

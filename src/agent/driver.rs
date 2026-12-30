@@ -21,6 +21,11 @@ pub fn set_log(file: &str, level: tracing_core::LevelFilter) {
     let _ = LOG.set((file, level));
 }
 
+/// The file [`set_log`] was given.
+pub fn log_file() -> Option<&'static camino::Utf8Path> {
+    LOG.get().map(|(file, _)| camino::Utf8Path::new(file))
+}
+
 /// The command that starts `explorer agent`.
 fn command(
     sandbox: Option<&crate::agent::workspace::Sandbox>,

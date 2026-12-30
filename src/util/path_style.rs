@@ -64,21 +64,25 @@ fn canonical(path: &camino::Utf8Path) -> camino::Utf8PathBuf {
     path.canonicalize_utf8().unwrap_or_else(|_| path.to_owned())
 }
 
+/// `text` with a leading `~` as `home`, `None` when it needs a home and there is none.
+fn expand_home(text: &str, home: Option<&camino::Utf8Path>) -> Option<camino::Utf8PathBuf> {
+    match text.strip_prefix('~') {
+        Some("") => home.map(camino::Utf8Path::to_owned),
+        Some(rest) if rest.starts_with('/') => Some(home?.join(rest.trim_start_matches('/'))),
+        _ => Some(camino::Utf8PathBuf::from(text)),
+    }
+}
+
 impl PathStyle {
     /// `projects` is the config's text, with a leading `~` standing for the home directory;
     /// such a value is dropped when no home is known, since it would stay a relative path.
     pub(crate) fn new(projects: Option<&str>, home: Option<&camino::Utf8Path>) -> Self {
         let projects = projects.and_then(|text| {
-            let expanded = match (text, home) {
-                ("~", Some(home)) => home.to_owned(),
-                (text, Some(home)) if text.starts_with("~/") => home.join(&text[2..]),
-                (text, None) if text == "~" || text.starts_with("~/") => {
-                    tracing::warn!("projects {text:?} ignored: no home directory");
-                    return None;
-                }
-                (text, _) => camino::Utf8PathBuf::from(text),
-            };
-            Some(canonical(&expanded))
+            let expanded = expand_home(text, home);
+            if expanded.is_none() {
+                tracing::warn!("projects {text:?} ignored: no home directory");
+            }
+            Some(canonical(&expanded?))
         });
         Self {
             projects,
@@ -91,6 +95,21 @@ impl PathStyle {
             camino::Utf8PathBuf::from_path_buf(dirs.home_dir().to_path_buf()).ok()
         });
         Self::new(projects, home.as_deref())
+    }
+
+    pub(crate) fn expand(&self, text: &str) -> Option<camino::Utf8PathBuf> {
+        expand_home(text, self.home.as_deref())
+    }
+
+    /// `path` as a shell reads it: `~` for home, but never relative to the projects directory.
+    pub(crate) fn display_absolute(&self, path: &camino::Utf8Path) -> String {
+        match &self.home {
+            Some(home) => match path.strip_prefix(home) {
+                Ok(rel) => ProjectPath::Home(rel.to_owned()).to_string(),
+                Err(_) => path.to_string(),
+            },
+            None => path.to_string(),
+        }
     }
 
     pub(crate) fn projects(&self) -> Option<&camino::Utf8Path> {

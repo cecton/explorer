@@ -157,6 +157,8 @@ pub struct TurnRequest {
     pub root: camino::Utf8PathBuf,
     /// What a feedback turn with tools does about the repository; `None` for any other turn.
     pub workspace: Option<crate::agent::workspace::Plan>,
+    /// What the turn can write beside the repository and `/tmp`; `None` limits nothing.
+    pub writable: Option<Vec<camino::Utf8PathBuf>>,
     pub repo: Option<gix::ThreadSafeRepository>,
     pub prompt: String,
     /// `YYYY-MM-DD`, for the system prompt.
@@ -233,6 +235,7 @@ fn message_to_send(request: &TurnRequest, in_copy: bool) -> String {
         compacted_parent: request.compacted_parent.as_deref(),
         parent_head: request.parent_head.as_deref(),
         feedback,
+        writable: request.writable.as_deref(),
         todos: &todos,
     };
     let ask = match &request.compact {
@@ -409,10 +412,17 @@ async fn prepare(
     };
     drop(preparing);
     let (root, node) = (request.root.clone(), request.node.as_str().to_string());
+    // Explorer's own, so the turn's note does not name them: the output of the background
+    // commands, and the log the agent process opens.
+    let writable = request.writable.clone().map(|mut writable| {
+        writable.push(request.node_dir.clone());
+        writable.extend(crate::agent::driver::log_file().map(camino::Utf8Path::to_owned));
+        writable
+    });
     let (workspace, sandbox) = match workspace {
         Some(workspace) => {
             blocking_or_resume(move || {
-                let sandbox = workspace.sandbox(&root, &node);
+                let sandbox = workspace.sandbox(&root, &node, writable);
                 (Some(workspace), sandbox)
             })
             .await
@@ -420,11 +430,14 @@ async fn prepare(
         // A commit turn's commits must land in the repository itself, so it gets no copy.
         None if request.mode == Mode::Commit && request.compact.is_none() => (
             None,
-            blocking_or_resume(move || Sandbox::in_place(&root, &node)).await,
+            blocking_or_resume(move || Sandbox::in_place(&root, &node, writable)).await,
         ),
-        None => (None, None),
+        None => (None, Ok(None)),
     };
-    (workspace, sandbox, prepared)
+    match sandbox {
+        Ok(sandbox) => (workspace, sandbox, prepared),
+        Err(reason) => (workspace, None, prepared.and(Err(reason))),
+    }
 }
 
 /// Closes a turn whose run returned `result`: commits an update's knowledge, resets what
@@ -815,6 +828,7 @@ async fn run_own_loop(
                 target,
                 &request.date,
                 Feedback::of(request.mode, in_copy),
+                request.writable.clone(),
                 extra.clone(),
             )
         }),
@@ -1032,6 +1046,7 @@ mod tests {
                 start: crate::git::TurnStart::default(),
                 root: camino::Utf8PathBuf::new(),
                 workspace: None,
+                writable: None,
                 repo: None,
                 prompt: "go".to_string(),
                 date: "2026-11-13".to_string(),

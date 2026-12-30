@@ -282,6 +282,24 @@ reach the original directory behind it. A commit made here is not recorded to th
 conversation. You cannot keep a change in the git history — you can only present a change \
 to the user.]";
 
+/// Tells a limited turn what it can write, so it does not look for a way around `EROFS`.
+fn writable_note(root: &camino::Utf8Path, writable: &[camino::Utf8PathBuf]) -> String {
+    let mut note = format!(
+        "[Note from Explorer: in this turn, only these directories can be written:\n\
+         - {root}\n- /tmp\n"
+    );
+    for dir in writable {
+        note.push_str(&format!("- {dir}\n"));
+    }
+    note.push_str(
+        "Everything else on this machine is read-only and fails with \"Read-only file system\". \
+         The user set this limit to catch mistakes: do not work around it. When the work needs a \
+         write elsewhere, tell the user the command to run, or the directory to add with \
+         `:writes`.]",
+    );
+    note
+}
+
 /// Removes both feedback notes from replayed messages, so a commit turn never reads them.
 fn strip_feedback_note(messages: &mut [crate::agent::Message]) {
     use crate::agent::Message;
@@ -501,6 +519,8 @@ pub struct Notes<'a> {
     pub parent_head: Option<&'a str>,
     /// How the turn runs when it is a feedback one, which may not commit.
     pub feedback: Option<Feedback>,
+    /// What the turn can write beside the repository and `/tmp`, when that is limited.
+    pub writable: Option<&'a [camino::Utf8PathBuf]>,
     /// The todo items this conversation works under.
     pub todos: &'a [LinkedTodo],
 }
@@ -515,8 +535,14 @@ impl Notes<'_> {
         });
         let moved = self.moved_note();
         let feedback = self.feedback.map(|feedback| feedback.note().to_string());
+        let writable = self
+            .writable
+            .map(|writable| writable_note(self.root, writable));
         let todos = todo_note(self.todos);
-        with_notes(&[environment, summary, moved, feedback, todos], prompt)
+        with_notes(
+            &[environment, summary, moved, feedback, writable, todos],
+            prompt,
+        )
     }
 
     /// What changed in the repository since the message this one continues, when HEAD
@@ -659,6 +685,7 @@ mod tests {
             compacted_parent: None,
             parent_head: None,
             feedback,
+            writable: None,
             todos: &[],
         };
         // The state of the repository opens every message, and a feedback turn adds its
@@ -672,6 +699,14 @@ mod tests {
         let sandboxed = bare(Some(Feedback::Sandboxed)).message("do it");
         assert!(sandboxed.contains(SANDBOX_NOTE));
         assert!(!sandboxed.contains(FEEDBACK_NOTE));
+
+        assert!(!bare(None).message("do it").contains("can be written"));
+        let limited = Notes {
+            writable: Some(&["/work".into()]),
+            ..bare(None)
+        };
+        let limited = limited.message("do it");
+        assert!(limited.contains("- /repo\n- /tmp\n- /work\n"), "{limited}");
 
         // The moved note only appears when HEAD is not where the continued message left
         // it: a same-HEAD parent adds nothing, since there is nothing to list.

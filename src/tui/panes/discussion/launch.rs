@@ -555,6 +555,19 @@ pub(crate) fn start_turn(
             "this node is not complete; continue from its parent".to_string()
         }));
     }
+    // Looked up here, not when the setting was made, so `projects` follows the configuration.
+    let writable = match compact {
+        Some(_) => None,
+        None => state
+            .writes
+            .directories(&state.path_style)
+            .map_err(Refusal::Rejected)?
+            .map(|chosen| {
+                crate::agent::workspace::writable(&state.root, state.repo.as_ref(), chosen)
+            }),
+    };
+    crate::agent::workspace::check_writes(&state.root, writable.as_deref())
+        .map_err(Refusal::Rejected)?;
     // A feedback turn with tools plans a copy; a compact turn touches nothing.
     let workspace = (mode == Mode::Feedback && compact.is_none())
         .then(|| crate::agent::workspace::plan(&state.root));
@@ -641,6 +654,7 @@ pub(crate) fn start_turn(
         start,
         root: state.root.clone(),
         workspace,
+        writable,
         repo: state.repo.clone(),
         prompt: prompt.clone(),
         date: crate::util::time::utc_date(now),
@@ -735,6 +749,35 @@ mod tests {
             crate::tui::panes::discussion::test_support::feedback_launch(),
         );
         assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn a_limited_turn_is_refused_while_a_directory_it_may_write_is_missing() {
+        use crate::write_scope::WriteScope;
+        let (_tmp, mut state) =
+            crate::tui::panes::discussion::test_support::state_with_failed_child();
+        state.agent = crate::tui::panes::discussion::test_support::agent_with_endpoint();
+        state.trusted = true;
+        let (main_tx, _rx) = tokio::sync::mpsc::channel(1);
+        for (writes, reason) in [
+            (
+                WriteScope::Repository(vec!["/nonexistent".into()]),
+                "/nonexistent",
+            ),
+            (WriteScope::Projects(Vec::new()), "no `projects` directory"),
+        ] {
+            state.writes = writes;
+            let refused = start_turn(
+                &mut state,
+                main_tx.clone(),
+                crate::tui::panes::discussion::test_support::feedback_launch(),
+            );
+            assert!(
+                matches!(&refused, Err(Refusal::Rejected(why)) if why.contains(reason)),
+                "{refused:?}"
+            );
+        }
+        assert!(state.running_turns.is_empty());
     }
 
     #[tokio::test]

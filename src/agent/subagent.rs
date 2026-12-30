@@ -145,6 +145,8 @@ pub struct Agents {
     pub date: String,
     /// A feedback turn's sub-agents get its feedback note: they must not commit either.
     pub feedback: Option<crate::agent::context::Feedback>,
+    /// What a limited turn can write, which holds its sub-agents too.
+    pub writable: Option<Vec<camino::Utf8PathBuf>>,
     /// The turn's user instructions, which a sub-agent gets too but cannot read itself.
     pub user_instructions: Option<String>,
 }
@@ -176,6 +178,7 @@ pub fn agents(
     caller_target: &crate::agent::llm::LlmTarget,
     date: &str,
     feedback: Option<crate::agent::context::Feedback>,
+    writable: Option<Vec<camino::Utf8PathBuf>>,
     user_instructions: Option<String>,
 ) -> Agents {
     use crate::agent::Backend;
@@ -238,6 +241,7 @@ pub fn agents(
         general,
         date: date.to_string(),
         feedback,
+        writable,
         user_instructions,
     }
 }
@@ -326,6 +330,7 @@ impl Subagents {
             let root = self.context.root.clone();
             let date = self.agents.date.clone();
             let feedback = self.agents.feedback;
+            let writable = self.agents.writable.clone();
             tokio::task::spawn_blocking(move || {
                 use crate::agent::context::Notes;
                 let head = gix::ThreadSafeRepository::open(root.as_std_path())
@@ -339,6 +344,7 @@ impl Subagents {
                     compacted_parent: None,
                     parent_head: None,
                     feedback,
+                    writable: writable.as_deref(),
                     todos: &[],
                 }
                 .message(&prompt)
@@ -602,6 +608,7 @@ mod tests {
             "2026-11-23",
             Some(Feedback::Sandboxed),
             None,
+            None,
         );
         let names: Vec<&str> = agents.roles.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["fast"]);
@@ -638,7 +645,7 @@ mod tests {
             model: "m".to_string(),
             effort: Effort::Low,
         };
-        let agents = agents(&config, &caller, &target, "2026-11-23", None, None);
+        let agents = agents(&config, &caller, &target, "2026-11-23", None, None, None);
         let names: Vec<&str> = agents.roles.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["plain"]);
         let plain = &agents.roles[0].1;

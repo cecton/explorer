@@ -196,6 +196,8 @@ pub struct AppState {
     /// How the session daemon loads this repository's environment, saved in its session. Read
     /// by the daemon before it starts the app, so a change applies to the next session.
     pub environment: crate::environment::EnvironmentOverride,
+    /// How much of the host an agent turn may write, saved in the session.
+    pub writes: crate::write_scope::WriteScope,
     /// The `environment::flake_hash` of the flake this app was started under, taken at startup
     /// once nix has written `flake.lock`. Announcing a change to it clears this, so the notice
     /// shows once per app start; a restart is a new app. `None` from the start when `flake.nix`
