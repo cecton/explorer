@@ -1,7 +1,7 @@
 ---
 title: The git log and commit diff windows
 summary: The git log and commit diff windows: the 50-commit list with a full-history filter, the header on its own stripe, the selectable description with the only scrollbar.
-refs: src/tui/panes/git_log/mod.rs, src/tui/panes/git_log/list.rs, src/tui/panes/git_log/header.rs, src/tui/panes/git_log/actions.rs, src/tui/panes/git_log/events.rs, src/tui/panes/git_log/render.rs, GitLogPaneComponent, LogSource, LOG_LIST_LIMIT, LogAction, Notice, src/tui/notice.rs, src/tui/panes/commit_diff_pane.rs, CommitDiffPaneComponent, DiffSearchState, SearchDirection, src/tui/widgets/text_row.rs
+refs: src/tui/panes/git_log/mod.rs, src/tui/panes/git_log/list.rs, src/tui/panes/git_log/header.rs, src/tui/panes/git_log/actions.rs, src/tui/panes/git_log/events.rs, src/tui/panes/git_log/render.rs, GitLogPaneComponent, LogSource, LOG_LIST_LIMIT, LogAction, Notice, src/tui/notice.rs, src/tui/panes/commit_diff_pane.rs, CommitDiffPaneComponent, SearchBar, src/tui/search_bar.rs, SearchDirection, src/tui/widgets/text_row.rs
 ---
 
 `git_log/mod.rs` shows a first-parent history and, below it, the header of the selected commit. Rows split 40/60, the list stops at `LOG_LIST_LIMIT` (50) commits, and a window too short for three list rows shows the list alone. A log opens on the branch HEAD is on; a detached HEAD has no branch, so that log follows HEAD.

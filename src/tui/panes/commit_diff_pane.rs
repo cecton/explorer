@@ -244,7 +244,7 @@ impl CommitDiffPaneComponent {
     fn search_mut(
         state: &mut crate::tui::state::AppState,
         id: [u8; 20],
-    ) -> &mut crate::tui::panes::commit_diff_pane::DiffSearchState {
+    ) -> &mut crate::tui::search_bar::SearchBar {
         state.diff_searches.entry(id).or_default()
     }
 
@@ -571,47 +571,25 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                 .get(&id)
                 .is_some_and(|search| search.input.is_some())
             {
-                match &input_event {
-                    InputEvent::Keyboard(KeyPress::Plain {
-                        key: Key::SpecialKey(SpecialKey::Enter),
-                    }) => {
-                        Self::commit_search(state, id);
-                        Self::search_mut(state, id).input = None;
-                        Self::repaint_when_error_expires(global_data, id);
-                        return Ok(EventPropagation::ConsumedRender);
+                use crate::tui::search_bar::BarKey;
+                let bar = Self::search_mut(state, id);
+                if bar.handle_key(&input_event) == BarKey::Commit {
+                    if let Some(direction) = bar.commit() {
+                        Self::goto_match(state, id, direction);
                     }
-                    InputEvent::Keyboard(KeyPress::Plain {
-                        key: Key::SpecialKey(SpecialKey::Esc),
-                    }) => {
-                        Self::search_mut(state, id).input = None;
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
-                    _ => {
-                        if let Some(input) = Self::search_mut(state, id).input.as_mut() {
-                            input.handle_key(&input_event);
-                        }
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
+                    Self::repaint_when_error_expires(global_data, id);
                 }
+                return Ok(EventPropagation::ConsumedRender);
             }
 
             if let InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character(c @ ('/' | '?')),
             }) = input_event
             {
-                let search = Self::search_mut(state, id);
-                let prefill = search
-                    .search
-                    .as_ref()
-                    .map(|search| search.pattern.clone())
-                    .unwrap_or_default();
-                search.direction = match c {
+                Self::search_mut(state, id).open(match c {
                     '?' => SearchDirection::Backward,
                     _ => SearchDirection::Forward,
-                };
-                search.input = Some(crate::tui::widgets::input_line::InputLine::with_text(
-                    prefill,
-                ));
+                });
                 return Ok(EventPropagation::ConsumedRender);
             }
 
@@ -627,10 +605,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                 let direction = if c == 'n' {
                     direction
                 } else {
-                    match direction {
-                        SearchDirection::Forward => SearchDirection::Backward,
-                        SearchDirection::Backward => SearchDirection::Forward,
-                    }
+                    direction.reversed()
                 };
                 Self::goto_match(state, id, direction);
                 Self::repaint_when_error_expires(global_data, id);
@@ -874,49 +849,6 @@ pub(crate) fn diff_matches(
 }
 
 impl CommitDiffPaneComponent {
-    /// Commits the search typed in the title bar. An empty pattern clears the search; a bad
-    /// regex leaves any prior one intact and says so; a good one jumps to its first match.
-    fn commit_search(state: &mut crate::tui::state::AppState, id: [u8; 20]) {
-        use crate::tui::state::SearchDirection;
-        use crate::tui::state::TextSearch;
-        let Some(line) = state
-            .diff_searches
-            .get(&id)
-            .and_then(|search| search.input.as_ref())
-        else {
-            return;
-        };
-        let pattern = line.text().to_string();
-        let direction = state
-            .diff_searches
-            .get(&id)
-            .map_or(SearchDirection::Forward, |search| search.direction);
-        let search = Self::search_mut(state, id);
-        if pattern.is_empty() {
-            search.search = None;
-            // The title bar shows the error of a pattern that is gone otherwise.
-            search.error = None;
-            return;
-        }
-        match regex::Regex::new(&pattern) {
-            Ok(regex) => {
-                search.search = Some(TextSearch {
-                    pattern,
-                    regex,
-                    direction,
-                    current: None,
-                });
-                search.error = None;
-                Self::goto_match(state, id, direction);
-            }
-            Err(error) => {
-                search.error = Some(crate::tui::notice::Notice::new(format!(
-                    "bad regex: {error}"
-                )));
-            }
-        }
-    }
-
     /// Moves the active search of `id` to the next match in `direction`, wrapping, and
     /// scrolls that diff line to the top of the window, opening the file it is in: a match
     /// in a folded file is still a match.
@@ -1143,14 +1075,8 @@ fn line_rows(
             .filter(|found| found.start() < found.end())
             .map(|found| {
                 let current = search.current == Some((index, found.start()));
-                let bg = if current {
-                    theme.ui.selection
-                } else {
-                    theme.ui.matched
-                };
-                let marked =
-                    crate::tui::widgets::contrast::ensure_readable_fg(theme.ui.text, bg).on(bg);
-                (found.start(), found.end(), marked)
+                let (bg, fg) = crate::tui::search_bar::match_colors(theme, current);
+                (found.start(), found.end(), fg.on(bg))
             })
             .collect(),
         None => Vec::new(),
@@ -1446,29 +1372,6 @@ fn wrap_indented(text: &str, width: usize, indent: usize) -> Vec<(usize, &str)> 
 /// A pane no wider than the indent has no room for it, and shows its text from the edge.
 fn indent_for(width: usize, indent: usize) -> usize {
     if width > indent { indent } else { 0 }
-}
-
-/// The search a diff window's `/` and `?` work with, and the input being typed into it.
-#[derive(Clone, Default)]
-pub struct DiffSearchState {
-    /// The direction the input was opened in, which the title bar's prompt also names.
-    pub direction: crate::tui::state::SearchDirection,
-    /// The input being typed; `None` when the search bar is closed.
-    pub input: Option<crate::tui::widgets::input_line::InputLine>,
-    pub search: Option<crate::tui::state::TextSearch>,
-    /// The last search error and when it was set, shown in the title bar for a few seconds.
-    pub error: Option<crate::tui::notice::Notice>,
-}
-
-impl DiffSearchState {
-    /// The key that opens the search bar, as the title bar shows it.
-    pub fn prompt(&self) -> &'static str {
-        use crate::tui::state::SearchDirection;
-        match self.direction {
-            SearchDirection::Backward => "?",
-            SearchDirection::Forward => "/",
-        }
-    }
 }
 
 /// Which files of a diff window are folded down to their header, by index into

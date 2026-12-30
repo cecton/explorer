@@ -112,7 +112,7 @@ pub struct AppState {
     pub commit_diffs: CommitCache<Arc<crate::git::diff::CommitDiff>>,
     /// The search of each diff window, by commit. In memory only: a search is dropped with
     /// the window, as a file preview's is.
-    pub diff_searches: HashMap<[u8; 20], crate::tui::panes::commit_diff_pane::DiffSearchState>,
+    pub diff_searches: HashMap<[u8; 20], crate::tui::search_bar::SearchBar>,
     /// The folds of each diff window, by commit. Kept apart from `diff_searches`, which Esc
     /// drops whole; not saved with the session.
     pub diff_views: HashMap<[u8; 20], crate::tui::panes::commit_diff_pane::DiffViewState>,
@@ -310,35 +310,17 @@ impl AppState {
         crate::tui::panes::preview::PreviewView::is_markdown_path(&self.files.load()[key.0].path)
     }
 
-    /// Replaces the search of `key`; `None` clears it.
-    pub fn set_search(&mut self, key: crate::loader::FileKey, search: Option<TextSearch>) {
-        self.preview_mut(key).search = search;
-        self.prune_preview(key);
-    }
-
-    /// Replaces the title bar input of `key`; `None` closes it.
-    pub fn set_input(
-        &mut self,
-        key: crate::loader::FileKey,
-        input: Option<crate::tui::panes::preview::PreviewInput>,
-    ) {
-        self.preview_mut(key).input = input;
-        self.prune_preview(key);
-    }
-
     /// What closing `key`'s window drops: its search, its input, its error and its rendered
     /// layout. The highlights and the view stay.
     pub fn close_preview(&mut self, key: crate::loader::FileKey) {
         if let Some(preview) = self.previews.get_mut(&key) {
-            preview.search = None;
-            preview.input = None;
-            preview.error = None;
+            preview.search_bar = crate::tui::search_bar::SearchBar::default();
             preview.rendered = None;
         }
         self.prune_preview(key);
     }
 
-    fn prune_preview(&mut self, key: crate::loader::FileKey) {
+    pub(crate) fn prune_preview(&mut self, key: crate::loader::FileKey) {
         if self
             .previews
             .get(&key)
@@ -381,8 +363,7 @@ impl AppState {
             Window::FilePreview(key) => self
                 .previews
                 .get_mut(key)
-                .and_then(|preview| preview.input.as_mut())
-                .map(crate::tui::panes::preview::PreviewInput::line_mut),
+                .and_then(|preview| preview.search_bar.input.as_mut()),
             Window::Terminal(_) | Window::Report(_) | Window::CommitDiff(_) | Window::Todo(_) => {
                 None
             }
@@ -540,6 +521,15 @@ pub enum SearchDirection {
     #[default]
     Forward,
     Backward,
+}
+
+impl SearchDirection {
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Forward => Self::Backward,
+            Self::Backward => Self::Forward,
+        }
+    }
 }
 
 /// Active regex search over a window's text. Built on commit (`Enter`); cleared when the

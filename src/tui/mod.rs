@@ -10,6 +10,7 @@ pub(crate) mod notice;
 mod pane_component;
 mod pane_manager;
 mod panes;
+pub(crate) mod search_bar;
 mod selection;
 pub(crate) mod session;
 pub(crate) mod state;

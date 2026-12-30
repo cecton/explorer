@@ -53,32 +53,6 @@ pub struct FilePreviewComponent {
     markdown: crate::tui::panes::markdown_view::MarkdownView,
 }
 
-/// Search-match highlight background (teal) and the brighter variant for the current `n`/`N` match.
-/// Both are distinct from `ui.selection` and every `SYMBOL_PALETTE` color.
-const SEARCH_MATCH: RgbValue = RgbValue {
-    red: 0,
-    green: 140,
-    blue: 150,
-};
-const SEARCH_CURRENT: RgbValue = RgbValue {
-    red: 40,
-    green: 205,
-    blue: 220,
-};
-/// Manually-set foreground for search-match text (bypasses `ensure_readable_fg`). Inverted between
-/// the two states so the current match is unmistakable: near-white text on the teal matches,
-/// near-black text on the brighter-teal current match.
-const SEARCH_MATCH_FG: RgbValue = RgbValue {
-    red: 235,
-    green: 235,
-    blue: 235,
-};
-const SEARCH_CURRENT_FG: RgbValue = RgbValue {
-    red: 20,
-    green: 20,
-    blue: 20,
-};
-
 impl FilePreviewComponent {
     pub fn new(id: FlexBoxId) -> Self {
         Self {
@@ -107,7 +81,7 @@ impl FilePreviewComponent {
             .state
             .previews
             .get(&key)
-            .is_none_or(|preview| preview.error.is_none())
+            .is_none_or(|preview| preview.search_bar.error.is_none())
         {
             return;
         }
@@ -178,7 +152,7 @@ impl FilePreviewComponent {
         state
             .previews
             .get(&key)
-            .and_then(|p| p.error.as_ref())
+            .and_then(|p| p.search_bar.error.as_ref())
             .and_then(crate::tui::notice::Notice::live)
     }
 
@@ -186,7 +160,10 @@ impl FilePreviewComponent {
     /// takes its place.
     fn shows_ranges(state: &crate::tui::state::AppState, key: crate::loader::FileKey) -> bool {
         Self::shown_error(state, key).is_none()
-            && state.previews.get(&key).is_none_or(|p| p.input.is_none())
+            && state
+                .previews
+                .get(&key)
+                .is_none_or(|p| !p.search_bar.is_open())
     }
 
     fn title_text_render(
@@ -251,43 +228,6 @@ impl FilePreviewComponent {
         None
     }
 
-    /// Commits the in-progress search input for `key`. An empty pattern clears the active search;
-    /// an invalid regex shows a transient error and leaves any prior search intact; a valid pattern
-    /// becomes the active search and jumps to the first match in the search direction.
-    fn commit_search(
-        &mut self,
-        state: &mut crate::tui::state::AppState,
-        key: crate::loader::FileKey,
-    ) {
-        use crate::tui::panes::preview::PreviewInput;
-        use crate::tui::state::TextSearch;
-        let Some(PreviewInput::Search(input, direction)) =
-            state.previews.get(&key).and_then(|p| p.input.as_ref())
-        else {
-            return;
-        };
-        let (pattern, direction) = (input.text().to_string(), *direction);
-        if pattern.is_empty() {
-            state.set_search(key, None);
-            return;
-        }
-        match regex::Regex::new(&pattern) {
-            Ok(regex) => {
-                state.preview_mut(key).search = Some(TextSearch {
-                    pattern,
-                    regex,
-                    direction,
-                    current: None,
-                });
-                Self::goto_match(state, key, direction);
-            }
-            Err(e) => {
-                state.preview_mut(key).error =
-                    Some(crate::tui::notice::Notice::new(format!("bad regex: {e}")));
-            }
-        }
-    }
-
     /// Moves the active search for `key` to the next match in `direction`, wrapping around, and
     /// scrolls it into view. Match positions are collected on demand (only on a keypress).
     fn goto_match(
@@ -298,7 +238,11 @@ impl FilePreviewComponent {
         use crate::tui::pane_manager::Window;
         // Collect non-empty matches in document order: (line_idx, start_byte, end_byte) per line.
         let matches: Vec<(usize, usize, usize)> = {
-            let Some(search) = state.previews.get(&key).and_then(|p| p.search.as_ref()) else {
+            let Some(search) = state
+                .previews
+                .get(&key)
+                .and_then(|p| p.search_bar.search.as_ref())
+            else {
                 return;
             };
             let snapshot = state.files.load();
@@ -317,23 +261,36 @@ impl FilePreviewComponent {
         };
 
         if matches.is_empty() {
-            if let Some(search) = state.previews.get_mut(&key).and_then(|p| p.search.as_mut()) {
+            if let Some(search) = state
+                .previews
+                .get_mut(&key)
+                .and_then(|p| p.search_bar.search.as_mut())
+            {
                 search.current = None;
             }
-            state.preview_mut(key).error = Some(crate::tui::notice::Notice::new("no matches"));
+            state.preview_mut(key).search_bar.error =
+                Some(crate::tui::notice::Notice::new("no matches"));
             return;
         }
 
         let window = Window::FilePreview(key);
         let scroll = state.pane_manager.scroll(&window).offset;
-        let Some(search) = state.previews.get(&key).and_then(|p| p.search.as_ref()) else {
+        let Some(search) = state
+            .previews
+            .get(&key)
+            .and_then(|p| p.search_bar.search.as_ref())
+        else {
             return;
         };
         let Some((line_idx, start, _end)) = search.step(&matches, scroll, direction) else {
             return;
         };
 
-        if let Some(search) = state.previews.get_mut(&key).and_then(|p| p.search.as_mut()) {
+        if let Some(search) = state
+            .previews
+            .get_mut(&key)
+            .and_then(|p| p.search_bar.search.as_mut())
+        {
             search.current = Some((line_idx, start));
         }
         scroll_to_ranges(state, key, &[(line_idx + 1, line_idx + 1).into()]);
@@ -701,67 +658,34 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
         use crate::signal::AppSignal;
         use crate::tui::command_line::CommandLine;
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
-        use crate::tui::widgets::input_line::InputLine;
         throws_with_return!({
             let Some(key) = self.file_key(&global_data.state) else {
                 return Ok(EventPropagation::Propagate);
             };
             let window = Window::FilePreview(key);
 
-            if let Some(PreviewInput::Search(..)) = global_data
+            if global_data
                 .state
                 .previews
                 .get(&key)
-                .and_then(|p| p.input.as_ref())
+                .is_some_and(|p| p.search_bar.is_open())
             {
-                match input_event {
-                    InputEvent::Keyboard(KeyPress::Plain {
-                        key: Key::SpecialKey(SpecialKey::Enter),
-                    }) => {
-                        self.commit_search(&mut global_data.state, key);
-                        global_data.state.set_input(key, None);
+                use crate::tui::search_bar::BarKey;
+                let state = &mut global_data.state;
+                let bar = &mut state.preview_mut(key).search_bar;
+                match bar.handle_key(&input_event) {
+                    BarKey::Commit => {
+                        if let Some(direction) = bar.commit() {
+                            Self::goto_match(state, key, direction);
+                        }
+                        state.prune_preview(key);
                         Self::repaint_when_error_expires(global_data, key);
-                        return Ok(EventPropagation::ConsumedRender);
                     }
-                    InputEvent::Keyboard(KeyPress::Plain {
-                        key: Key::SpecialKey(SpecialKey::Esc),
-                    }) => {
-                        global_data.state.set_search(key, None);
-                        global_data.state.set_input(key, None);
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
-                    InputEvent::Keyboard(KeyPress::WithModifiers {
-                        key: Key::Character('c'),
-                        mask,
-                    }) if mask == ModifierKeysMask::new().with_ctrl() => {
-                        if let Some(input) = global_data.state.preview_mut(key).input.as_mut() {
-                            input.line_mut().clear();
-                        }
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
-                    InputEvent::Keyboard(KeyPress::WithModifiers {
-                        key: Key::Character('d'),
-                        mask,
-                    }) if mask == ModifierKeysMask::new().with_ctrl()
-                        && global_data
-                            .state
-                            .previews
-                            .get(&key)
-                            .and_then(|p| p.input.as_ref())
-                            .is_some_and(|input| input.line().text().is_empty()) =>
-                    {
-                        global_data.state.set_input(key, None);
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
-                    _ => {
-                        if let Some(input) = global_data.state.preview_mut(key).input.as_mut() {
-                            input.line_mut().handle_key(&input_event);
-                        }
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
+                    BarKey::Closed => state.prune_preview(key),
+                    BarKey::Edited => {}
                 }
+                return Ok(EventPropagation::ConsumedRender);
             }
 
             if let InputEvent::Keyboard(KeyPress::Plain {
@@ -787,16 +711,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 };
                 // Matches are found in the source text, so that is where they are shown.
                 self.show_source(&mut global_data.state, key);
-                let preview = global_data.state.preview_mut(key);
-                let prefill = preview
-                    .search
-                    .as_ref()
-                    .map(|s| s.pattern.clone())
-                    .unwrap_or_default();
-                preview.input = Some(PreviewInput::Search(
-                    InputLine::with_text(prefill),
-                    direction,
-                ));
+                global_data
+                    .state
+                    .preview_mut(key)
+                    .search_bar
+                    .open(direction);
                 return Ok(EventPropagation::ConsumedRender);
             }
 
@@ -807,17 +726,10 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                     .state
                     .previews
                     .get(&key)
-                    .and_then(|p| p.search.as_ref())
+                    .and_then(|p| p.search_bar.search.as_ref())
                     .map(|s| s.direction)
             {
-                let direction = if c == 'n' {
-                    stored
-                } else {
-                    match stored {
-                        SearchDirection::Forward => SearchDirection::Backward,
-                        SearchDirection::Backward => SearchDirection::Forward,
-                    }
-                };
+                let direction = if c == 'n' { stored } else { stored.reversed() };
                 self.show_source(&mut global_data.state, key);
                 Self::goto_match(&mut global_data.state, key, direction);
                 Self::repaint_when_error_expires(global_data, key);
@@ -1021,7 +933,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                         state
                             .previews
                             .get(&file_key)
-                            .and_then(|preview| preview.search.as_ref()),
+                            .and_then(|preview| preview.search_bar.search.as_ref())
+                            .map(|search| (search, &state.theme)),
                         selected
                             .and_then(|sel| sel.bytes_in(line_idx))
                             .map(|(lo, hi)| (lo, hi, hl_rgb)),
@@ -1415,10 +1328,12 @@ fn line_overlays(
     line_idx: usize,
     line_byte_start: usize,
     ranges: &[(usize, usize, crate::tui::theme::Color)],
-    search: Option<&crate::tui::state::TextSearch>,
+    search: Option<(
+        &crate::tui::state::TextSearch,
+        &crate::tui::theme::HelixTheme,
+    )>,
     selected: Option<(usize, usize, crate::tui::theme::Color)>,
 ) {
-    use crate::tui::theme::Color;
     let line_byte_end = line_byte_start + line.len();
     for &(start, end, color) in ranges {
         if end <= line_byte_start || start >= line_byte_end {
@@ -1431,23 +1346,14 @@ fn line_overlays(
             None,
         ));
     }
-    if let Some(search) = search {
+    if let Some((search, theme)) = search {
         for found in search.regex.find_iter(line) {
             if found.start() >= found.end() {
                 continue;
             }
-            let is_current = search.current == Some((line_idx, found.start()));
-            let (bg, fg) = if is_current {
-                (SEARCH_CURRENT, SEARCH_CURRENT_FG)
-            } else {
-                (SEARCH_MATCH, SEARCH_MATCH_FG)
-            };
-            overlays.push((
-                found.start(),
-                found.end(),
-                Color::Rgb(bg),
-                Some(Color::Rgb(fg)),
-            ));
+            let current = search.current == Some((line_idx, found.start()));
+            let (bg, fg) = crate::tui::search_bar::match_colors(theme, current);
+            overlays.push((found.start(), found.end(), bg, Some(fg)));
         }
     }
     if let Some((lo, hi, color)) = selected {
@@ -1577,22 +1483,19 @@ impl FilePreviewComponent {
         focused: bool,
         state: &mut crate::tui::state::AppState,
     ) -> usize {
-        use crate::tui::panes::preview::PreviewInput;
-        use crate::tui::state::SearchDirection;
         let theme = &state.theme;
-        let input = self
+        let bar = self
             .file_key(state)
             .and_then(|key| state.previews.get_mut(&key))
-            .and_then(|p| p.input.as_mut());
-        if let Some(input) = input {
-            let prompt = match input {
-                PreviewInput::Search(_, SearchDirection::Forward) => "/",
-                PreviewInput::Search(_, SearchDirection::Backward) => "?",
-            };
+            .map(|p| &mut p.search_bar);
+        if let Some(bar) = bar
+            && let prompt = bar.prompt()
+            && let Some(input) = bar.input.as_mut()
+        {
             crate::tui::widgets::title_row::render_input_title(
                 ops,
                 pane_box,
-                input.line_mut(),
+                input,
                 prompt,
                 focused,
                 crate::tui::widgets::title_row::BarColors::in_pane(focused, theme),
@@ -1739,10 +1642,8 @@ fn overlay_interval(
 /// The state of one previewed file, kept in `AppState::previews`.
 #[derive(Clone, Default)]
 pub struct PreviewState {
-    /// Regex search (vim-style `/` `?` `n` `N`), never saved; dropped when the window closes.
-    pub search: Option<crate::tui::state::TextSearch>,
-    /// The input open in the title bar; dropped when the window closes.
-    pub input: Option<PreviewInput>,
+    /// The `/` `?` search and its input, never saved; dropped when the window closes.
+    pub search_bar: crate::tui::search_bar::SearchBar,
     /// Saved by path; kept on close.
     pub highlights: crate::tui::file_highlights::FileHighlights,
     /// How the file is drawn once the reader has chosen; until then
@@ -1751,18 +1652,13 @@ pub struct PreviewState {
     /// A markdown file laid out for the rendered view, kept with the file rather than the pane
     /// slot so a window moved to another slot is not laid out again.
     pub(crate) rendered: Option<crate::tui::widgets::markdown::Rendered>,
-    /// The last search error and when it was set, shown in the title bar for a few
-    /// seconds; dropped when the window closes.
-    pub error: Option<crate::tui::notice::Notice>,
 }
 
 impl PreviewState {
     pub(crate) fn is_empty(&self) -> bool {
-        self.search.is_none()
-            && self.input.is_none()
+        self.search_bar.is_empty()
             && self.highlights.is_empty()
             && self.view.is_none()
-            && self.error.is_none()
             && self.rendered.is_none()
     }
 }
@@ -1794,30 +1690,6 @@ impl PreviewView {
         match self {
             Self::Source => Self::Rendered,
             Self::Rendered => Self::Source,
-        }
-    }
-}
-
-/// The input open in a file preview's title bar: the `/` `?` search.
-#[derive(Clone)]
-pub enum PreviewInput {
-    /// Prefilled with the file's active pattern; the direction is the key that opened it.
-    Search(
-        crate::tui::widgets::input_line::InputLine,
-        crate::tui::state::SearchDirection,
-    ),
-}
-
-impl PreviewInput {
-    pub fn line(&self) -> &crate::tui::widgets::input_line::InputLine {
-        match self {
-            Self::Search(line, _) => line,
-        }
-    }
-
-    pub fn line_mut(&mut self) -> &mut crate::tui::widgets::input_line::InputLine {
-        match self {
-            Self::Search(line, _) => line,
         }
     }
 }
@@ -2325,25 +2197,23 @@ mod tests {
     /// click: the ranges are not painted.
     #[test]
     fn a_title_click_finds_no_range_while_the_title_shows_something_else() {
-        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
-        use crate::tui::widgets::input_line::InputLine;
         let (_dir, component, mut state) = highlighted_preview("src/main.rs");
         let key = crate::loader::FileKey(0);
         // " src/main.rs  [" is 15 wide; the 3 of 3-5 is under column 15.
         assert_eq!(component.range_at_title_col(&state, 15, 200), Some((3, 5)));
-        state.preview_mut(key).error = Some(crate::tui::notice::Notice::new("no match"));
+        state.preview_mut(key).search_bar.error = Some(crate::tui::notice::Notice::new("no match"));
         assert_eq!(component.range_at_title_col(&state, 15, 200), None, "error");
-        state.preview_mut(key).error = Some(crate::tui::notice::Notice {
+        state.preview_mut(key).search_bar.error = Some(crate::tui::notice::Notice {
             text: "old".to_string(),
             at: std::time::Instant::now() - crate::tui::notice::SHOWN_FOR - Duration::from_secs(1),
         });
         assert_eq!(component.range_at_title_col(&state, 15, 200), Some((3, 5)));
-        state.preview_mut(key).error = None;
-        state.preview_mut(key).input = Some(PreviewInput::Search(
-            InputLine::new(),
-            SearchDirection::Forward,
-        ));
+        state.preview_mut(key).search_bar.error = None;
+        state
+            .preview_mut(key)
+            .search_bar
+            .open(SearchDirection::Forward);
         assert_eq!(component.range_at_title_col(&state, 15, 200), None, "input");
     }
 
@@ -2369,9 +2239,7 @@ mod tests {
     fn a_search_error_stays_with_its_file_when_the_stack_moves() {
         use crate::loader::FileKey;
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::preview::PreviewInput;
         use crate::tui::state::SearchDirection;
-        use crate::tui::widgets::input_line::InputLine;
         let dir = tempfile::tempdir().unwrap();
         let files = ["a.txt", "b.txt"].map(|name| {
             let path = dir.path().join(name);
@@ -2387,18 +2255,13 @@ mod tests {
         state
             .pane_manager
             .push_window(Window::FilePreview(a), Side::After);
-        let mut first_slot = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
+        let first_slot = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
         let second_slot = FilePreviewComponent::new(crate::tui::pane_component::pane_id(1));
 
-        state.set_input(
-            a,
-            Some(PreviewInput::Search(
-                InputLine::with_text("("),
-                SearchDirection::Forward,
-            )),
-        );
-        first_slot.commit_search(&mut state, a);
-        state.set_input(a, None);
+        let bar = &mut state.preview_mut(a).search_bar;
+        bar.open(SearchDirection::Forward);
+        bar.input = Some(crate::tui::widgets::input_line::InputLine::with_text("("));
+        bar.commit();
         let error = slot_title(&first_slot, &state).unwrap();
         assert!(error.starts_with("bad regex"), "{error}");
 
@@ -2906,6 +2769,9 @@ mod mouse_tests {
         let symbol = Color::from_u8(1, 2, 3);
         let selection = Color::from_u8(4, 5, 6);
         let mark = Color::from_u8(7, 8, 9);
+        let theme = crate::tui::theme::HelixTheme::default();
+        let matched = crate::tui::search_bar::match_colors(&theme, false);
+        let current = crate::tui::search_bar::match_colors(&theme, true);
         let mut overlays = Vec::new();
         // The line holds bytes 100..110 of the file; the symbol spans in from the line before.
         line_overlays(
@@ -2914,7 +2780,7 @@ mod mouse_tests {
             3,
             100,
             &[(104, 120, mark), (95, 102, symbol), (200, 210, symbol)],
-            Some(&search("ab", Some((3, 3)))),
+            Some((&search("ab", Some((3, 3))), &theme)),
             Some((106, 108, selection)),
         );
         assert_eq!(
@@ -2922,18 +2788,8 @@ mod mouse_tests {
             vec![
                 (4, 10, mark, None),
                 (0, 2, symbol, None),
-                (
-                    0,
-                    2,
-                    Color::Rgb(SEARCH_MATCH),
-                    Some(Color::Rgb(SEARCH_MATCH_FG))
-                ),
-                (
-                    3,
-                    5,
-                    Color::Rgb(SEARCH_CURRENT),
-                    Some(Color::Rgb(SEARCH_CURRENT_FG))
-                ),
+                (0, 2, matched.0, Some(matched.1)),
+                (3, 5, current.0, Some(current.1)),
                 (6, 8, selection, None),
             ]
         );
@@ -3130,7 +2986,8 @@ mod markdown_tests {
         FilePreviewComponent::layout_rendered(&mut data.state, FileKey(0), 40);
         assert!(data.state.previews[&FileKey(0)].rendered.is_some());
 
-        data.state.set_search(FileKey(0), None);
+        data.state.preview_mut(FileKey(0)).search_bar.search = None;
+        data.state.prune_preview(FileKey(0));
         assert!(
             data.state.previews[&FileKey(0)].rendered.is_some(),
             "clearing the search must not drop the layout of an open window"
@@ -3206,7 +3063,7 @@ mod markdown_tests {
         );
         press(&mut component, &mut data, '/');
         assert_eq!(data.state.preview_view(FileKey(0)), PreviewView::Source);
-        assert!(data.state.previews[&FileKey(0)].input.is_some());
+        assert!(data.state.previews[&FileKey(0)].search_bar.is_open());
     }
 
     #[test]

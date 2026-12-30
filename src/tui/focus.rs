@@ -196,7 +196,6 @@ mod tests {
     use crate::loader::FileKey;
     use crate::tui::pane_manager::Side;
     use crate::tui::pane_manager::Window;
-    use crate::tui::panes::preview::PreviewInput;
     use crate::tui::panes::terminal::state::TerminalPane;
     use crate::tui::state::AppState;
     use crate::tui::state::SearchDirection;
@@ -260,10 +259,10 @@ mod tests {
         let key = FileKey(7);
         focus_window(&mut state, Window::Report(0));
         focus_window(&mut state, Window::FilePreview(key));
-        state.preview_mut(key).input = Some(PreviewInput::Search(
-            Default::default(),
-            SearchDirection::Forward,
-        ));
+        state
+            .preview_mut(key)
+            .search_bar
+            .open(SearchDirection::Forward);
 
         close_window(&mut state, Window::FilePreview(key));
 
@@ -285,10 +284,10 @@ mod tests {
         let key = FileKey(7);
         focus_window(&mut state, Window::FilePreview(key));
         state.set_highlights(key, vec![(2, 4).into()]);
-        state.preview_mut(key).input = Some(PreviewInput::Search(
-            Default::default(),
-            SearchDirection::Forward,
-        ));
+        state
+            .preview_mut(key)
+            .search_bar
+            .open(SearchDirection::Forward);
         let theme = state.theme.clone();
         crate::tui::widgets::markdown::Rendered::of(
             &mut state.preview_mut(key).rendered,
@@ -301,8 +300,7 @@ mod tests {
         close_window(&mut state, Window::FilePreview(key));
 
         let preview = &state.previews[&key];
-        assert!(preview.input.is_none());
-        assert!(preview.search.is_none());
+        assert!(preview.search_bar.is_empty());
         assert!(preview.rendered.is_none(), "the layout is not kept");
         assert_eq!(preview.highlights.lines, [(2, 4).into()]);
     }
@@ -311,16 +309,14 @@ mod tests {
     fn clearing_a_preview_without_highlights_leaves_no_entry() {
         let mut state = AppState::blank_for_test();
         let key = FileKey(7);
-        state.set_input(
-            key,
-            Some(PreviewInput::Search(
-                Default::default(),
-                SearchDirection::Forward,
-            )),
-        );
+        state
+            .preview_mut(key)
+            .search_bar
+            .open(SearchDirection::Forward);
         assert_eq!(state.previews.len(), 1);
 
-        state.set_input(key, None);
+        state.preview_mut(key).search_bar.input = None;
+        state.prune_preview(key);
 
         assert!(state.previews.is_empty());
     }
