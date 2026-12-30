@@ -256,11 +256,11 @@ impl crate::tui::panes::todo::TodoComponent {
             let at = layout
                 .blocks
                 .iter()
-                .position(|(block, ..)| *block == Block::Log(seq))?;
+                .position(|placed| placed.block == Block::Log(seq))?;
             layout
                 .blocks
                 .get(at.checked_sub(1)?)
-                .map(|(b, ..)| b.clone())
+                .map(|placed| placed.block.clone())
         });
         let deleted = state.todos.write().delete_comment(
             &todo,

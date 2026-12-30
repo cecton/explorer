@@ -356,12 +356,15 @@ impl TodoComponent {
         let at = layout
             .blocks
             .iter()
-            .position(|(block, ..)| *block == shown.cursor)
+            .position(|placed| placed.block == shown.cursor)
             .unwrap_or(0);
         let to = at
             .saturating_add_signed(step)
             .min(layout.blocks.len().saturating_sub(1));
-        let Some((block, first, rows)) = layout.blocks.get(to).cloned() else {
+        let Some(crate::tui::panes::todo::document::Placed {
+            block, first, rows, ..
+        }) = layout.blocks.get(to).cloned()
+        else {
             return;
         };
         shown.cursor = block;
@@ -864,7 +867,7 @@ mod tests {
         let blocks: Vec<_> = layout(&f, id)
             .blocks
             .iter()
-            .map(|(b, ..)| b.clone())
+            .map(|placed| placed.block.clone())
             .collect();
         assert_eq!(
             blocks.into_iter().take(4).collect::<Vec<_>>(),
@@ -917,7 +920,7 @@ mod tests {
         let children: Vec<_> = layout(&f, id)
             .blocks
             .iter()
-            .filter_map(|(block, ..)| match block {
+            .filter_map(|placed| match &placed.block {
                 Block::Child(child) => Some(child.clone()),
                 _ => None,
             })
@@ -942,7 +945,7 @@ mod tests {
         let comment = layout
             .blocks
             .iter()
-            .find_map(|(block, ..)| match block {
+            .find_map(|placed| match &placed.block {
                 Block::Log(seq) if layout.text(TodoPart::Log(*seq)) == Some("a *comment* here") => {
                     Some(TodoPart::Log(*seq))
                 }
@@ -1201,7 +1204,7 @@ mod tests {
         TodoComponent::move_cursor(&mut f.state, id, -5);
         assert_eq!(f.state.todo_windows[&id].cursor, Block::Title);
         TodoComponent::move_cursor(&mut f.state, id, 100);
-        let last = layout(&f, id).blocks.last().unwrap().0.clone();
+        let last = layout(&f, id).blocks.last().unwrap().block.clone();
         assert_eq!(f.state.todo_windows[&id].cursor, last);
     }
 
@@ -1245,7 +1248,7 @@ mod tests {
         layout(f, id)
             .blocks
             .iter()
-            .find_map(|(block, ..)| match block {
+            .find_map(|placed| match &placed.block {
                 Block::Log(seq) => Some(TodoPart::Log(*seq)),
                 _ => None,
             })
@@ -1316,7 +1319,7 @@ mod tests {
         );
         assert_eq!(
             layout.block_at(10_000),
-            layout.blocks.last().map(|b| b.0.clone())
+            layout.blocks.last().map(|placed| placed.block.clone())
         );
     }
 

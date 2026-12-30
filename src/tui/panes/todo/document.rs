@@ -41,15 +41,22 @@ pub(crate) struct Field {
     pub(crate) pieces: Vec<(usize, usize, String)>,
 }
 
+/// A block where the layout put it: its first row and how many rows it has.
+#[derive(Clone)]
+pub(crate) struct Placed {
+    pub(crate) block: Block,
+    pub(crate) first: usize,
+    pub(crate) rows: usize,
+    /// The rows that are the block's own, without the blank spacer that follows it: the
+    /// cursor bar covers only those.
+    own: usize,
+}
+
 #[derive(Clone)]
 pub(crate) struct Layout {
     key: Key,
     pub(crate) doc: Doc,
-    /// Each block with the first row of its lines and how many it has.
-    pub(crate) blocks: Vec<(Block, usize, usize)>,
-    /// How many rows of each entry of `blocks` are the block's own, without the blank
-    /// spacer that follows it; the cursor bar covers only those.
-    bar_rows: Vec<usize>,
+    pub(crate) blocks: Vec<Placed>,
     /// The source text of each selectable part, as the offsets of its lines index it.
     pub(crate) texts: Vec<(crate::tui::selection::TodoPart, String)>,
     pub(crate) edit_at: Option<(usize, usize)>,
@@ -74,19 +81,16 @@ impl Layout {
             .map(|(_, text)| text.as_str())
     }
 
+    fn placed(&self, block: Block) -> Option<&Placed> {
+        self.blocks.iter().find(|placed| placed.block == block)
+    }
+
     pub(crate) fn rows_of(&self, block: Block) -> Option<(usize, usize)> {
-        self.blocks
-            .iter()
-            .find(|(candidate, ..)| *candidate == block)
-            .map(|(_, first, rows)| (*first, *rows))
+        self.placed(block).map(|placed| (placed.first, placed.rows))
     }
 
     pub(crate) fn bar_of(&self, block: Block) -> Option<(usize, usize)> {
-        let at = self
-            .blocks
-            .iter()
-            .position(|(candidate, ..)| *candidate == block)?;
-        Some((self.blocks[at].1, self.bar_rows[at]))
+        self.placed(block).map(|placed| (placed.first, placed.own))
     }
 
     /// The block a row belongs to. A row between two blocks (a heading, the header card)
@@ -94,9 +98,9 @@ impl Layout {
     pub(crate) fn block_at(&self, row: usize) -> Option<Block> {
         self.blocks
             .iter()
-            .find(|(_, first, rows)| first + rows > row)
+            .find(|placed| placed.first + placed.rows > row)
             .or(self.blocks.last())
-            .map(|(block, ..)| block.clone())
+            .map(|placed| placed.block.clone())
     }
 
     /// The text and source offset under `row` and `col`. The header line of a log entry
@@ -339,7 +343,6 @@ pub(crate) fn build(
     let (text_fg, dim_fg) = (theme.ui.text, theme.ui.dim);
     let mut doc = Doc::default();
     let mut blocks = Vec::new();
-    let mut bar_rows = Vec::new();
     let mut texts = Vec::new();
     let row = std::cell::Cell::new(0);
     let mut section = 0;
@@ -351,8 +354,12 @@ pub(crate) fn build(
             lines.push(crate::tui::document::blank_line());
         }
         if let Some(block) = block {
-            blocks.push((block, row.get(), lines.len()));
-            bar_rows.push(own);
+            blocks.push(Placed {
+                block,
+                first: row.get(),
+                rows: lines.len(),
+                own,
+            });
         }
         row.set(row.get() + lines.len());
         *doc.section_mut(section) = lines;
@@ -561,7 +568,6 @@ pub(crate) fn build(
         key: key(store, tree, width, theme, editing),
         doc,
         blocks,
-        bar_rows,
         texts,
         edit_at,
         fields,
