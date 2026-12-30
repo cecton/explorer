@@ -1,8 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-use std::time::{Duration, Instant};
-
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub struct InputLine {
@@ -224,9 +222,10 @@ impl InputLine {
         } else {
             (anchor, anchor)
         };
-        let double = self
-            .last_press
-            .is_some_and(|(at, last)| last == pointed && now.duration_since(at) < DOUBLE_CLICK);
+        let double = self.last_press.is_some_and(|(at, last)| {
+            last == pointed
+                && now.duration_since(at) < crate::tui::widgets::double_click::DOUBLE_CLICK
+        });
         self.last_press = Some((now, pointed));
         self.selection = Some(Selection {
             anchor,
@@ -1644,9 +1643,9 @@ mod selection_tests {
         let now = Instant::now();
         assert!(input.press(at(5, 8), now));
         assert_eq!(input.release(), None);
-        assert!(input.press(at(5, 8), now + Duration::from_millis(100)));
+        assert!(input.press(at(5, 8), now + std::time::Duration::from_millis(100)));
         assert_eq!(input.release().as_deref(), Some("two"));
-        assert!(input.press(at(5, 8), now + Duration::from_secs(2)));
+        assert!(input.press(at(5, 8), now + std::time::Duration::from_secs(2)));
         assert_eq!(input.release(), None);
     }
 

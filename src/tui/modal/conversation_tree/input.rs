@@ -1,8 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-use std::time::{Duration, Instant};
-
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+use std::time::Instant;
 
 /// The rows as the event found them, with the row the selection sits on and how many rows
 /// a page covers.
@@ -375,7 +373,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         };
         Self::select(state, rows, row);
         if on_label && let Some(id) = target.target.node() {
-            self.last_click = None;
+            self.last_click.clear();
             let hash = state
                 .conversations
                 .read()
@@ -387,12 +385,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             }
             return EventPropagation::ConsumedRender;
         }
-        let now = Instant::now();
-        let double = self
-            .last_click
-            .is_some_and(|(at, last)| last == row && now.duration_since(at) < DOUBLE_CLICK);
-        self.last_click = (!double).then_some((now, row));
-        if double {
+        if self.last_click.press(row, Instant::now()) {
             Self::open_row(state, main_tx, &target.target);
         }
         EventPropagation::ConsumedRender

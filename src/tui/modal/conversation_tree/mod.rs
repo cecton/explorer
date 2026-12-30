@@ -8,7 +8,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 use std::collections::HashSet;
-use std::time::Instant;
 
 pub(crate) mod filter;
 pub(crate) mod input;
@@ -33,8 +32,7 @@ pub struct ConversationTreeComponent {
     label_zones: Vec<Option<(usize, usize)>>,
     /// Selection as of the last render; a change re-anchors the scroll onto it.
     shown_selection: Option<crate::tui::modal::conversation_tree::state::RowTarget>,
-    /// Time and row of the last click, to recognize a double click.
-    last_click: Option<(Instant, usize)>,
+    last_click: crate::tui::widgets::double_click::DoubleClick<usize>,
     /// The filter's last answer, so a frame that changes neither the query nor the tree
     /// does not run it again.
     filter_cache: filter::FilterCache,

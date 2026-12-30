@@ -1,4 +1,5 @@
 pub(crate) mod contrast;
+pub(crate) mod double_click;
 pub(crate) mod fuzzy;
 pub(crate) mod fuzzy_picker;
 pub(crate) mod input_box;

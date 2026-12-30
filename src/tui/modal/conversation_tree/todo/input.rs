@@ -1,8 +1,6 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-use std::time::{Duration, Instant};
-
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+use std::time::Instant;
 
 fn plain(key: SpecialKey) -> InputEvent {
     InputEvent::Keyboard(KeyPress::Plain {
@@ -348,12 +346,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         };
         let (position, shown) = row;
         Self::select_todo(state, rows, position);
-        let now = Instant::now();
-        let double = self
-            .last_click
-            .is_some_and(|(at, last)| last == position && now.duration_since(at) < DOUBLE_CLICK);
-        self.last_click = (!double).then_some((now, position));
-        if double {
+        if self.last_click.press(position, Instant::now()) {
             Self::open_todo(state, shown.id.clone());
         }
         EventPropagation::ConsumedRender
