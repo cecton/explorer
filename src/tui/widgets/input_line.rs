@@ -11,8 +11,8 @@ pub struct InputLine {
     /// Where the input was last painted; drives `Up`/`Down` and the mouse.
     painted: Option<Painted>,
     selection: Option<Selection>,
-    /// Time and grapheme of the last press, to recognize a double click.
-    last_press: Option<(Instant, usize)>,
+    /// Presses by grapheme, to recognize a double click.
+    clicks: crate::tui::widgets::multi_click::MultiClick<usize>,
 }
 
 /// The cells an input was painted on: its first one, prompt included, and its size.
@@ -222,11 +222,7 @@ impl InputLine {
         } else {
             (anchor, anchor)
         };
-        let double = self.last_press.is_some_and(|(at, last)| {
-            last == pointed
-                && now.duration_since(at) < crate::tui::widgets::double_click::DOUBLE_CLICK
-        });
-        self.last_press = Some((now, pointed));
+        let double = self.clicks.press(pointed, now) >= 2;
         self.selection = Some(Selection {
             anchor,
             word,

@@ -353,7 +353,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         };
         let (position, shown) = row;
         Self::select_todo(state, rows, position);
-        if self.last_click.press(position, Instant::now()) {
+        if self.last_click.press(position, Instant::now()) == 2 {
+            self.last_click.clear();
             Self::open_todo(state, shown.id.clone());
         }
         EventPropagation::ConsumedRender

@@ -30,7 +30,8 @@ pub struct ConversationTreeComponent {
     /// Clickable commit label of each visible line as `(start column, width)`:
     /// `Some` only on a head line whose node has commits.
     label_zones: Vec<Option<(usize, usize)>>,
-    last_click: crate::tui::widgets::double_click::DoubleClick<usize>,
+    /// A double click ends its run, so the press after it starts another.
+    last_click: crate::tui::widgets::multi_click::MultiClick<usize>,
     /// The filter's last answer, so a frame that changes neither the query nor the tree
     /// does not run it again.
     filter_cache: filter::FilterCache,

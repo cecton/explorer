@@ -1,39 +1,9 @@
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const GUTTER_GAP: &str = "  ";
-
-/// Two clicks on the same cell in under this make a double click.
-const MULTI_CLICK: Duration = Duration::from_millis(300);
-
-/// Counts the clicks that follow each other on one cell.
-#[derive(Default)]
-struct ClickTracker {
-    last: Option<(Instant, VPPos)>,
-    count: u8,
-}
-
-impl ClickTracker {
-    /// Notes a click at `pos` and answers its place in the run of quick clicks on that cell.
-    fn register(&mut self, pos: VPPos, now: Instant) -> u8 {
-        let repeated = self
-            .last
-            .is_some_and(|(at, last_pos)| last_pos == pos && now.duration_since(at) < MULTI_CLICK);
-        self.count = if repeated {
-            self.count.saturating_add(1)
-        } else {
-            1
-        };
-        self.last = Some((now, pos));
-        self.count
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
 
 pub struct FilePreviewComponent {
     id: FlexBoxId,
@@ -49,7 +19,7 @@ pub struct FilePreviewComponent {
     /// A drag that moves a highlight range, started with `Shift` or `Ctrl`.
     preview_drag_active: bool,
     text_drag_active: bool,
-    clicks: ClickTracker,
+    clicks: crate::tui::widgets::multi_click::MultiClick<VPPos>,
     markdown: crate::tui::panes::markdown_view::MarkdownView,
 }
 
@@ -66,7 +36,7 @@ impl FilePreviewComponent {
             content_row_count: 0,
             preview_drag_active: false,
             text_drag_active: false,
-            clicks: ClickTracker::default(),
+            clicks: crate::tui::widgets::multi_click::MultiClick::default(),
             markdown: crate::tui::panes::markdown_view::MarkdownView::default(),
         }
     }
@@ -403,7 +373,7 @@ impl FilePreviewComponent {
                     return true;
                 } else {
                     let state = &mut global_data.state;
-                    let consecutive_clicks = self.clicks.register(mouse.pos, Instant::now());
+                    let consecutive_clicks = self.clicks.press(mouse.pos, Instant::now());
 
                     let files = Arc::clone(&state.files);
                     let snapshot = files.load();
@@ -2206,7 +2176,9 @@ mod tests {
         assert_eq!(component.range_at_title_col(&state, 15, 200), None, "error");
         state.preview_mut(key).search_bar.error = Some(crate::tui::notice::Notice {
             text: "old".to_string(),
-            at: std::time::Instant::now() - crate::tui::notice::SHOWN_FOR - Duration::from_secs(1),
+            at: std::time::Instant::now()
+                - crate::tui::notice::SHOWN_FOR
+                - std::time::Duration::from_secs(1),
         });
         assert_eq!(component.range_at_title_col(&state, 15, 200), Some((3, 5)));
         state.preview_mut(key).search_bar.error = None;
@@ -2276,30 +2248,6 @@ mod tests {
         assert!(
             !state.previews.contains_key(&a),
             "closing the window drops the error"
-        );
-    }
-
-    #[test]
-    fn clicks_count_only_while_they_repeat_on_one_cell_in_time() {
-        let mut clicks = ClickTracker::default();
-        let cell = vp_col(3) + vp_row(4);
-        let other = vp_col(4) + vp_row(4);
-        let start = Instant::now();
-        assert_eq!(clicks.register(cell, start), 1);
-        assert_eq!(clicks.register(cell, start + Duration::from_millis(100)), 2);
-        assert_eq!(clicks.register(cell, start + Duration::from_millis(200)), 3);
-        assert_eq!(
-            clicks.register(other, start + Duration::from_millis(250)),
-            1
-        );
-        assert_eq!(
-            clicks.register(other, start + Duration::from_millis(700)),
-            1
-        );
-        clicks.clear();
-        assert_eq!(
-            clicks.register(other, start + Duration::from_millis(710)),
-            1
         );
     }
 
@@ -2421,9 +2369,7 @@ mod mouse_tests {
         row: usize,
         col: usize,
     ) -> bool {
-        if let Some((at, _)) = component.clicks.last.as_mut() {
-            *at = Instant::now() + Duration::from_secs(60);
-        }
+        component.clicks.hold_open();
         down(component, data, row, col)
     }
 

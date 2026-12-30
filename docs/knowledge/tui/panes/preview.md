@@ -1,7 +1,7 @@
 ---
 title: The file preview
 summary: The read-only file view: search, highlights, selection, click counting, and the once-per-line overlays the paint loop rests on.
-refs: src/tui/panes/preview.rs, src/tui/file_highlights.rs, src/tui/panes/markdown_view.rs, FilePreviewComponent, PreviewView, ClickTracker, line_overlays, overlay_interval, segment_end, paint_line_segment, TextSearch, SearchBar, match_colors, FileHighlights, TextMark, LineRange, marker_bg
+refs: src/tui/panes/preview.rs, src/tui/file_highlights.rs, src/tui/panes/markdown_view.rs, FilePreviewComponent, PreviewView, MultiClick, line_overlays, overlay_interval, segment_end, paint_line_segment, TextSearch, SearchBar, match_colors, FileHighlights, TextMark, LineRange, marker_bg
 ---
 
 `src/tui/panes/preview.rs` is the file reader: line-number gutter, wrapped at the pane width, `/` `?` regex search (`n`/`N`), highlights, symbol overlays and text selection. The search is a `SearchBar` (`tui/search_bar.rs`), shared with a commit's diff: the input, the committed `TextSearch` and its error. Esc while typing closes the input and keeps the committed search, Ctrl+C clears the input, Ctrl+D closes an empty one, and `match_colors` gives both windows the theme's `ui.cursor.match` for a match and its selection color for the current one.

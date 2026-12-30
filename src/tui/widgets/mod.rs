@@ -1,10 +1,10 @@
 pub(crate) mod contrast;
-pub(crate) mod double_click;
 pub(crate) mod fuzzy;
 pub(crate) mod fuzzy_picker;
 pub(crate) mod input_box;
 pub(crate) mod input_line;
 pub(crate) mod markdown;
+pub(crate) mod multi_click;
 pub(crate) mod padding;
 pub(crate) mod scrollbar;
 #[cfg(test)]

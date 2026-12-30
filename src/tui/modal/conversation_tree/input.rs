@@ -391,7 +391,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             }
             return EventPropagation::ConsumedRender;
         }
-        if self.last_click.press(row, Instant::now()) {
+        if self.last_click.press(row, Instant::now()) == 2 {
+            self.last_click.clear();
             Self::open_row(state, main_tx, &target.target);
         }
         EventPropagation::ConsumedRender
