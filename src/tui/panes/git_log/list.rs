@@ -47,7 +47,7 @@ pub(crate) fn paint_log_message(
             origin,
             0,
             0,
-            &[(text.to_string(), message_style)],
+            [(text, message_style)],
             pane_width,
         );
     }
@@ -122,7 +122,7 @@ pub(crate) fn paint_log_rows(
             origin,
             row_offset,
             0,
-            &[(left, left_style)],
+            [(left, left_style)],
             pane_width,
         );
 
@@ -157,7 +157,7 @@ pub(crate) fn paint_log_rows(
             let start = pane_width.saturating_sub(labels.width());
             let runs = labels.styled_runs(theme, background, None);
             crate::tui::widgets::text_row::paint_runs(
-                render_ops, origin, row_offset, start, &runs, pane_width,
+                render_ops, origin, row_offset, start, runs, pane_width,
             );
         }
     }

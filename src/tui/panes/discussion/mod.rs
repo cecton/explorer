@@ -523,16 +523,16 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
 
             let mut render_ops = RenderOpIRVec::new();
             for row in 0..total_rows {
-                crate::tui::widgets::markdown::paint_row(
+                crate::tui::widgets::text_row::paint_spans(
                     &mut render_ops,
                     origin,
                     row,
                     &[],
-                    &crate::tui::widgets::markdown::RowColors {
+                    &crate::tui::widgets::text_row::RowColors {
                         fg: text_fg,
                         bg: pane_bg,
                     },
-                    &crate::tui::widgets::markdown::Marks::none(pane_bg),
+                    &crate::tui::widgets::text_row::Marks::none(pane_bg),
                     pane_width,
                 );
             }

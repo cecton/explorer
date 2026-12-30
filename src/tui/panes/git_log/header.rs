@@ -313,7 +313,7 @@ pub(crate) fn paint_block_row(
             if !labels.runs().is_empty() {
                 let right = labels.styled_runs(theme, bg, ref_run);
                 crate::tui::widgets::text_row::paint_runs(
-                    render_ops, origin, row, start, &right, pane_width,
+                    render_ops, origin, row, start, right, pane_width,
                 );
             }
             runs
@@ -358,7 +358,7 @@ pub(crate) fn paint_block_row(
             ),
         ],
     };
-    crate::tui::widgets::text_row::paint_runs(render_ops, origin, row, 0, &runs, pane_width);
+    crate::tui::widgets::text_row::paint_runs(render_ops, origin, row, 0, runs, pane_width);
     spans
 }
 

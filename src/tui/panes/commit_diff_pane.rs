@@ -498,7 +498,7 @@ fn paint_centered(
         origin,
         0,
         pad,
-        &[(text.to_string(), bg_style)],
+        [(text, bg_style)],
         pane_width,
     );
 }

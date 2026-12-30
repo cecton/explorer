@@ -692,8 +692,8 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                 .todo_windows
                 .get(&id)
                 .and_then(|shown| state.todo_highlights.get(&shown.todo));
-            let marks_of = |part: Option<TodoPart>| -> crate::tui::widgets::markdown::Marks<'_> {
-                use crate::tui::widgets::markdown::Marks;
+            let marks_of = |part: Option<TodoPart>| -> crate::tui::widgets::text_row::Marks<'_> {
+                use crate::tui::widgets::text_row::Marks;
                 match (part, selection.as_ref(), highlights) {
                     (Some(part), Some((selected, range)), _) if *selected == part => Marks {
                         ranges: std::slice::from_ref(range),
@@ -717,12 +717,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
                     Some(line) => (&line.spans[..], line.part, line.bg.unwrap_or(pane_bg)),
                     None => (&[][..], None, pane_bg),
                 };
-                crate::tui::widgets::markdown::paint_row(
+                crate::tui::widgets::text_row::paint_spans(
                     &mut ops,
                     text_origin,
                     row_offset,
                     spans,
-                    &crate::tui::widgets::markdown::RowColors { fg: text_fg, bg },
+                    &crate::tui::widgets::text_row::RowColors { fg: text_fg, bg },
                     &marks_of(part),
                     text_width,
                 );

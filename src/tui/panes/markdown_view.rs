@@ -230,7 +230,7 @@ pub(crate) struct Paint<'a> {
 }
 
 pub(crate) fn paint(ops: &mut RenderOpIRVec, paint: &Paint<'_>) {
-    use crate::tui::widgets::markdown::Marks;
+    use crate::tui::widgets::text_row::Marks;
     // A selection in progress hides the highlights, as it does in the source view.
     let marks = match &paint.selection {
         Some(range) => Marks {
@@ -246,12 +246,12 @@ pub(crate) fn paint(ops: &mut RenderOpIRVec, paint: &Paint<'_>) {
     };
     for row in 0..paint.rows {
         let line = paint.lines.get(paint.scroll + row);
-        crate::tui::widgets::markdown::paint_row(
+        crate::tui::widgets::text_row::paint_spans(
             ops,
             paint.origin,
             row,
             line.map_or(&[][..], |line| &line.spans),
-            &crate::tui::widgets::markdown::RowColors {
+            &crate::tui::widgets::text_row::RowColors {
                 fg: paint.fg,
                 bg: line.and_then(|line| line.bg).unwrap_or(paint.bg),
             },

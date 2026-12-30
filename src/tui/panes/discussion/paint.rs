@@ -20,8 +20,8 @@ impl PartMarks<'_> {
     fn of(
         &self,
         part: Option<crate::tui::selection::DocPart>,
-    ) -> crate::tui::widgets::markdown::Marks<'_> {
-        use crate::tui::widgets::markdown::Marks;
+    ) -> crate::tui::widgets::text_row::Marks<'_> {
+        use crate::tui::widgets::text_row::Marks;
         match (part, self.selection.as_ref(), self.highlights) {
             (Some(part), Some((selected, range)), _) if *selected == part => Marks {
                 ranges: std::slice::from_ref(range),
@@ -77,12 +77,12 @@ pub(crate) fn paint_prompt(
         } else {
             &line.spans[..]
         };
-        crate::tui::widgets::markdown::paint_row(
+        crate::tui::widgets::text_row::paint_spans(
             ops,
             origin,
             row,
             spans,
-            &crate::tui::widgets::markdown::RowColors { fg, bg },
+            &crate::tui::widgets::text_row::RowColors { fg, bg },
             &marks.of(line.part),
             bands.width,
         );
@@ -104,12 +104,12 @@ pub(crate) fn paint_body(
             Some(line) => (&line.spans[..], line.part, line.bg.unwrap_or(pane_bg)),
             None => (&[][..], None, pane_bg),
         };
-        crate::tui::widgets::markdown::paint_row(
+        crate::tui::widgets::text_row::paint_spans(
             ops,
             origin,
             bands.body_top + row_offset,
             spans,
-            &crate::tui::widgets::markdown::RowColors { fg, bg },
+            &crate::tui::widgets::text_row::RowColors { fg, bg },
             &marks.of(part),
             bands.width,
         );
@@ -149,13 +149,13 @@ pub(crate) fn paint_status(
             .filter(|(part, _)| !part.is_empty())
             .map(|(part, color)| crate::tui::widgets::markdown::Span::plain(part, color))
             .collect();
-        crate::tui::widgets::markdown::paint_row(
+        crate::tui::widgets::text_row::paint_spans(
             ops,
             origin,
             bands.status_top + row,
             &spans,
-            &crate::tui::widgets::markdown::RowColors { fg, bg },
-            &crate::tui::widgets::markdown::Marks::none(bg),
+            &crate::tui::widgets::text_row::RowColors { fg, bg },
+            &crate::tui::widgets::text_row::Marks::none(bg),
             bands.width,
         );
     }
