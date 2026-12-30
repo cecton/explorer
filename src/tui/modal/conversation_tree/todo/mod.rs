@@ -22,8 +22,8 @@ pub(crate) fn rows(
 ) -> (Vec<TodoRow>, Vec<Match>) {
     use crate::tui::modal::conversation_tree::layout::Branch;
     use crate::tui::modal::conversation_tree::layout::Fold;
-    if view.filtering() {
-        let matches = filter_items(store, view.query.text());
+    if view.list.filtering() {
+        let matches = filter_items(store, view.list.query.text());
         let rows = matches
             .iter()
             .map(|found| TodoRow {
@@ -224,7 +224,7 @@ mod tests {
             )
             .unwrap();
         let mut view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
-        view.query.set_text("parser");
+        view.list.query.set_text("parser");
         let (shown, matches) = rows(&store, &view);
         assert_eq!(shown.len(), 2);
         assert!(shown.iter().all(|row| row.rails.is_empty()));
@@ -241,14 +241,8 @@ mod tests {
             ("alpha done", None, Status::Done, Priority::P2),
             ("open child", Some(0), Status::Todo, Priority::P2),
         ]);
-        let view = crate::tui::modal::conversation_tree::state::TodoViewState {
-            query: {
-                let mut query = crate::tui::widgets::input_line::InputLine::new();
-                query.set_text("alpha");
-                query
-            },
-            ..Default::default()
-        };
+        let mut view = crate::tui::modal::conversation_tree::state::TodoViewState::default();
+        view.list.query.set_text("alpha");
         let (shown, _) = rows(&store, &view);
         assert_eq!(titles(&store, &shown), ["alpha done"]);
     }

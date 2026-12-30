@@ -18,8 +18,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             Some(TodoPending::Reason { .. }) => "Todo: reason".to_string(),
             None => "Todo".to_string(),
         };
-        if view.filtering() {
-            format!("{name} — {}", view.query.text().trim())
+        if view.list.filtering() {
+            format!("{name} — {}", view.list.query.text().trim())
         } else {
             name
         }
@@ -39,9 +39,9 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let rows = Self::todo_rows(state);
         let index = crate::tui::modal::conversation_tree::todo::selected_index(
             &rows,
-            state.todo_view.selected.as_ref(),
+            state.todo_view.list.selected.as_ref(),
         );
-        state.todo_view.selected = rows.get(index).map(|row| row.id.clone());
+        state.todo_view.list.selected = rows.get(index).map(|row| row.id.clone());
         let armed = if matches!(
             input_event,
             InputEvent::Keyboard(_)
@@ -58,7 +58,13 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             Self::handle_pending(state, &input_event);
             return EventPropagation::ConsumedRender;
         }
-        let page = state.todo_view.scroll.page_size.saturating_sub(1).max(1);
+        let page = state
+            .todo_view
+            .list
+            .scroll
+            .page_size
+            .saturating_sub(1)
+            .max(1);
         if matches!(input_event, InputEvent::Keyboard(_)) {
             state.notice = None;
         }
@@ -82,8 +88,9 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             Self::select_todo(state, &rows, index.saturating_add_signed(delta));
             return EventPropagation::ConsumedRender;
         }
-        let clears_filter = input_event == plain(SpecialKey::Esc) && state.todo_view.filtering();
-        if (state.todo_view.search_active || clears_filter)
+        let clears_filter =
+            input_event == plain(SpecialKey::Esc) && state.todo_view.list.filtering();
+        if (state.todo_view.list.search_active || clears_filter)
             && matches!(input_event, InputEvent::Keyboard(_))
         {
             Self::handle_todo_search(state, &input_event);
@@ -129,7 +136,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 for gone in &removed {
                     state.todo_view.collapsed.remove(gone);
                 }
-                state.todo_view.selected = None;
+                state.todo_view.list.selected = None;
                 crate::tui::panes::todo::TodoComponent::todos_changed(state);
                 let rows = Self::todo_rows(state);
                 Self::select_todo(state, &rows, index);
@@ -144,7 +151,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         index: usize,
     ) {
         if let Some(row) = rows.get(index.min(rows.len().saturating_sub(1))) {
-            state.todo_view.selected = Some(row.id.clone());
+            state.todo_view.list.selected = Some(row.id.clone());
         }
     }
 
@@ -160,31 +167,29 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
 
     fn handle_todo_search(state: &mut crate::tui::state::AppState, input_event: &InputEvent) {
         if *input_event == plain(SpecialKey::Enter) {
-            state.todo_view.search_active = false;
-            state.todo_view.before_search = None;
+            state.todo_view.list.end_search();
         } else if *input_event == plain(SpecialKey::Esc) {
-            if state.todo_view.filtering() {
+            if state.todo_view.list.filtering() {
                 let kept = Self::todo_rows(state)
                     .iter()
-                    .find(|row| Some(&row.id) == state.todo_view.selected.as_ref())
+                    .find(|row| Some(&row.id) == state.todo_view.list.selected.as_ref())
                     .map(|row| row.id.clone())
-                    .or_else(|| state.todo_view.before_search.take());
+                    .or_else(|| state.todo_view.list.before_search.take());
                 if let Some(id) = kept {
                     Self::reveal_todo(state, &id);
-                    state.todo_view.selected = Some(id);
+                    state.todo_view.list.selected = Some(id);
                 }
             }
-            state.todo_view.query.clear();
-            state.todo_view.search_active = false;
-            state.todo_view.before_search = None;
+            state.todo_view.list.query.clear();
+            state.todo_view.list.end_search();
         } else {
-            let before = state.todo_view.query.text().to_string();
-            state.todo_view.query.handle_key(input_event);
-            if state.todo_view.query.text() != before {
-                state.todo_view.selected = if state.todo_view.filtering() {
+            let before = state.todo_view.list.query.text().to_string();
+            state.todo_view.list.query.handle_key(input_event);
+            if state.todo_view.list.query.text() != before {
+                state.todo_view.list.selected = if state.todo_view.list.filtering() {
                     Self::todo_rows(state).first().map(|row| row.id.clone())
                 } else {
-                    state.todo_view.before_search.clone()
+                    state.todo_view.list.before_search.clone()
                 };
             }
         }
@@ -204,8 +209,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('/'),
             }) => {
-                state.todo_view.search_active = true;
-                state.todo_view.before_search = current.map(|row| row.id.clone());
+                state.todo_view.list.search_active = true;
+                state.todo_view.list.before_search = current.map(|row| row.id.clone());
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Home),
@@ -285,9 +290,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::ScrollUp,
                 ..
             }) => {
-                let scroll = state.todo_view.scroll.offset;
+                let scroll = state.todo_view.list.scroll.offset;
                 state
                     .todo_view
+                    .list
                     .scroll
                     .scroll_to(scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP));
             }
@@ -295,9 +301,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::ScrollDown,
                 ..
             }) => {
-                let scroll = state.todo_view.scroll.offset;
+                let scroll = state.todo_view.list.scroll.offset;
                 state
                     .todo_view
+                    .list
                     .scroll
                     .scroll_to(scroll + crate::tui::pane_manager::WHEEL_STEP);
             }
@@ -310,12 +317,12 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                         alt_key_state: KeyState::NotPressed,
                     },
             }) => {
-                let scroll = state.todo_view.scroll.offset;
+                let scroll = state.todo_view.list.scroll.offset;
                 let target = match key {
                     SpecialKey::Up => scroll.saturating_sub(1),
                     _ => scroll + 1,
                 };
-                state.todo_view.scroll.scroll_to(target);
+                state.todo_view.list.scroll.scroll_to(target);
             }
             _ => return EventPropagation::Propagate,
         }
@@ -418,7 +425,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         reason: &str,
     ) {
         use crate::tui::modal::conversation_tree::state::TodoChange;
-        let Some(id) = state.todo_view.selected.clone() else {
+        let Some(id) = state.todo_view.list.selected.clone() else {
             return;
         };
         let reason = Some(reason.trim()).filter(|reason| !reason.is_empty());
@@ -478,7 +485,7 @@ mod tests {
         let mut state = AppState::blank_for_test();
         *state.todos.write() = store;
         state.tree_mode = TreeMode::Todo;
-        state.todo_view.scroll.page_size = 10;
+        state.todo_view.list.scroll.page_size = 10;
         (tmp, state, ConversationTreeComponent::new(), ids)
     }
 
@@ -523,15 +530,15 @@ mod tests {
             ("second", None, Status::Todo, Priority::P2),
         ]);
         send(&mut state, &mut component, special(SpecialKey::Down));
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[1]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
         send(&mut state, &mut component, special(SpecialKey::Down));
         assert_eq!(
-            state.todo_view.selected.as_ref(),
+            state.todo_view.list.selected.as_ref(),
             Some(&ids[1]),
             "stops at the end"
         );
         send(&mut state, &mut component, special(SpecialKey::Home));
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[0]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[0]));
     }
 
     #[test]
@@ -540,7 +547,7 @@ mod tests {
         use crate::tui::modal::conversation_tree::state::TodoPending;
         let (_tmp, mut state, mut component, ids) =
             panel(&[("item", None, Status::Todo, Priority::P2)]);
-        state.todo_view.selected = Some(ids[0].clone());
+        state.todo_view.list.selected = Some(ids[0].clone());
         send(&mut state, &mut component, character('s'));
         assert!(matches!(
             state.todo_view.pending,
@@ -648,7 +655,7 @@ mod tests {
         assert!(state.todo_view.collapsed.is_empty());
         send(&mut state, &mut component, special(SpecialKey::Down));
         send(&mut state, &mut component, special(SpecialKey::Left));
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[0]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[0]));
     }
 
     #[test]
@@ -658,17 +665,17 @@ mod tests {
             ("beta", None, Status::Todo, Priority::P2),
         ]);
         send(&mut state, &mut component, character('/'));
-        assert!(state.todo_view.search_active);
+        assert!(state.todo_view.list.search_active);
         for key in "beta".chars() {
             send(&mut state, &mut component, character(key));
         }
         assert_eq!(ConversationTreeComponent::todo_rows(&state).len(), 1);
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[1]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
         send(&mut state, &mut component, special(SpecialKey::Enter));
-        assert!(!state.todo_view.search_active && state.todo_view.filtering());
+        assert!(!state.todo_view.list.search_active && state.todo_view.list.filtering());
         send(&mut state, &mut component, special(SpecialKey::Esc));
-        assert!(!state.todo_view.filtering());
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[1]));
+        assert!(!state.todo_view.list.filtering());
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
         assert_eq!(ConversationTreeComponent::todo_rows(&state).len(), 2);
     }
 
@@ -694,7 +701,7 @@ mod tests {
         drop(store);
         assert!(state.todo_windows.is_empty(), "the child's window closed");
         assert!(state.todo_view.collapsed.is_empty());
-        assert_eq!(state.todo_view.selected.as_ref(), Some(&ids[3]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[3]));
     }
 
     #[test]

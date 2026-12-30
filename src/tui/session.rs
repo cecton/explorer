@@ -252,7 +252,7 @@ impl Session {
             cargo_features: state.cargo_features.clone(),
             theme: Some(state.saved_theme.name().to_string()),
             conversation_expanded,
-            conversation_query: state.tree_view.query.text().to_string(),
+            conversation_query: state.tree_view.list.query.text().to_string(),
             discussion_highlights,
             todo_highlights,
             mcp_servers: state.mcp_servers.clone(),
@@ -429,7 +429,7 @@ impl Session {
             .iter()
             .map(|id| NodeId::new(id))
             .collect();
-        state.tree_view.query.set_text(self.conversation_query);
+        state.tree_view.list.query.set_text(self.conversation_query);
         state.discussion_highlights = self
             .discussion_highlights
             .into_iter()
@@ -1447,7 +1447,7 @@ mod tests {
         use crate::tui::state::AppState;
         let (_dir, root) = temp_root();
         let mut state = AppState::for_test(root.clone());
-        state.tree_view.query.set_text("queue esc");
+        state.tree_view.list.query.set_text("queue esc");
 
         let session = Session::from_state(&state);
         let json = serde_json::to_string(&session).expect("serialize session");
@@ -1455,7 +1455,7 @@ mod tests {
 
         let mut fresh = AppState::for_test(root);
         restored.apply(&mut fresh);
-        assert_eq!(fresh.tree_view.query.text(), "queue esc");
+        assert_eq!(fresh.tree_view.list.query.text(), "queue esc");
     }
 
     #[test]

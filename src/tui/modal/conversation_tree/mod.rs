@@ -58,8 +58,8 @@ impl ConversationTreeComponent {
         } else {
             format!("{} (untrusted)", Self::TITLE)
         };
-        if state.tree_view.filtering() {
-            format!("{name} — {}", state.tree_view.query.text().trim())
+        if state.tree_view.list.filtering() {
+            format!("{name} — {}", state.tree_view.list.query.text().trim())
         } else {
             name
         }
@@ -139,7 +139,7 @@ impl ConversationTreeComponent {
         if state.tree_mode == TreeMode::Todo {
             return self.render_todo_title_row(ops, pane_box, focused, state);
         }
-        if !state.tree_view.search_active {
+        if !state.tree_view.list.search_active {
             let title = Self::title(state);
             crate::tui::widgets::title_row::render_pane_title(
                 ops,
@@ -156,7 +156,7 @@ impl ConversationTreeComponent {
         crate::tui::widgets::title_row::render_input_title(
             ops,
             pane_box,
-            &mut state.tree_view.query,
+            &mut state.tree_view.list.query,
             "/",
             focused,
             colors,
@@ -178,10 +178,10 @@ impl ConversationTreeComponent {
             self.handle_todo(state, input_event);
             return;
         }
-        let before = state.tree_view.selected.clone();
+        let before = state.tree_view.list.selected.clone();
         self.handle_input(state, main_tx.clone(), input_event);
-        if state.tree_view.selected != before
-            && let Some(RowTarget::Node(id)) = state.tree_view.selected.clone()
+        if state.tree_view.list.selected != before
+            && let Some(RowTarget::Node(id)) = state.tree_view.list.selected.clone()
         {
             Self::retitle_selected(state, main_tx, id);
         }
@@ -241,8 +241,8 @@ pub(crate) fn conversations_loaded(
 fn search_active(state: &crate::tui::state::AppState) -> bool {
     use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
-        TreeMode::Conversations => state.tree_view.search_active,
-        TreeMode::Todo => state.todo_view.search_active,
+        TreeMode::Conversations => state.tree_view.list.search_active,
+        TreeMode::Todo => state.todo_view.list.search_active,
     }
 }
 
@@ -251,8 +251,8 @@ fn query_mut(
 ) -> &mut crate::tui::widgets::input_line::InputLine {
     use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
-        TreeMode::Conversations => &mut state.tree_view.query,
-        TreeMode::Todo => &mut state.todo_view.query,
+        TreeMode::Conversations => &mut state.tree_view.list.query,
+        TreeMode::Todo => &mut state.todo_view.list.query,
     }
 }
 
@@ -261,8 +261,8 @@ fn scroll_mut(
 ) -> &mut crate::tui::widgets::scrollbar::Scroll {
     use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
-        TreeMode::Conversations => &mut state.tree_view.scroll,
-        TreeMode::Todo => &mut state.todo_view.scroll,
+        TreeMode::Conversations => &mut state.tree_view.list.scroll,
+        TreeMode::Todo => &mut state.todo_view.list.scroll,
     }
 }
 
@@ -271,10 +271,12 @@ fn scroll_mut(
 fn holds_esc(state: &crate::tui::state::AppState) -> bool {
     use crate::tui::modal::conversation_tree::state::TreeMode;
     match state.tree_mode {
-        TreeMode::Conversations => state.tree_view.search_active || state.tree_view.filtering(),
+        TreeMode::Conversations => {
+            state.tree_view.list.search_active || state.tree_view.list.filtering()
+        }
         TreeMode::Todo => {
-            state.todo_view.search_active
-                || state.todo_view.filtering()
+            state.todo_view.list.search_active
+                || state.todo_view.list.filtering()
                 || state.todo_view.pending.is_some()
         }
     }
@@ -402,8 +404,8 @@ fn reveal_focused_conversation(state: &mut crate::tui::state::AppState) {
     else {
         return;
     };
-    if state.tree_view.filtering() {
-        state.tree_view.query.set_text("");
+    if state.tree_view.list.filtering() {
+        state.tree_view.list.query.set_text("");
     }
     ConversationTreeComponent::reveal(state, RowTarget::Node(id));
     state.tree_view.center_selection = true;
@@ -416,10 +418,8 @@ fn reveal_focused_conversation(state: &mut crate::tui::state::AppState) {
 /// drag of its own accord on the press that follows a lost release.
 pub(crate) fn close(state: &mut crate::tui::state::AppState) {
     use crate::tui::modal::Modal;
-    state.tree_view.search_active = false;
-    state.tree_view.before_search = None;
-    state.todo_view.search_active = false;
-    state.todo_view.before_search = None;
+    state.tree_view.list.end_search();
+    state.todo_view.list.end_search();
     state.todo_view.pending = None;
     Modal::close(state);
 }
@@ -616,10 +616,10 @@ mod tests {
         let (_tmp, tree) = tree_with(&["a1", "a2"]);
         let mut state = crate::tui::state::AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.conversations.write() = tree;
-        state.tree_view.scroll.scroll_max = 100;
-        state.tree_view.scroll.page_size = 10;
+        state.tree_view.list.scroll.scroll_max = 100;
+        state.tree_view.list.scroll.page_size = 10;
         let mut component = ConversationTreeComponent::new();
-        let selected = state.tree_view.selected.clone();
+        let selected = state.tree_view.list.selected.clone();
         let shift = |key| {
             InputEvent::Keyboard(KeyPress::WithModifiers {
                 key: Key::SpecialKey(key),
@@ -634,11 +634,11 @@ mod tests {
         send(&mut state, SpecialKey::Down);
         send(&mut state, SpecialKey::Down);
         send(&mut state, SpecialKey::Up);
-        assert_eq!(state.tree_view.scroll.offset, 1);
+        assert_eq!(state.tree_view.list.scroll.offset, 1);
         send(&mut state, SpecialKey::Up);
         send(&mut state, SpecialKey::Up);
-        assert_eq!(state.tree_view.scroll.offset, 0);
-        assert_eq!(state.tree_view.selected, selected);
+        assert_eq!(state.tree_view.list.scroll.offset, 0);
+        assert_eq!(state.tree_view.list.selected, selected);
     }
 
     #[test]
@@ -651,8 +651,8 @@ mod tests {
         );
         state.trusted = true;
         assert_eq!(ConversationTreeComponent::title(&state), "Conversations");
-        state.tree_view.query.set_text("queue");
-        state.tree_view.search_active = true;
+        state.tree_view.list.query.set_text("queue");
+        state.tree_view.list.search_active = true;
         assert_eq!(
             ConversationTreeComponent::title(&state),
             "Conversations — queue"
@@ -1037,12 +1037,12 @@ mod panel_tests {
     fn opening_from_a_conversation_selects_its_node_and_drops_a_held_filter() {
         use crate::tui::modal::conversation_tree::state::{RowTarget, TreeMode};
         let (mut state, _tmp) = focused_on(&["a1/b1", "a1/b2/c1", "z1"], "c1");
-        state.tree_view.query.set_text("z1");
+        state.tree_view.list.query.set_text("z1");
         state.session_dirty = false;
         open(&mut state, TreeMode::Conversations);
         let id = crate::conversation::NodeId::new("c1");
-        assert_eq!(state.tree_view.selected, Some(RowTarget::Node(id)));
-        assert!(!state.tree_view.filtering());
+        assert_eq!(state.tree_view.list.selected, Some(RowTarget::Node(id)));
+        assert!(!state.tree_view.list.filtering());
         assert!(state.tree_view.center_selection);
         assert!(
             state.session_dirty,
@@ -1061,11 +1061,11 @@ mod panel_tests {
         use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, _tree) = open_panel();
         assert!(!state.tree_view.center_selection);
-        assert_eq!(state.tree_view.selected, None);
-        state.tree_view.query.set_text("queue");
+        assert_eq!(state.tree_view.list.selected, None);
+        state.tree_view.list.query.set_text("queue");
         open(&mut state, TreeMode::Conversations);
-        assert!(state.tree_view.filtering());
-        assert_eq!(state.tree_view.selected, None);
+        assert!(state.tree_view.list.filtering());
+        assert_eq!(state.tree_view.list.selected, None);
         assert!(!state.tree_view.center_selection);
     }
 
@@ -1079,11 +1079,12 @@ mod panel_tests {
         open(&mut state, TreeMode::Conversations);
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
         assert!(!state.tree_view.center_selection);
-        let page = state.tree_view.scroll.page_size;
-        let offset = state.tree_view.scroll.offset;
+        let page = state.tree_view.list.scroll.page_size;
+        let offset = state.tree_view.list.scroll.offset;
         assert!(offset > 0);
         let row = state
             .tree_view
+            .list
             .selected
             .as_ref()
             .and_then(|target| target.node())
@@ -1101,10 +1102,10 @@ mod panel_tests {
     #[test]
     fn esc_clears_a_filter_before_it_closes_the_panel() {
         let (mut state, mut tree) = open_panel();
-        state.tree_view.query.set_text("queue");
+        state.tree_view.list.query.set_text("queue");
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, Some(Modal::ConversationTree));
-        assert!(!state.tree_view.filtering());
+        assert!(!state.tree_view.list.filtering());
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, None);
     }
@@ -1120,19 +1121,19 @@ mod panel_tests {
                 key: Key::Character('/'),
             }),
         );
-        state.tree_view.query.set_text("a");
+        state.tree_view.list.query.set_text("a");
         assert!(
-            state.tree_view.before_search.is_some(),
+            state.tree_view.list.before_search.is_some(),
             "`/` remembered a row"
         );
 
         close(&mut state);
 
         assert_eq!(state.modal, None);
-        assert!(!state.tree_view.search_active);
-        assert!(state.tree_view.filtering(), "the query stays applied");
+        assert!(!state.tree_view.list.search_active);
+        assert!(state.tree_view.list.filtering(), "the query stays applied");
         assert!(
-            state.tree_view.before_search.is_none(),
+            state.tree_view.list.before_search.is_none(),
             "the row `before_search` held is left behind as well"
         );
     }
@@ -1165,10 +1166,10 @@ mod panel_tests {
         use crate::tui::keymap::Action;
         use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
-        state.tree_view.query.set_text("queue");
-        state.tree_view.scroll.offset = 4;
-        state.todo_view.query.set_text("item");
-        state.todo_view.scroll.offset = 7;
+        state.tree_view.list.query.set_text("queue");
+        state.tree_view.list.scroll.offset = 4;
+        state.todo_view.list.query.set_text("item");
+        state.todo_view.list.scroll.offset = 7;
         let leader = state.keymap.leader_key;
         let chord = |state: &AppState, action: Action| {
             let key = state
@@ -1189,10 +1190,13 @@ mod panel_tests {
         }
         assert_eq!(state.tree_mode, TreeMode::Conversations);
         assert_eq!(state.modal, Some(Modal::ConversationTree));
-        assert_eq!(state.tree_view.query.text(), "queue");
-        assert_eq!(state.tree_view.scroll.offset, 4, "its scroll is kept");
-        assert_eq!(state.todo_view.query.text(), "item");
-        assert_eq!(state.todo_view.scroll.offset, 7, "so is the other list's");
+        assert_eq!(state.tree_view.list.query.text(), "queue");
+        assert_eq!(state.tree_view.list.scroll.offset, 4, "its scroll is kept");
+        assert_eq!(state.todo_view.list.query.text(), "item");
+        assert_eq!(
+            state.todo_view.list.scroll.offset, 7,
+            "so is the other list's"
+        );
 
         for event in chord(&state, Action::OpenConversations) {
             send(&mut state, &mut tree, event);
@@ -1206,7 +1210,7 @@ mod panel_tests {
         use crate::tui::keymap::Action;
         use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, mut tree) = open_panel();
-        state.tree_view.search_active = true;
+        state.tree_view.list.search_active = true;
         let leader = state.keymap.leader_key;
         let t = state
             .keymap
@@ -1215,7 +1219,10 @@ mod panel_tests {
         send(&mut state, &mut tree, InputEvent::Keyboard(leader));
         send(&mut state, &mut tree, InputEvent::Keyboard(t));
         assert_eq!(state.tree_mode, TreeMode::Conversations);
-        assert!(state.tree_view.search_active, "the filter is still open");
+        assert!(
+            state.tree_view.list.search_active,
+            "the filter is still open"
+        );
         assert_eq!(state.modal, Some(Modal::ConversationTree));
     }
 
@@ -1224,7 +1231,7 @@ mod panel_tests {
     fn a_before_chord_that_does_not_switch_leaves_the_side_alone() {
         use crate::tui::keymap::Action;
         let (mut state, mut tree) = open_panel();
-        state.tree_view.search_active = true;
+        state.tree_view.list.search_active = true;
         let leader = state.keymap.leader_key;
         let t = state
             .keymap
@@ -1302,7 +1309,7 @@ mod panel_tests {
             }),
         );
         assert!(
-            state.tree_view.search_active,
+            state.tree_view.list.search_active,
             "the key after the chord reached the tree"
         );
         assert_eq!(state.modal, Some(Modal::ConversationTree));
@@ -1322,10 +1329,10 @@ mod panel_tests {
     #[test]
     fn esc_in_the_open_search_input_leaves_the_panel_open() {
         let (mut state, mut tree) = open_panel();
-        state.tree_view.search_active = true;
+        state.tree_view.list.search_active = true;
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, Some(Modal::ConversationTree));
-        assert!(!state.tree_view.search_active);
+        assert!(!state.tree_view.list.search_active);
     }
 
     #[test]
@@ -1341,10 +1348,10 @@ mod panel_tests {
             kind: MouseInputKind::ScrollDown,
             maybe_modifier_keys: None,
         });
-        state.tree_view.scroll.scroll_max = 100;
-        state.tree_view.scroll.page_size = 5;
+        state.tree_view.list.scroll.scroll_max = 100;
+        state.tree_view.list.scroll.page_size = 5;
         send(&mut state, &mut tree, wheel);
-        assert_eq!(state.tree_view.scroll.offset, 0);
+        assert_eq!(state.tree_view.list.scroll.offset, 0);
         let inside = InputEvent::Mouse(MouseInput {
             pos: vp_col(12) + vp_row(1),
             kind: MouseInputKind::ScrollDown,
@@ -1352,7 +1359,7 @@ mod panel_tests {
         });
         send(&mut state, &mut tree, inside);
         assert_eq!(
-            state.tree_view.scroll.offset,
+            state.tree_view.list.scroll.offset,
             crate::tui::pane_manager::WHEEL_STEP
         );
     }
@@ -1414,7 +1421,7 @@ mod panel_tests {
         (3..=5)
             .map(|row| {
                 send(state, tree, press(col, row));
-                state.tree_view.selected.clone()
+                state.tree_view.list.selected.clone()
             })
             .collect()
     }
@@ -1422,7 +1429,7 @@ mod panel_tests {
     #[test]
     fn a_click_on_the_scrollbar_column_selects_no_row() {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1", "b1", "c1"]);
-        let first = state.tree_view.selected.clone();
+        let first = state.tree_view.list.selected.clone();
         let on_bar = selections_pressing_down(&mut state, &mut tree, 15);
         assert!(on_bar.iter().all(|selected| *selected == first));
         let on_rows = selections_pressing_down(&mut state, &mut tree, 5);
@@ -1445,7 +1452,7 @@ mod panel_tests {
         assert_eq!(area.width, 100);
         let left = area.origin.col_index.as_usize() as u16;
         let edge = left + area.width as u16 - 1;
-        let first = state.tree_view.selected.clone();
+        let first = state.tree_view.list.selected.clone();
         for col in [edge, edge - 1, edge - 2, edge - 3, edge - 4] {
             let pressed = selections_pressing_down(&mut state, &mut tree, col);
             assert!(
@@ -1462,19 +1469,19 @@ mod panel_tests {
         let names: Vec<String> = (0..40).map(|i| format!("n{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
-        let max = state.tree_view.scroll.scroll_max;
-        assert!(max > state.tree_view.scroll.page_size);
-        state.tree_view.scroll.scroll_to(max);
-        assert!(state.tree_view.scroll.offset > 0);
+        let max = state.tree_view.list.scroll.scroll_max;
+        assert!(max > state.tree_view.list.scroll.page_size);
+        state.tree_view.list.scroll.scroll_to(max);
+        assert!(state.tree_view.list.scroll.offset > 0);
         send(&mut state, &mut tree, press(15, 3));
         assert_eq!(
-            state.tree_view.scroll.offset, 0,
+            state.tree_view.list.scroll.offset, 0,
             "a press on the top of the track jumps there"
         );
         send(&mut state, &mut tree, press(15, 7));
         assert_eq!(
-            state.tree_view.scroll.offset,
-            state.tree_view.scroll.max_offset()
+            state.tree_view.list.scroll.offset,
+            state.tree_view.list.scroll.max_offset()
         );
         let drag = InputEvent::Mouse(MouseInput {
             pos: vp_col(0) + vp_row(3),
@@ -1483,7 +1490,7 @@ mod panel_tests {
         });
         send(&mut state, &mut tree, drag);
         assert_eq!(
-            state.tree_view.scroll.offset, 0,
+            state.tree_view.list.scroll.offset, 0,
             "a drag follows the pointer"
         );
         assert_eq!(state.modal, Some(Modal::ConversationTree));
@@ -1535,34 +1542,37 @@ mod panel_tests {
         let (mut state, mut tree, _tmp) = rendered_panel(&names);
         send(&mut state, &mut tree, press(15, 7));
         assert_eq!(
-            state.tree_view.scroll.offset,
-            state.tree_view.scroll.max_offset()
+            state.tree_view.list.scroll.offset,
+            state.tree_view.list.scroll.max_offset()
         );
         send(&mut state, &mut tree, key(SpecialKey::Esc));
         assert_eq!(state.modal, None);
 
         open(&mut state, TreeMode::Conversations);
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
-        let scrolled = state.tree_view.scroll.offset;
-        let before = state.tree_view.selected.clone();
+        let scrolled = state.tree_view.list.scroll.offset;
+        let before = state.tree_view.list.selected.clone();
         send(&mut state, &mut tree, press(5, 3));
         assert_eq!(
-            state.tree_view.scroll.offset, scrolled,
+            state.tree_view.list.scroll.offset, scrolled,
             "the bar is not dragged"
         );
-        assert_ne!(state.tree_view.selected, before, "the press picked a row");
+        assert_ne!(
+            state.tree_view.list.selected, before,
+            "the press picked a row"
+        );
     }
 
     #[test]
     fn a_click_on_the_title_row_goes_to_the_open_search_input() {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1"]);
-        state.tree_view.search_active = true;
-        state.tree_view.query.set_text("hello");
+        state.tree_view.list.search_active = true;
+        state.tree_view.list.query.set_text("hello");
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
-        assert!(!state.tree_view.query.selecting());
+        assert!(!state.tree_view.list.query.selecting());
         send(&mut state, &mut tree, press(5, 2));
         assert!(
-            state.tree_view.query.selecting(),
+            state.tree_view.list.query.selecting(),
             "the input took the press"
         );
         assert_eq!(state.modal, Some(Modal::ConversationTree));
@@ -1574,8 +1584,8 @@ mod panel_tests {
     #[test]
     fn a_drag_across_the_open_search_input_selects_its_text() {
         let (mut state, mut tree, _tmp) = rendered_panel(&["a1"]);
-        state.tree_view.search_active = true;
-        state.tree_view.query.set_text("hello world");
+        state.tree_view.list.search_active = true;
+        state.tree_view.list.query.set_text("hello world");
         render(&mut state, &mut tree, vp_width(24) + vp_height(10));
         let mouse = |col: u16, kind| {
             InputEvent::Mouse(MouseInput {
@@ -1584,7 +1594,7 @@ mod panel_tests {
                 maybe_modifier_keys: None,
             })
         };
-        let selected = state.tree_view.selected.clone();
+        let selected = state.tree_view.list.selected.clone();
         send(
             &mut state,
             &mut tree,
@@ -1600,12 +1610,15 @@ mod panel_tests {
             &mut tree,
             mouse(9, MouseInputKind::MouseUp(Button::Left)),
         );
-        assert!(!state.tree_view.query.selecting(), "the release ends it");
+        assert!(
+            !state.tree_view.list.query.selecting(),
+            "the release ends it"
+        );
         assert!(
             crate::util::clipboard::last().is_some_and(|text| !text.is_empty()),
             "the selection was copied"
         );
-        assert_eq!(state.tree_view.selected, selected);
+        assert_eq!(state.tree_view.list.selected, selected);
         assert_eq!(state.modal, Some(Modal::ConversationTree));
     }
 
@@ -1686,7 +1699,7 @@ mod panel_tests {
                 key: Key::Character('/'),
             }),
         );
-        assert!(state.todo_view.search_active);
+        assert!(state.todo_view.list.search_active);
         send(&mut state, &mut tree, key(SpecialKey::Tab));
         assert_eq!(state.tree_mode, TreeMode::Todo);
         assert_eq!(state.modal, Some(Modal::ConversationTree));

@@ -299,7 +299,7 @@ fn focused_endpoint(state: &crate::tui::state::AppState) -> Option<String> {
         if state.tree_mode == TreeMode::Todo {
             return None;
         }
-        return match state.tree_view.selected.as_ref()? {
+        return match state.tree_view.list.selected.as_ref()? {
             RowTarget::Node(node) => state.conversations.read().node(node)?.meta.endpoint.clone(),
             RowTarget::Queued { window, .. } => window_endpoint(window),
         };

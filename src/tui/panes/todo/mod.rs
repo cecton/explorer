@@ -174,11 +174,10 @@ impl TodoComponent {
             return;
         };
         crate::tui::modal::conversation_tree::open(state, TreeMode::Todo);
-        state.todo_view.query.set_text("");
-        state.todo_view.search_active = false;
-        state.todo_view.before_search = None;
+        state.todo_view.list.query.set_text("");
+        state.todo_view.list.end_search();
         crate::tui::modal::conversation_tree::ConversationTreeComponent::reveal_todo(state, todo);
-        state.todo_view.selected = Some(todo.clone());
+        state.todo_view.list.selected = Some(todo.clone());
         state.todo_view.pending = Some(pending);
     }
 
@@ -1958,7 +1957,7 @@ mod edit_tests {
             TodoComponent::item_shortcut(&mut f.state, f.id, key);
             assert_eq!(f.state.modal, Some(Modal::ConversationTree));
             assert_eq!(f.state.tree_mode, TreeMode::Todo);
-            assert_eq!(f.state.todo_view.selected.as_ref(), Some(&f.todo));
+            assert_eq!(f.state.todo_view.list.selected.as_ref(), Some(&f.todo));
             // The fixture item is Todo, the second of Status::ALL, and P2, the third of
             // Priority::ALL: the picker must start on the item's current value.
             let at = match (key, &f.state.todo_view.pending) {
@@ -2003,7 +2002,7 @@ mod edit_tests {
                 .iter()
                 .any(|row| row.id == child)
         );
-        assert_eq!(f.state.todo_view.selected.as_ref(), Some(&child));
+        assert_eq!(f.state.todo_view.list.selected.as_ref(), Some(&child));
     }
 
     #[test]

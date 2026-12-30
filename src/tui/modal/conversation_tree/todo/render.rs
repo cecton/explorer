@@ -330,11 +330,11 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             }
             Some(TodoPending::Status(_) | TodoPending::Priority(_)) | None => {}
         }
-        if state.todo_view.search_active {
+        if state.todo_view.list.search_active {
             return crate::tui::widgets::title_row::render_input_title(
                 ops,
                 pane_box,
-                &mut state.todo_view.query,
+                &mut state.todo_view.list.query,
                 "/",
                 focused,
                 colors,
@@ -369,7 +369,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         self.content_origin_col = origin.col_index.as_usize();
         self.content_width = pane_width;
         self.line_rows.clear();
-        state.todo_view.scroll.page_size = total_rows;
+        state.todo_view.list.scroll.page_size = total_rows;
         let colors = TreeColors::of(&state.theme, surface);
         let mut ops = RenderOpIRVec::new();
 
@@ -420,13 +420,13 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             crate::tui::modal::conversation_tree::todo::rows(&store, &state.todo_view);
         let selected = crate::tui::modal::conversation_tree::todo::selected_index(
             &rows,
-            state.todo_view.selected.as_ref(),
+            state.todo_view.list.selected.as_ref(),
         );
         let selected_id = rows.get(selected).map(|row| row.id.clone());
-        state.todo_view.selected = selected_id.clone();
+        state.todo_view.list.selected = selected_id.clone();
 
         if rows.is_empty() {
-            let message = if state.todo_view.filtering() {
+            let message = if state.todo_view.list.filtering() {
                 "No matches"
             } else {
                 "(no todo items)"
@@ -438,26 +438,26 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 message,
                 colors.text.on(colors.pane_bg),
             );
-            state.todo_view.scroll.scroll_max = 0;
-            state.todo_view.scroll.clamp();
+            state.todo_view.list.scroll.scroll_max = 0;
+            state.todo_view.list.scroll.clamp();
             return ops;
         }
 
         let (lines, span) = build_lines(&store, &rows, selected, pane_width);
         let view = &mut state.todo_view;
-        view.scroll.scroll_max = lines.len();
-        view.scroll.clamp();
+        view.list.scroll.scroll_max = lines.len();
+        view.list.scroll.clamp();
         if view.shown != selected_id && total_rows > 0 {
             let (start, end) = span;
-            view.scroll.offset = crate::tui::widgets::scrollbar::into_view(
-                view.scroll.offset,
+            view.list.scroll.offset = crate::tui::widgets::scrollbar::into_view(
+                view.list.scroll.offset,
                 start,
                 end - start,
                 total_rows,
             );
             view.shown = selected_id;
         }
-        let scroll = view.scroll.offset;
+        let scroll = view.list.scroll.offset;
 
         let painter = Painter {
             state,
@@ -513,7 +513,7 @@ mod tests {
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.todos.write() = store;
         state.tree_mode = TreeMode::Todo;
-        state.todo_view.scroll.page_size = rows;
+        state.todo_view.list.scroll.page_size = rows;
         crate::tui::test_support::global_data(state)
     }
 
@@ -535,7 +535,7 @@ mod tests {
         let mut data = data_over(store, 3);
         let screen = frame(&mut ConversationTreeComponent::new(), &mut data, 40, 3);
         assert_eq!(screen.texts(), ["(no todo items)", "", ""]);
-        data.state.todo_view.query.set_text("zzz");
+        data.state.todo_view.list.query.set_text("zzz");
         let screen = frame(&mut ConversationTreeComponent::new(), &mut data, 40, 3);
         assert_eq!(screen.texts(), ["No matches", "", ""]);
     }

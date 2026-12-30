@@ -462,16 +462,17 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         self.line_rows.clear();
         self.label_zones.clear();
 
-        let was_at_scroll_max = state.tree_view.scroll.at_end();
-        state.tree_view.scroll.page_size = total_rows;
+        let was_at_scroll_max = state.tree_view.list.scroll.at_end();
+        state.tree_view.list.scroll.page_size = total_rows;
 
         let tree_handle = std::sync::Arc::clone(&state.conversations);
         let tree = tree_handle.read();
-        let filtering = state.tree_view.filtering();
+        let filtering = state.tree_view.list.filtering();
         let (rows, matches) = layout::rows(state, &tree, &mut self.filter_cache);
-        let selected = layout::selected_index(&rows, state.tree_view.selected.as_ref(), filtering);
+        let selected =
+            layout::selected_index(&rows, state.tree_view.list.selected.as_ref(), filtering);
         let selected_target = rows.get(selected).map(|row| row.target.clone());
-        state.tree_view.selected = selected_target.clone();
+        state.tree_view.list.selected = selected_target.clone();
 
         let colors = TreeColors::of(&state.theme, surface);
         let mut render_ops = RenderOpIRVec::new();
@@ -490,8 +491,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 message,
                 style,
             );
-            state.tree_view.scroll.scroll_max = 0;
-            state.tree_view.scroll.clamp();
+            state.tree_view.list.scroll.scroll_max = 0;
+            state.tree_view.list.scroll.clamp();
             return render_ops;
         }
 
@@ -507,27 +508,27 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let (lines, selected_span) =
             build_lines(state, &tree, &rows, selected, gutter_width, pane_width);
 
-        state.tree_view.scroll.scroll_max = lines.len();
-        state.tree_view.scroll.clamp();
-        let mut scroll = state.tree_view.scroll.offset;
+        state.tree_view.list.scroll.scroll_max = lines.len();
+        state.tree_view.list.scroll.clamp();
+        let mut scroll = state.tree_view.list.scroll.offset;
         if state.tree_view.center_selection && total_rows > 0 {
             let (start, end) = selected_span;
             let middle = (start + end) / 2;
             scroll = middle
                 .saturating_sub(total_rows / 2)
-                .min(state.tree_view.scroll.max_offset());
-            state.tree_view.scroll.offset = scroll;
+                .min(state.tree_view.list.scroll.max_offset());
+            state.tree_view.list.scroll.offset = scroll;
             self.shown_selection = selected_target.clone();
             state.tree_view.center_selection = false;
         } else if self.shown_selection != selected_target && total_rows > 0 {
             let (start, end) = selected_span;
             scroll =
                 crate::tui::widgets::scrollbar::into_view(scroll, start, end - start, total_rows);
-            state.tree_view.scroll.offset = scroll;
+            state.tree_view.list.scroll.offset = scroll;
             self.shown_selection = selected_target.clone();
         } else if was_at_scroll_max && total_rows > 0 {
-            scroll = state.tree_view.scroll.max_offset();
-            state.tree_view.scroll.offset = scroll;
+            scroll = state.tree_view.list.scroll.max_offset();
+            state.tree_view.list.scroll.offset = scroll;
         }
 
         let painter = LinePainter {
@@ -589,8 +590,8 @@ mod tests {
     fn data_over(tree: crate::conversation::ConversationTree, rows: usize) -> Data {
         let mut state = AppState::for_test(camino::Utf8PathBuf::from("/tmp"));
         *state.conversations.write() = tree;
-        state.tree_view.scroll.page_size = rows;
-        state.tree_view.scroll.scroll_max = 100;
+        state.tree_view.list.scroll.page_size = rows;
+        state.tree_view.list.scroll.scroll_max = 100;
         crate::tui::test_support::global_data(state)
     }
 
@@ -647,7 +648,7 @@ mod tests {
     }
 
     fn select(data: &mut Data, name: &str) {
-        data.state.tree_view.selected = Some(RowTarget::Node(node_id(name)));
+        data.state.tree_view.list.selected = Some(RowTarget::Node(node_id(name)));
     }
 
     #[test]
@@ -659,14 +660,14 @@ mod tests {
         assert_eq!(screen.texts(), ["(no conversations)", "", "", ""]);
         let pane_bg = data.state.theme.ui.background.tui();
         assert_eq!(screen.style(3, 29).color_bg, pane_bg);
-        assert_eq!(data.state.tree_view.scroll.offset, 0);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 0);
     }
 
     #[test]
     fn a_filter_without_a_match_says_so() {
         let (_tmp, tree) = tree_of(&[("a1", &[(crate::conversation::files::TITLE, "First")])]);
         let mut data = data_over(tree, 3);
-        data.state.tree_view.query.set_text("zzzz");
+        data.state.tree_view.list.query.set_text("zzzz");
         let screen = frame(&mut component(), &mut data, 30, 3);
         assert_eq!(screen.texts(), ["No matches", "", ""]);
     }
@@ -802,7 +803,7 @@ mod tests {
             ("b1", &[(crate::conversation::files::TITLE, "Second item")]),
         ]);
         let mut data = data_over(tree, 3);
-        data.state.tree_view.query.set_text("item");
+        data.state.tree_view.list.query.set_text("item");
         let screen = frame(&mut component(), &mut data, 30, 3);
         assert_eq!(screen.texts()[0], "     Second item");
         for col in 12..16 {
@@ -832,21 +833,21 @@ mod tests {
         let mut component = component();
         select(&mut data, "n9");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.tree_view.scroll.offset, 6);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 6);
         select(&mut data, "n0");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.tree_view.scroll.offset, 0);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 0);
         select(&mut data, "n5");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.tree_view.scroll.offset, 2);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 2);
         assert_eq!(component.line_rows, [2, 3, 4, 5]);
         select(&mut data, "n9");
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.tree_view.scroll.offset, 6);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 6);
         let (_grown_tmp, grown) = numbered_tree(11);
         *data.state.conversations.write() = grown;
         frame(&mut component, &mut data, 30, 4);
-        assert_eq!(data.state.tree_view.scroll.offset, 7);
+        assert_eq!(data.state.tree_view.list.scroll.offset, 7);
         assert_eq!(component.line_rows, [7, 8, 9, 10]);
     }
 

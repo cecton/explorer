@@ -23,10 +23,16 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let (rows, _) = self.rows(state);
         let index = selected_index(
             &rows,
-            state.tree_view.selected.as_ref(),
-            state.tree_view.filtering(),
+            state.tree_view.list.selected.as_ref(),
+            state.tree_view.list.filtering(),
         );
-        let page = state.tree_view.scroll.page_size.saturating_sub(1).max(1);
+        let page = state
+            .tree_view
+            .list
+            .scroll
+            .page_size
+            .saturating_sub(1)
+            .max(1);
         let shown = Shown {
             rows: &rows,
             index,
@@ -53,8 +59,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Esc),
             })
-        ) && state.tree_view.filtering();
-        if (state.tree_view.search_active || clears_filter)
+        ) && state.tree_view.list.filtering();
+        if (state.tree_view.list.search_active || clears_filter)
             && matches!(input_event, InputEvent::Keyboard(_))
         {
             self.handle_search_key(state, &input_event, &rows, index);
@@ -107,35 +113,33 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => {
-                state.tree_view.search_active = false;
-                state.tree_view.before_search = None;
+                state.tree_view.list.end_search();
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Esc),
             }) => {
-                if state.tree_view.filtering() {
+                if state.tree_view.list.filtering() {
                     let kept = rows
                         .get(index)
                         .map(|row| row.target.clone())
-                        .or_else(|| state.tree_view.before_search.take());
+                        .or_else(|| state.tree_view.list.before_search.take());
                     if let Some(target) = kept {
                         Self::reveal(state, target);
                     }
                 }
-                state.tree_view.query.clear();
-                state.tree_view.search_active = false;
-                state.tree_view.before_search = None;
+                state.tree_view.list.query.clear();
+                state.tree_view.list.end_search();
                 self.shown_selection = None;
                 state.mark_session_dirty();
             }
             _ => {
-                let before = state.tree_view.query.text().to_string();
-                state.tree_view.query.handle_key(input_event);
-                if state.tree_view.query.text() != before {
-                    state.tree_view.selected = if state.tree_view.filtering() {
+                let before = state.tree_view.list.query.text().to_string();
+                state.tree_view.list.query.handle_key(input_event);
+                if state.tree_view.list.query.text() != before {
+                    state.tree_view.list.selected = if state.tree_view.list.filtering() {
                         self.rows(state).0.first().map(|row| row.target.clone())
                     } else {
-                        state.tree_view.before_search.clone()
+                        state.tree_view.list.before_search.clone()
                     };
                     self.shown_selection = None;
                     state.mark_session_dirty();
@@ -161,8 +165,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::Character('/'),
             }) => {
-                state.tree_view.search_active = true;
-                state.tree_view.before_search = rows.get(index).map(|row| row.target.clone());
+                state.tree_view.list.search_active = true;
+                state.tree_view.list.before_search = rows.get(index).map(|row| row.target.clone());
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Home),
@@ -188,7 +192,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     _ => state.conversations.read().thread_end(&id),
                 };
                 if let Some(end) = end {
-                    state.tree_view.selected = Some(RowTarget::Node(end));
+                    state.tree_view.list.selected = Some(RowTarget::Node(end));
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {
@@ -296,7 +300,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 if armed.as_ref() == Some(&id) {
                     self.delete_selected(state, rows, index);
                 } else {
-                    state.tree_view.selected = Some(RowTarget::Node(id.clone()));
+                    state.tree_view.list.selected = Some(RowTarget::Node(id.clone()));
                     state.tree_view.armed_delete = Some(id);
                 }
             }
@@ -304,9 +308,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::ScrollUp,
                 ..
             }) => {
-                let scroll = state.tree_view.scroll.offset;
+                let scroll = state.tree_view.list.scroll.offset;
                 state
                     .tree_view
+                    .list
                     .scroll
                     .scroll_to(scroll.saturating_sub(crate::tui::pane_manager::WHEEL_STEP));
             }
@@ -314,9 +319,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 kind: MouseInputKind::ScrollDown,
                 ..
             }) => {
-                let scroll = state.tree_view.scroll.offset;
+                let scroll = state.tree_view.list.scroll.offset;
                 state
                     .tree_view
+                    .list
                     .scroll
                     .scroll_to(scroll + crate::tui::pane_manager::WHEEL_STEP);
             }
@@ -329,12 +335,12 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                         alt_key_state: KeyState::NotPressed,
                     },
             }) => {
-                let scroll = state.tree_view.scroll.offset;
+                let scroll = state.tree_view.list.scroll.offset;
                 let target = match key {
                     SpecialKey::Up => scroll.saturating_sub(1),
                     _ => scroll + 1,
                 };
-                state.tree_view.scroll.scroll_to(target);
+                state.tree_view.list.scroll.scroll_to(target);
             }
             _ => return EventPropagation::Propagate,
         }
@@ -410,7 +416,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
     }
 
     /// Selects `target` for the unfiltered tree, opening the folds that hide its node.
-    pub(super) fn reveal(
+    pub(crate) fn reveal(
         state: &mut crate::tui::state::AppState,
         target: crate::tui::modal::conversation_tree::state::RowTarget,
     ) {
@@ -421,7 +427,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 .expanded
                 .extend(folds.into_iter().filter(|fold| fold != id));
         }
-        state.tree_view.selected = Some(target);
+        state.tree_view.list.selected = Some(target);
     }
 
     fn select(
@@ -430,7 +436,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         index: usize,
     ) {
         if let Some(row) = rows.get(index.min(rows.len().saturating_sub(1))) {
-            state.tree_view.selected = Some(row.target.clone());
+            state.tree_view.list.selected = Some(row.target.clone());
         }
     }
 
@@ -517,7 +523,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             crate::tui::focus::close_window(state, Window::Discussion(id));
         }
         let rows = self.rows(state).0;
-        state.tree_view.selected = None;
+        state.tree_view.list.selected = None;
         Self::select(state, &rows, index);
         state.mark_session_dirty();
     }

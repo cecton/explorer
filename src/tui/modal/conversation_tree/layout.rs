@@ -52,14 +52,14 @@ pub(crate) fn rows(
     Vec<TreeRow>,
     std::sync::Arc<[crate::tui::modal::conversation_tree::filter::FilterMatch]>,
 ) {
-    if !state.tree_view.filtering() {
+    if !state.tree_view.list.filtering() {
         let rows = with_queued(
             layout_rows(tree, &state.tree_view.expanded),
             &state.turn_queue.pending,
         );
         return (rows, std::sync::Arc::default());
     }
-    let matches = cache.matches(tree, state.tree_view.query.text());
+    let matches = cache.matches(tree, state.tree_view.list.query.text());
     let rows = flat_rows(&matches);
     (rows, matches)
 }
