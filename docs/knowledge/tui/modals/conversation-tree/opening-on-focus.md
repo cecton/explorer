@@ -12,7 +12,7 @@ The reveal does three things, in this order:
 - unfolds the forks and thread heads on the node's lineage (`folds_on_the_way`, `src/conversation/mod.rs`) and selects it, through `ConversationTreeComponent::reveal`;
 - sets `TreeViewState::center_selection`.
 
-`render.rs` consumes the flag on the first paint that has rows: it puts the midpoint of the selected span at the middle of the viewport, clamps the offset to the scroll range (so near the top or bottom of the list it does not truly centre), records `shown_selection` and clears the flag. A paint without rows leaves the flag set.
+`render.rs` consumes the flag on the first paint that has rows: it puts the midpoint of the selected span at the middle of the viewport, clamps the offset to the scroll range (so near the top or bottom of the list it does not truly centre), records the selection in `PanelList::shown` and clears the flag. A paint without rows leaves the flag set.
 
 The tree and the todo store are loaded before the first paint, so the reveal never runs against an empty tree. A node missing from the tree falls back to the last root row, and that row is the one centred.
 

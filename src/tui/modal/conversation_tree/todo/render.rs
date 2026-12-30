@@ -447,7 +447,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let view = &mut state.todo_view;
         view.list.scroll.scroll_max = lines.len();
         view.list.scroll.clamp();
-        if view.shown != selected_id && total_rows > 0 {
+        if view.list.shown != selected_id && total_rows > 0 {
             let (start, end) = span;
             view.list.scroll.offset = crate::tui::widgets::scrollbar::into_view(
                 view.list.scroll.offset,
@@ -455,7 +455,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 end - start,
                 total_rows,
             );
-            view.shown = selected_id;
+            view.list.shown = selected_id;
         }
         let scroll = view.list.scroll.offset;
 

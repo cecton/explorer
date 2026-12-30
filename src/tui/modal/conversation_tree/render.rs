@@ -518,14 +518,14 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 .saturating_sub(total_rows / 2)
                 .min(state.tree_view.list.scroll.max_offset());
             state.tree_view.list.scroll.offset = scroll;
-            self.shown_selection = selected_target.clone();
+            state.tree_view.list.shown = selected_target.clone();
             state.tree_view.center_selection = false;
-        } else if self.shown_selection != selected_target && total_rows > 0 {
+        } else if state.tree_view.list.shown != selected_target && total_rows > 0 {
             let (start, end) = selected_span;
             scroll =
                 crate::tui::widgets::scrollbar::into_view(scroll, start, end - start, total_rows);
             state.tree_view.list.scroll.offset = scroll;
-            self.shown_selection = selected_target.clone();
+            state.tree_view.list.shown = selected_target.clone();
         } else if was_at_scroll_max && total_rows > 0 {
             scroll = state.tree_view.list.scroll.max_offset();
             state.tree_view.list.scroll.offset = scroll;

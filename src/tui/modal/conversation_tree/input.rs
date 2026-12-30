@@ -129,7 +129,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 }
                 state.tree_view.list.query.clear();
                 state.tree_view.list.end_search();
-                self.shown_selection = None;
+                state.tree_view.list.shown = None;
                 state.mark_session_dirty();
             }
             _ => {
@@ -141,7 +141,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     } else {
                         state.tree_view.list.before_search.clone()
                     };
-                    self.shown_selection = None;
+                    state.tree_view.list.shown = None;
                     state.mark_session_dirty();
                 }
             }

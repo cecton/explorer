@@ -30,8 +30,6 @@ pub struct ConversationTreeComponent {
     /// Clickable commit label of each visible line as `(start column, width)`:
     /// `Some` only on a head line whose node has commits.
     label_zones: Vec<Option<(usize, usize)>>,
-    /// Selection as of the last render; a change re-anchors the scroll onto it.
-    shown_selection: Option<crate::tui::modal::conversation_tree::state::RowTarget>,
     last_click: crate::tui::widgets::double_click::DoubleClick<usize>,
     /// The filter's last answer, so a frame that changes neither the query nor the tree
     /// does not run it again.

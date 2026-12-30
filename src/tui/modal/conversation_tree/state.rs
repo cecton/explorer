@@ -15,6 +15,8 @@ pub struct PanelList<K> {
     /// Row selected when `/` was opened, given back when the filter matches nothing.
     pub before_search: Option<K>,
     pub scroll: crate::tui::widgets::scrollbar::Scroll,
+    /// Selection as of the last render; a change re-anchors the scroll onto it.
+    pub shown: Option<K>,
 }
 
 // The derive would ask `K: Default`, which neither key has.
@@ -26,6 +28,7 @@ impl<K> Default for PanelList<K> {
             search_active: false,
             before_search: None,
             scroll: crate::tui::widgets::scrollbar::Scroll::default(),
+            shown: None,
         }
     }
 }
@@ -117,8 +120,6 @@ pub struct TodoViewState {
     pub pending: Option<TodoPending>,
     /// Item a first `d` marked; a second one on it deletes it with its sub-items.
     pub armed_delete: Option<crate::todo::TodoId>,
-    /// Selection as of the last render; a change re-anchors the scroll onto it.
-    pub shown: Option<crate::todo::TodoId>,
 }
 
 /// What a Conversation Tree row points at: a node, or a queued prompt not yet a node.
