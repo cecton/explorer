@@ -6,8 +6,9 @@ use std::collections::HashMap;
 pub struct LogEntry {
     pub id: [u8; 20],
     pub summary: String,
-    /// The commit's own time at its own offset, as the log pane spells it. Formatted
-    /// once here because the pane draws every visible row again on every frame.
+    /// The author's time at the author's own offset, as the log pane spells it: rebases
+    /// and amends rewrite the committer time, so a rebased run would all show one moment.
+    /// Formatted once here because the pane draws every visible row again on every frame.
     pub date: String,
 }
 
@@ -86,7 +87,7 @@ pub fn load_log(
             .object()
             .map_err(|e| format!("read commit {}: {e}", info.id))?;
         let time = commit
-            .committer()
+            .author()
             .ok()
             .and_then(|sig| sig.time().ok())
             .unwrap_or_default();
