@@ -546,10 +546,11 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Discus
 
             let mut input_ops = RenderOpIRVec::new();
             let input_origin = band_origin + vp_height(bands.input_top as u16);
-            crate::tui::panes::discussion::paint::paint_input(
+            crate::tui::widgets::text_row::fill_rows(
                 &mut input_ops,
                 input_origin,
-                &bands,
+                0..bands.input_rows,
+                bands.width,
                 text_fg.on(input_bg),
             );
 

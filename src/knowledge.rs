@@ -271,7 +271,7 @@ impl Store {
         (lines, page, pages)
     }
 
-    fn toc(&self, id: Option<&str>, page: usize) -> Result<String, String> {
+    pub(crate) fn toc(&self, id: Option<&str>, page: usize) -> Result<String, String> {
         let Some(id) = id else {
             if self.nodes.is_empty() {
                 return Ok("No knowledge recorded yet.\n".to_string());
@@ -315,7 +315,7 @@ impl Store {
         Ok(out)
     }
 
-    fn read(&self, ids: &[&str]) -> Result<String, String> {
+    pub(crate) fn read(&self, ids: &[&str]) -> Result<String, String> {
         if ids.is_empty() {
             return Err("name at least one id".to_string());
         }
@@ -397,7 +397,7 @@ impl Store {
     }
 
     /// What is wrong with the store, one page of the problems at a time.
-    fn check(&self, page: usize) -> Result<String, String> {
+    pub(crate) fn check(&self, page: usize) -> Result<String, String> {
         let mut problems: Vec<String> = Vec::new();
         let mut symbols: Vec<(String, String)> = Vec::new();
         for (id, node) in &self.nodes {
@@ -579,49 +579,6 @@ fn parent_of(id: &str) -> Option<&str> {
     id.rsplit_once('/').map(|(parent, _)| parent)
 }
 
-/// One call of the store, its arguments read: what the `knowledge` tool asks of it.
-#[derive(Debug)]
-pub(crate) enum Request<'a> {
-    Toc {
-        id: Option<&'a str>,
-        page: usize,
-    },
-    Read(Vec<&'a str>),
-    Search(&'a str),
-    Check {
-        page: usize,
-    },
-    /// A new entry named `name` under `parent`, or at the top level.
-    Create {
-        parent: Option<&'a str>,
-        name: &'a str,
-        fields: Fields<'a>,
-    },
-    /// The fields given of entry `id`; the others keep their value.
-    Update {
-        id: &'a str,
-        fields: Fields<'a>,
-    },
-    Delete(&'a str),
-    Move {
-        id: &'a str,
-        parent: Option<&'a str>,
-    },
-    Rename {
-        id: &'a str,
-        name: &'a str,
-    },
-}
-
-impl Request<'_> {
-    fn is_mutation(&self) -> bool {
-        !matches!(
-            self,
-            Request::Toc { .. } | Request::Read(_) | Request::Search(_) | Request::Check { .. }
-        )
-    }
-}
-
 /// The fields a write gives, each `None` when it is left out; an empty value is still given.
 #[derive(Debug, Default)]
 pub(crate) struct Fields<'a> {
@@ -636,33 +593,19 @@ pub(crate) const READ_ONLY_REFUSAL: &str = "this is a feedback turn: the knowled
                     is discarded when the turn ends. Put what is worth recording in your \
                     closing instruction, so the turn that carries it out records it.";
 
-/// Runs one call on the store at `root`. A failure is returned as text for the model.
-pub(crate) fn run(
+/// Loads the store at `root` for `call`, after refusing a change a feedback turn asks for.
+/// A change holds `CHANGES` from the load on: its checks read the store it then writes.
+pub(crate) fn with_store(
     root: &camino::Utf8Path,
-    request: Request<'_>,
     access: Access,
+    mutation: bool,
+    call: impl FnOnce(&Store) -> Result<String, String>,
 ) -> Result<String, String> {
-    if request.is_mutation() && access == Access::Read {
+    if mutation && access == Access::Read {
         return Err(READ_ONLY_REFUSAL.to_string());
     }
-    // Held from the load on: the checks of a change read the store it then writes.
-    let _change = request.is_mutation().then(|| CHANGES.lock());
-    let store = Store::load(root);
-    match request {
-        Request::Toc { id, page } => store.toc(id, page),
-        Request::Read(ids) => store.read(&ids),
-        Request::Search(query) => store.search(query),
-        Request::Check { page } => store.check(page),
-        Request::Create {
-            parent,
-            name,
-            fields,
-        } => create(&store, root, parent, name, &fields),
-        Request::Update { id, fields } => update(&store, root, id, &fields),
-        Request::Delete(id) => delete(&store, root, id),
-        Request::Move { id, parent } => move_entry(&store, root, id, parent),
-        Request::Rename { id, name } => rename(&store, root, id, name),
-    }
+    let _change = mutation.then(|| CHANGES.lock());
+    call(&Store::load(root))
 }
 
 /// The message every change ends with, so a turn knows its work is staged.
@@ -683,7 +626,7 @@ pub(crate) fn settle() {
 }
 
 /// Records a new entry named `name` under `parent`, and stages its file.
-fn create(
+pub(crate) fn create(
     store: &Store,
     root: &camino::Utf8Path,
     parent: Option<&str>,
@@ -711,7 +654,7 @@ fn create(
 }
 
 /// Changes the fields `fields` gives of the entry `id`.
-fn update(
+pub(crate) fn update(
     store: &Store,
     root: &camino::Utf8Path,
     id: &str,
@@ -760,7 +703,7 @@ fn update(
     Ok(format!("{done}\n{}{note}", staged(&[file(id)])))
 }
 
-fn delete(store: &Store, root: &camino::Utf8Path, id: &str) -> Result<String, String> {
+pub(crate) fn delete(store: &Store, root: &camino::Utf8Path, id: &str) -> Result<String, String> {
     let id = known_id(store, id)?;
     let ids = ids_under(store, id);
     let paths = roots_of(root, id);
@@ -769,7 +712,7 @@ fn delete(store: &Store, root: &camino::Utf8Path, id: &str) -> Result<String, St
 }
 
 /// Puts the entry `id` under `parent`, or at the top level.
-fn move_entry(
+pub(crate) fn move_entry(
     store: &Store,
     root: &camino::Utf8Path,
     id: &str,
@@ -792,7 +735,12 @@ fn move_entry(
 }
 
 /// Gives the entry `id` the name `name`, everything under it moving with it.
-fn rename(store: &Store, root: &camino::Utf8Path, id: &str, name: &str) -> Result<String, String> {
+pub(crate) fn rename(
+    store: &Store,
+    root: &camino::Utf8Path,
+    id: &str,
+    name: &str,
+) -> Result<String, String> {
     let id = known_id(store, id)?;
     let name = segment_of(name)?;
     let parent = parent_of(id);

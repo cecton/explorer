@@ -1,5 +1,5 @@
-//! The `knowledge` tool: the JSON an agent calls the knowledge base with, read into a
-//! `knowledge::Request`. The store and its rules are `crate::knowledge`'s, not this file's.
+//! The `knowledge` tool: the JSON an agent calls the knowledge base with, read into calls of
+//! the store. The store and its rules are `crate::knowledge`'s, not this file's.
 
 /// Whether one call of the tool changes the store rather than reading it.
 pub(crate) fn is_mutation(args: &serde_json::Value) -> bool {
@@ -111,56 +111,59 @@ pub(crate) fn run(
     args: &serde_json::Value,
     access: crate::knowledge::Access,
 ) -> Result<String, String> {
-    use crate::knowledge::Access;
-    // Before any argument is read: a feedback turn gets the refusal whatever the call holds.
-    if is_mutation(args) && access == Access::Read {
-        return Err(crate::knowledge::READ_ONLY_REFUSAL.to_string());
-    }
-    crate::knowledge::run(root, crate::agent::knowledge_tool::request(args)?, access)
-}
-
-fn request(args: &serde_json::Value) -> Result<crate::knowledge::Request<'_>, String> {
-    use crate::knowledge::Request;
-    let page = || crate::agent::tools::usize_arg(args, "page").unwrap_or(1);
-    Ok(match crate::agent::tools::str_arg(args, "action")? {
-        "toc" => Request::Toc {
-            id: args.get("id").and_then(serde_json::Value::as_str),
-            page: page(),
-        },
-        "read" => Request::Read(crate::agent::knowledge_tool::ids(args)?),
-        "search" => Request::Search(crate::agent::tools::str_arg(args, "query")?),
-        "check" => Request::Check { page: page() },
-        "write" if has(args, "id") => {
-            if has(args, "name") {
-                return Err(
-                    "`rename` gives an entry another name; `write` changes its text".to_string(),
-                );
+    // The refusal comes before any argument is read: a feedback turn gets it whatever the
+    // call holds.
+    crate::knowledge::with_store(root, access, is_mutation(args), |store| {
+        let page = || crate::agent::tools::usize_arg(args, "page").unwrap_or(1);
+        match crate::agent::tools::str_arg(args, "action")? {
+            "toc" => store.toc(args.get("id").and_then(serde_json::Value::as_str), page()),
+            "read" => store.read(&ids(args)?),
+            "search" => store.search(crate::agent::tools::str_arg(args, "query")?),
+            "check" => store.check(page()),
+            "write" if has(args, "id") => {
+                if has(args, "name") {
+                    return Err(
+                        "`rename` gives an entry another name; `write` changes its text"
+                            .to_string(),
+                    );
+                }
+                if has(args, "parent") {
+                    return Err(
+                        "`move` puts an entry under another one; `write` changes its text"
+                            .to_string(),
+                    );
+                }
+                crate::knowledge::update(
+                    store,
+                    root,
+                    crate::agent::tools::str_arg(args, "id")?,
+                    &fields(args)?,
+                )
             }
-            if has(args, "parent") {
-                return Err(
-                    "`move` puts an entry under another one; `write` changes its text".to_string(),
-                );
+            "write" => crate::knowledge::create(
+                store,
+                root,
+                parent(args)?,
+                crate::agent::tools::str_arg(args, "name")?,
+                &fields(args)?,
+            ),
+            "delete" => {
+                crate::knowledge::delete(store, root, crate::agent::tools::str_arg(args, "id")?)
             }
-            Request::Update {
-                id: crate::agent::tools::str_arg(args, "id")?,
-                fields: crate::agent::knowledge_tool::fields(args)?,
-            }
+            "move" => crate::knowledge::move_entry(
+                store,
+                root,
+                crate::agent::tools::str_arg(args, "id")?,
+                parent(args)?,
+            ),
+            "rename" => crate::knowledge::rename(
+                store,
+                root,
+                crate::agent::tools::str_arg(args, "id")?,
+                crate::agent::tools::str_arg(args, "name")?,
+            ),
+            other => Err(format!("unknown action: {other}")),
         }
-        "write" => Request::Create {
-            parent: crate::agent::knowledge_tool::parent(args)?,
-            name: crate::agent::tools::str_arg(args, "name")?,
-            fields: crate::agent::knowledge_tool::fields(args)?,
-        },
-        "delete" => Request::Delete(crate::agent::tools::str_arg(args, "id")?),
-        "move" => Request::Move {
-            id: crate::agent::tools::str_arg(args, "id")?,
-            parent: crate::agent::knowledge_tool::parent(args)?,
-        },
-        "rename" => Request::Rename {
-            id: crate::agent::tools::str_arg(args, "id")?,
-            name: crate::agent::tools::str_arg(args, "name")?,
-        },
-        other => return Err(format!("unknown action: {other}")),
     })
 }
 

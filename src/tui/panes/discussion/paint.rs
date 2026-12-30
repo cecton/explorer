@@ -1,5 +1,5 @@
-//! The bands of a Discussion window, one painter each: the frame lays them out once
-//! (`layout::Bands`) and paints them from the same document.
+//! The prompt, body and status bands of a Discussion window, one painter each: the frame
+//! lays them out once (`layout::Bands`) and paints them from the same document.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -159,20 +159,4 @@ pub(crate) fn paint_status(
             bands.width,
         );
     }
-}
-
-/// The input band's ground, which the draft paints over.
-pub(crate) fn paint_input(
-    ops: &mut RenderOpIRVec,
-    input_origin: VPPos,
-    bands: &crate::tui::panes::discussion::layout::Bands,
-    style: TuiStyle,
-) {
-    crate::tui::widgets::text_row::fill_rows(
-        ops,
-        input_origin,
-        0..bands.input_rows,
-        bands.width,
-        style,
-    );
 }
