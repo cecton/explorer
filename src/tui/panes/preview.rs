@@ -1507,7 +1507,7 @@ impl FilePreviewComponent {
                 .map(|key| Self::title_text_render(state, key))
                 .unwrap_or_else(|| (String::new(), false));
             crate::tui::widgets::title_row::render_pane_title(
-                ops, pane_box, &title, removed, theme, focused,
+                ops, pane_box, &title, None, removed, theme, focused,
             );
             1
         }

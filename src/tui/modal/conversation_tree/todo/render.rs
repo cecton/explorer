@@ -346,6 +346,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             ops,
             pane_box,
             &title,
+            None,
             false,
             &state.theme,
             focused,

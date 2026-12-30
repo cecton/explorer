@@ -440,6 +440,7 @@ impl GitLogPaneComponent {
                 ops,
                 pane_box,
                 &Self::title(win),
+                None,
                 notice,
                 theme,
                 focused,

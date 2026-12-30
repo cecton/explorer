@@ -147,6 +147,7 @@ impl ConversationTreeComponent {
                 ops,
                 pane_box,
                 &title,
+                None,
                 false,
                 &state.theme,
                 focused,

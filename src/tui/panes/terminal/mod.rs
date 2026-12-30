@@ -273,7 +273,7 @@ impl TerminalPaneComponent {
             base
         };
         crate::tui::widgets::title_row::render_pane_title(
-            ops, pane_box, &title, false, theme, focused,
+            ops, pane_box, &title, None, false, theme, focused,
         );
         1
     }

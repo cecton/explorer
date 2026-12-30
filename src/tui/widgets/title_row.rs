@@ -101,10 +101,13 @@ pub(crate) fn render_input_title(
     height
 }
 
+/// `right`, when given and narrower than the bar, sits at its right edge, never bold, and
+/// the title is cut short of it.
 pub(crate) fn render_pane_title(
     mut render_ops: &mut RenderOpIRVec,
     pane_box: &FlexBox,
     title: &str,
+    right: Option<&str>,
     is_deleted: bool,
     theme: &crate::tui::theme::HelixTheme,
     focused: bool,
@@ -123,14 +126,29 @@ pub(crate) fn render_pane_title(
         style.attribs.bold = Some(tui_style_attrib::Bold);
     }
 
+    let right = right
+        .map(|label| format!(" {label} "))
+        .filter(|label| crate::tui::widgets::text_layout::display_width(label) < width);
+    let right_width = right
+        .as_deref()
+        .map_or(0, crate::tui::widgets::text_layout::display_width);
     let padded = format!(" {title} ");
-    let display = truncate_title(&padded, width);
+    let display = truncate_title(&padded, width - right_width);
 
     render_ops += RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(0));
     render_ops += RenderOpCommon::ApplyColors(Some(style));
     render_ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(width).into(), Some(style));
     render_ops += RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(0));
     render_ops += RenderOpIR::PaintTextWithAttributes(display.into(), Some(style));
+    if let Some(label) = right {
+        let plain = title_fg.on(color_bg);
+        render_ops += RenderOpCommon::MoveCursorPositionRelTo(
+            origin,
+            vp_col((width - right_width) as u16) + vp_row(0),
+        );
+        render_ops += RenderOpCommon::ApplyColors(Some(plain));
+        render_ops += RenderOpIR::PaintTextWithAttributes(label.into(), Some(plain));
+    }
 }
 
 fn truncate_title(padded: &str, width: usize) -> String {
@@ -169,5 +187,35 @@ mod tests {
         }
         assert_eq!(truncate_title(title, 24), title);
         assert_eq!(truncate_title(title, 9), " 抵抵抵…");
+    }
+
+    /// A right label sits at the bar's right edge and cuts the title short of it; one as
+    /// wide as the bar is dropped, so the title keeps the bar.
+    #[test]
+    fn a_right_label_sits_at_the_edge_and_cuts_the_title() {
+        let theme = crate::tui::theme::HelixTheme::bundled_default();
+        let bar = |width: u16, right| {
+            let pane_box = FlexBox {
+                style_adjusted_bounds: VPBoundingBox::new(
+                    vp_col(0) + vp_row(0),
+                    vp_width(width) + vp_height(1),
+                ),
+                ..FlexBox::default()
+            };
+            let mut ops = RenderOpIRVec::new();
+            render_pane_title(
+                &mut ops,
+                &pane_box,
+                "a long title",
+                right,
+                false,
+                &theme,
+                false,
+            );
+            crate::tui::widgets::test_support::Screen::of_ops(ops, vp_width(width) + vp_height(1))
+                .text(0)
+        };
+        assert_eq!(bar(20, Some("model")), " a long titl… model");
+        assert_eq!(bar(7, Some("model")), " a lon…");
     }
 }

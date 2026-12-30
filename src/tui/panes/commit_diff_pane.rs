@@ -534,6 +534,7 @@ impl CommitDiffPaneComponent {
             ops,
             pane_box,
             &Self::title(state, id),
+            None,
             false,
             theme,
             focused,

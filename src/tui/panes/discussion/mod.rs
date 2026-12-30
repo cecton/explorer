@@ -176,35 +176,15 @@ impl DiscussionComponent {
                 |spec| spec.short_label(),
             );
 
-        let pane_width = pane_box
-            .style_adjusted_bounds
-            .bounds_size
-            .col_width
-            .as_usize();
-        let label = format!(" {model} ");
-        let label_width = crate::tui::widgets::text_layout::display_width(&label);
-        let title_box = FlexBox {
-            style_adjusted_bounds: VPBoundingBox::new(
-                pane_box.style_adjusted_bounds.origin_pos,
-                vp_width(pane_width.saturating_sub(label_width) as u16)
-                    + pane_box.style_adjusted_bounds.bounds_size.row_height,
-            ),
-            ..*pane_box
-        };
-        crate::tui::widgets::title_row::render_pane_title(ops, pane_box, "", false, theme, focused);
         crate::tui::widgets::title_row::render_pane_title(
-            ops, &title_box, &title, false, theme, focused,
+            ops,
+            pane_box,
+            &title,
+            Some(&model),
+            false,
+            theme,
+            focused,
         );
-        if label_width < pane_width {
-            let (bg, fg) = crate::tui::widgets::title_row::title_bar_colors(focused, theme);
-            let style = fg.on(bg);
-            *ops += RenderOpCommon::MoveCursorPositionRelTo(
-                pane_box.style_adjusted_bounds.origin_pos,
-                vp_col((pane_width - label_width) as u16) + vp_row(0),
-            );
-            *ops += RenderOpCommon::ApplyColors(Some(style));
-            *ops += RenderOpIR::PaintTextWithAttributes(label.into(), Some(style));
-        }
         1
     }
 }
