@@ -198,29 +198,15 @@ impl GitLogPaneComponent {
         source: &crate::tui::panes::git_log::state::LogSource,
     ) {
         use crate::signal::AppSignal;
-        use crate::tui::panes::git_log::state::LogSource;
-        let arg = match source {
-            LogSource::Head => None,
-            LogSource::Branch(name) | LogSource::Commit(name) => Some(name.clone()),
-        };
-        match repo {
-            Some(repo) => {
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::git::log::load_log(&repo, arg.as_deref(), LOG_LIST_LIMIT)
-                        .map(Arc::new);
-                    crate::signal::send(&main_tx, AppSignal::GitLogLoaded { id, result });
-                });
-            }
-            None => {
-                crate::signal::send(
-                    &main_tx,
-                    AppSignal::GitLogLoaded {
-                        id,
-                        result: Err("open repository: not a git repository".to_string()),
-                    },
-                );
-            }
-        }
+        let rev = source.rev().map(str::to_string);
+        crate::tui::state::spawn_repo_job(
+            repo,
+            main_tx,
+            move |repo| {
+                crate::git::log::load_log(repo, rev.as_deref(), LOG_LIST_LIMIT).map(Arc::new)
+            },
+            move |result| AppSignal::GitLogLoaded { id, result },
+        );
     }
 
     /// Walks the whole history of `source` into the window's `index`, which is what a `/`
@@ -232,7 +218,6 @@ impl GitLogPaneComponent {
         source: &crate::tui::panes::git_log::state::LogSource,
     ) {
         use crate::signal::AppSignal;
-        use crate::tui::panes::git_log::state::LogSource;
         use crate::tui::state::CommitLoad;
         let Some(win) = state.git_logs.get_mut(&id) else {
             return;
@@ -242,36 +227,16 @@ impl GitLogPaneComponent {
         }
         win.index = Some(CommitLoad::Loading);
         let walk = win.index_walk;
-        let arg = match source {
-            LogSource::Head => None,
-            LogSource::Branch(name) | LogSource::Commit(name) => Some(name.clone()),
-        };
-        match state.repo.clone() {
-            Some(repo) => {
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::git::log::load_log(
-                        &repo,
-                        arg.as_deref(),
-                        crate::git::log::MAX_LOG_ENTRIES,
-                    )
-                    .map(Arc::new);
-                    crate::signal::send(
-                        &main_tx,
-                        AppSignal::GitLogIndexLoaded { id, walk, result },
-                    );
-                });
-            }
-            None => {
-                crate::signal::send(
-                    &main_tx,
-                    AppSignal::GitLogIndexLoaded {
-                        id,
-                        walk,
-                        result: Err("open repository: not a git repository".to_string()),
-                    },
-                );
-            }
-        }
+        let rev = source.rev().map(str::to_string);
+        crate::tui::state::spawn_repo_job(
+            state.repo.clone(),
+            main_tx,
+            move |repo| {
+                crate::git::log::load_log(repo, rev.as_deref(), crate::git::log::MAX_LOG_ENTRIES)
+                    .map(Arc::new)
+            },
+            move |result| AppSignal::GitLogIndexLoaded { id, walk, result },
+        );
     }
 
     fn move_selection(

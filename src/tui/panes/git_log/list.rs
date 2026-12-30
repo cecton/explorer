@@ -228,23 +228,12 @@ pub(crate) fn spawn_header_load(
     id: [u8; 20],
 ) {
     use crate::signal::AppSignal;
-    match state.repo.clone() {
-        Some(repo) => {
-            tokio::task::spawn_blocking(move || {
-                let result = crate::git::log::load_commit_header(&repo, id).map(Arc::new);
-                crate::signal::send(&main_tx, AppSignal::CommitHeaderLoaded { id, result });
-            });
-        }
-        None => {
-            crate::signal::send(
-                &main_tx,
-                AppSignal::CommitHeaderLoaded {
-                    id,
-                    result: Err("open repository: not a git repository".to_string()),
-                },
-            );
-        }
-    }
+    crate::tui::state::spawn_repo_job(
+        state.repo.clone(),
+        main_tx,
+        move |repo| crate::git::log::load_commit_header(repo, id).map(Arc::new),
+        move |result| AppSignal::CommitHeaderLoaded { id, result },
+    );
 }
 
 /// The entries of `entries` whose summary holds the query, best match first. Only the

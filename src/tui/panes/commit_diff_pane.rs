@@ -215,29 +215,20 @@ impl CommitDiffPaneComponent {
         if !state.commit_diffs.begin(id) {
             return;
         }
-        match state.repo.clone() {
-            Some(repo) => {
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::git::diff::load_commit_diff(&repo, id).map(|changes| {
-                        Arc::new(CommitDiff {
-                            summary,
-                            lines: Arc::new(changes.lines),
-                            files: changes.files,
-                        })
-                    });
-                    crate::signal::send(&main_tx, AppSignal::CommitDiffLoaded { id, result });
-                });
-            }
-            None => {
-                crate::signal::send(
-                    &main_tx,
-                    AppSignal::CommitDiffLoaded {
-                        id,
-                        result: Err("open repository: not a git repository".to_string()),
-                    },
-                );
-            }
-        }
+        crate::tui::state::spawn_repo_job(
+            state.repo.clone(),
+            main_tx,
+            move |repo| {
+                crate::git::diff::load_commit_diff(repo, id).map(|changes| {
+                    Arc::new(CommitDiff {
+                        summary,
+                        lines: Arc::new(changes.lines),
+                        files: changes.files,
+                    })
+                })
+            },
+            move |result| AppSignal::CommitDiffLoaded { id, result },
+        );
     }
 
     /// The search error the title bar shows instead of the commit, while it is fresh.

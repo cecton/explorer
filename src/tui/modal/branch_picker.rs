@@ -19,18 +19,12 @@ pub fn open(
     state.branch_picker.reset();
     refresh(state);
     if state.git_refs.is_none() {
-        match state.repo.clone() {
-            Some(repo) => {
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::git::log::load_refs(&repo).map(std::sync::Arc::new);
-                    crate::signal::send(&main_tx, AppSignal::GitRefsLoaded(result));
-                });
-            }
-            None => crate::signal::send(
-                &main_tx,
-                AppSignal::GitRefsLoaded(Err("open repository: not a git repository".to_string())),
-            ),
-        }
+        crate::tui::state::spawn_repo_job(
+            state.repo.clone(),
+            main_tx,
+            |repo| crate::git::log::load_refs(repo).map(std::sync::Arc::new),
+            AppSignal::GitRefsLoaded,
+        );
     }
     Modal::open(state, Modal::BranchPicker(window_id));
 }

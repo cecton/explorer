@@ -469,6 +469,27 @@ impl AppState {
     }
 }
 
+/// Runs `job` on `repo` off the main thread and sends its result as `signal`; without a
+/// repository, sends the error at once, so every load answers the window that asked.
+pub(crate) fn spawn_repo_job<T: Send + 'static>(
+    repo: Option<gix::ThreadSafeRepository>,
+    main_tx: crate::signal::MainTx,
+    job: impl FnOnce(&gix::ThreadSafeRepository) -> Result<T, String> + Send + 'static,
+    signal: impl FnOnce(Result<T, String>) -> crate::signal::AppSignal + Send + 'static,
+) {
+    match repo {
+        Some(repo) => {
+            tokio::task::spawn_blocking(move || {
+                crate::signal::send(&main_tx, signal(job(&repo)));
+            });
+        }
+        None => crate::signal::send(
+            &main_tx,
+            signal(Err("open repository: not a git repository".to_string())),
+        ),
+    }
+}
+
 #[cfg(test)]
 impl AppState {
     /// A state over `root` with no files, the default theme and the default keymap.

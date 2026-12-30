@@ -14,6 +14,16 @@ pub enum LogSource {
     Commit(String),
 }
 
+impl LogSource {
+    /// The revision the walk starts at; `None` is HEAD.
+    pub fn rev(&self) -> Option<&str> {
+        match self {
+            Self::Head => None,
+            Self::Branch(name) | Self::Commit(name) => Some(name),
+        }
+    }
+}
+
 /// What a click on a git log's header block last copied, and when it did.
 #[derive(Clone, Copy, Debug)]
 pub struct CopyFlash {
