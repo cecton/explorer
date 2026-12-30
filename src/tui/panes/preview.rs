@@ -532,25 +532,25 @@ impl FilePreviewComponent {
                     return true;
                 }
 
-                if let (
-                    Some(SelPoint::Preview {
+                if sel.extend_word_drag(|anchor| {
+                    let SelPoint::Preview {
                         offset: anchor_byte,
-                    }),
-                    Some((
-                        SelPoint::Preview { offset: word_start },
-                        SelPoint::Preview { offset: word_end },
-                    )),
-                ) = (sel.click_anchor, sel.click_word)
-                    && data.line_of(anchor_byte) == line_idx
-                {
-                    let cur = data.word_bounds(cursor_byte);
-                    if cursor_byte >= anchor_byte {
-                        sel.start = SelPoint::Preview { offset: word_start };
-                        sel.end = SelPoint::Preview { offset: cur.1 };
-                    } else {
-                        sel.start = SelPoint::Preview { offset: cur.0 };
-                        sel.end = SelPoint::Preview { offset: word_end };
+                    } = anchor
+                    else {
+                        return None;
+                    };
+                    if data.line_of(anchor_byte) != line_idx {
+                        return None;
                     }
+                    let (start, end) = data.word_bounds(cursor_byte);
+                    Some((
+                        cursor_byte >= anchor_byte,
+                        (
+                            SelPoint::Preview { offset: start },
+                            SelPoint::Preview { offset: end },
+                        ),
+                    ))
+                }) {
                     return true;
                 }
 

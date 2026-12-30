@@ -73,6 +73,28 @@ pub struct TextSelection {
     pub click_word: Option<(SelPoint, SelPoint)>,
 }
 
+impl TextSelection {
+    /// Returns false where words do not apply, and the caller then extends by character.
+    pub(crate) fn extend_word_drag(
+        &mut self,
+        word_under: impl FnOnce(SelPoint) -> Option<(bool, (SelPoint, SelPoint))>,
+    ) -> bool {
+        let (Some(anchor), Some((word_start, word_end))) = (self.click_anchor, self.click_word)
+        else {
+            return false;
+        };
+        let Some((forward, (start, end))) = word_under(anchor) else {
+            return false;
+        };
+        (self.start, self.end) = if forward {
+            (word_start, end)
+        } else {
+            (start, word_end)
+        };
+        true
+    }
+}
+
 /// A drag that moves a highlight range rather than selecting text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragModifier {

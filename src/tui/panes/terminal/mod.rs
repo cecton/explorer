@@ -159,40 +159,21 @@ impl TerminalPaneComponent {
                     return true;
                 }
 
-                if let (
-                    Some(SelPoint::Terminal {
+                if sel.extend_word_drag(|anchor| {
+                    let SelPoint::Terminal {
                         viewport_row: anchor_row,
                         col: anchor_col,
-                    }),
-                    Some((
-                        SelPoint::Terminal {
-                            col: word_start, ..
-                        },
-                        SelPoint::Terminal { col: word_end, .. },
-                    )),
-                ) = (sel.click_anchor, sel.click_word)
-                    && anchor_row == rel_row
-                    && let Some((cur_start, cur_end)) = word_bounds
-                {
-                    if rel_col >= anchor_col {
-                        sel.start = SelPoint::Terminal {
-                            viewport_row: rel_row,
-                            col: word_start,
-                        };
-                        sel.end = SelPoint::Terminal {
-                            viewport_row: rel_row,
-                            col: cur_end,
-                        };
-                    } else {
-                        sel.start = SelPoint::Terminal {
-                            viewport_row: rel_row,
-                            col: cur_start,
-                        };
-                        sel.end = SelPoint::Terminal {
-                            viewport_row: rel_row,
-                            col: word_end,
-                        };
-                    }
+                    } = anchor
+                    else {
+                        return None;
+                    };
+                    let (start, end) = word_bounds.filter(|_| anchor_row == rel_row)?;
+                    let at = |col| SelPoint::Terminal {
+                        viewport_row: rel_row,
+                        col,
+                    };
+                    Some((rel_col >= anchor_col, (at(start), at(end))))
+                }) {
                     return true;
                 }
 
