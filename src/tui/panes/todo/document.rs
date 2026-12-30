@@ -471,7 +471,7 @@ pub(crate) fn build(
     push(&mut doc, Some(Block::Body), body_lines, true);
     texts.push((TodoPart::Body, body));
 
-    let children = &item.children;
+    let children = store.sorted(&item.children);
     if !children.is_empty() {
         push(
             &mut doc,

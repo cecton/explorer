@@ -893,6 +893,54 @@ mod tests {
         );
     }
 
+    /// The children are listed in the order the panel shows them: by status, then priority.
+    #[test]
+    fn the_children_are_listed_as_the_panel_sorts_them() {
+        use crate::todo::NewItem;
+        use crate::todo::Origin;
+        use crate::todo::Priority;
+        use crate::todo::Status;
+        let mut f = fixture();
+        let parent = f.parent.clone();
+        let started = {
+            let mut store = f.state.todos.write();
+            let started = store
+                .create(
+                    NOW + 180,
+                    &NewItem {
+                        parent: Some(&parent),
+                        title: "Started child",
+                        summary: "",
+                        body: "",
+                        priority: Priority::P3,
+                        priority_reason: None,
+                    },
+                    &Origin::user(),
+                )
+                .unwrap();
+            store
+                .set_status(
+                    &started,
+                    Status::InProgress,
+                    None,
+                    &Origin::user(),
+                    NOW + 200,
+                )
+                .unwrap();
+            started
+        };
+        let id = laid_out(&mut f, &parent);
+        let children: Vec<_> = layout(&f, id)
+            .blocks
+            .iter()
+            .filter_map(|(block, ..)| match block {
+                Block::Child(child) => Some(child.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(children, [started, f.child.clone()]);
+    }
+
     #[test]
     fn the_body_and_comments_are_rendered_as_markdown_and_the_title_inline() {
         let mut f = fixture();

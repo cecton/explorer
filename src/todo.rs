@@ -503,6 +503,45 @@ impl TodoStore {
         &self.roots
     }
 
+    /// `ids` in the order they are worked through: in progress, testing, todo, backlog, then
+    /// finished, and by priority within a status. Ids the store does not hold are left out.
+    pub fn sorted(&self, ids: &[TodoId]) -> Vec<TodoId> {
+        let group = |status: Status| match status {
+            Status::InProgress => 0,
+            Status::Testing => 1,
+            Status::Todo => 2,
+            Status::Backlog => 3,
+            Status::Done | Status::Closed => 4,
+        };
+        let mut known: Vec<_> = ids
+            .iter()
+            .filter_map(|id| Some((id, self.item(id)?)))
+            .collect();
+        // Stable, and the ids come oldest first: age settles what status and priority do not.
+        known.sort_by_key(|(_, item)| (group(item.status), item.priority));
+        known.into_iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The children of `id` as `(finished, total)`, when it has any that are wanted.
+    pub fn progress(&self, id: &TodoId) -> Option<(usize, usize)> {
+        let item = self.item(id)?;
+        // A closed child is not wanted, so nothing is left to do for it: it leaves the count.
+        let wanted: Vec<_> = item
+            .children
+            .iter()
+            .filter_map(|child| self.item(child))
+            .filter(|child| child.status != Status::Closed)
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let finished = wanted
+            .iter()
+            .filter(|child| child.status == Status::Done)
+            .count();
+        Some((finished, wanted.len()))
+    }
+
     pub fn linked_to(&self, node: &crate::conversation::NodeId) -> &[TodoId] {
         self.by_node.get(node).map_or(&[], Vec::as_slice)
     }

@@ -21,27 +21,6 @@ pub(crate) struct Match {
     pub summary: crate::tui::modal::conversation_tree::filter::Ranges,
 }
 
-fn group(status: crate::todo::Status) -> u8 {
-    use crate::todo::Status;
-    match status {
-        Status::InProgress => 0,
-        Status::Testing => 1,
-        Status::Todo => 2,
-        Status::Backlog => 3,
-        Status::Done | Status::Closed => 4,
-    }
-}
-
-fn sorted(store: &crate::todo::TodoStore, ids: &[crate::todo::TodoId]) -> Vec<crate::todo::TodoId> {
-    let mut known: Vec<_> = ids
-        .iter()
-        .filter_map(|id| Some((id, store.item(id)?)))
-        .collect();
-    // Stable, and the ids come oldest first: age settles what status and priority do not.
-    known.sort_by_key(|(_, item)| (group(item.status), item.priority));
-    known.into_iter().map(|(id, _)| id.clone()).collect()
-}
-
 pub(crate) fn rows(
     store: &crate::todo::TodoStore,
     view: &crate::tui::modal::conversation_tree::state::TodoViewState,
@@ -57,38 +36,18 @@ pub(crate) fn rows(
                 rails: Vec::new(),
                 fold: Fold::Leaf,
                 branch: Branch::None,
-                progress: progress(store, &found.id),
+                progress: store.progress(&found.id),
             })
             .collect();
         return (rows, matches);
     }
     let mut rows = Vec::new();
     let mut rails = Vec::new();
-    let roots = sorted(store, store.roots());
+    let roots = store.sorted(store.roots());
     for root in &roots {
         push(store, view, root, Branch::None, &mut rails, &mut rows);
     }
     (rows, Vec::new())
-}
-
-fn progress(store: &crate::todo::TodoStore, id: &crate::todo::TodoId) -> Option<(usize, usize)> {
-    use crate::todo::Status;
-    let item = store.item(id)?;
-    // A closed child is not wanted, so nothing is left to do for it: it leaves the count.
-    let wanted: Vec<_> = item
-        .children
-        .iter()
-        .filter_map(|child| store.item(child))
-        .filter(|child| child.status != Status::Closed)
-        .collect();
-    if wanted.is_empty() {
-        return None;
-    }
-    let finished = wanted
-        .iter()
-        .filter(|child| child.status == Status::Done)
-        .count();
-    Some((finished, wanted.len()))
 }
 
 fn push(
@@ -104,7 +63,7 @@ fn push(
     let Some(item) = store.item(id) else {
         return;
     };
-    let children = sorted(store, &item.children);
+    let children = store.sorted(&item.children);
     let fold = match (children.is_empty(), view.collapsed.contains(id)) {
         (true, _) => Fold::Leaf,
         (false, true) => Fold::Collapsed,
@@ -115,7 +74,7 @@ fn push(
         rails: rails.clone(),
         fold,
         branch,
-        progress: progress(store, id),
+        progress: store.progress(id),
     });
     if fold != Fold::Expanded {
         return;
