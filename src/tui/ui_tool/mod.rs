@@ -656,7 +656,7 @@ fn commit_description(state: &crate::tui::state::AppState, commit: [u8; 20]) -> 
         state.diff_views.get(&commit),
     ) {
         (Some(CommitLoad::Ready(diff)), Some(view)) => {
-            crate::tui::panes::commit_diff_pane::file_at(view.rows(), scroll)
+            crate::tui::panes::diff_view::file_at(view.rows(), scroll)
                 .and_then(|file| diff.files.get(file))
         }
         (Some(CommitLoad::Loading | CommitLoad::Failed(_)) | None, _) | (_, None) => None,

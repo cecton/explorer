@@ -1,10 +1,12 @@
 ---
 title: The commit diff window: stat block, files and folds
 summary: How the commit diff window cuts a diff into files, shows a git diff --stat block, folds files, and scrolls a list of visible rows rather than diff lines.
-refs: src/tui/panes/commit_diff_pane.rs, DiffRow, diff_rows, diff_extent, DiffView, StatLayout, DiffViewState, folded_by_default, diff_matches, fold_target, folds_apply
+refs: src/tui/panes/commit_diff_pane.rs, src/tui/panes/diff_view.rs, DiffRow, diff_rows, diff_extent, DiffView, StatLayout, DiffViewState, folded_by_default, diff_matches, fold_target, folds_apply
 ---
 
 Files, their lines and counts come from the loader: `core/git/diff-loading`.
+
+**The window and the view.** `commit_diff_pane.rs` is the window: its keys, its search, and the folds it keeps per commit in `AppState`. `diff_view.rs` is the view of a diff, knowing nothing of the app's state: the row list, the fold set (`DiffViewState`), the stat block and `paint_diff`. A diff shown elsewhere can go through the same view.
 
 **A list of rows, not diff lines.** `diff_rows` builds `DiffRow`s: `Stat(file)` per file, `Total`, `Blank`, then per file a `Header` and, unless folded, its `Line`s. Scroll, page size, extent and search jumps index that list. `diff_matches` skips `FileHeader` lines, never painted as themselves. `diff_extent` lets every header reach the top, even in a diff that fits the pane. The bar shows the content alone, not that room.
 

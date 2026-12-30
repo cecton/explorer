@@ -115,7 +115,7 @@ pub struct AppState {
     pub diff_searches: HashMap<[u8; 20], crate::tui::search_bar::SearchBar>,
     /// The folds of each diff window, by commit. Kept apart from `diff_searches`, which Esc
     /// drops whole; not saved with the session.
-    pub diff_views: HashMap<[u8; 20], crate::tui::panes::commit_diff_pane::DiffViewState>,
+    pub diff_views: HashMap<[u8; 20], crate::tui::panes::diff_view::DiffViewState>,
     /// The header of each commit a log shows, keyed by commit object id.
     pub commit_headers: CommitCache<Arc<crate::git::log::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.

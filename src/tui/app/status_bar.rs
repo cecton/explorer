@@ -442,8 +442,8 @@ mod tests {
         use crate::git::diff::CommitDiff;
         use crate::git::diff::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::commit_diff_pane::DiffRow;
-        use crate::tui::panes::commit_diff_pane::DiffViewState;
+        use crate::tui::panes::diff_view::DiffRow;
+        use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
         let id = [7u8; 20];
         let window = Window::CommitDiff(id);
