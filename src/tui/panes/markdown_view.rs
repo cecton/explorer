@@ -68,33 +68,16 @@ impl MarkdownView {
     /// The source offset under `pos`. A row without text stands for the end of the text above
     /// it, or else the start of the text below; past the last row it is the end of the text.
     fn offset_at(&self, source: &Source<'_>, pos: VPPos) -> Option<usize> {
-        let row = source.scroll + pos.row_index.as_usize().saturating_sub(self.origin.0);
-        let col = pos.col_index.as_usize().saturating_sub(self.origin.1);
-        let last = source.lines.len().checked_sub(1)?;
-        let (row, col) = if row > last {
-            (last, usize::MAX)
-        } else {
-            (row, col)
-        };
-        let has_text = |line: &&crate::tui::widgets::markdown::MdLine| {
-            line.spans.iter().any(|span| span.src.is_some())
-        };
-        crate::tui::widgets::markdown::offset_at(&source.lines[row].spans, col)
-            .or_else(|| {
-                source.lines[..row]
-                    .iter()
-                    .rev()
-                    .find(has_text)
-                    .and_then(|line| {
-                        crate::tui::widgets::markdown::offset_at(&line.spans, usize::MAX)
-                    })
-            })
-            .or_else(|| {
-                source.lines[row + 1..]
-                    .iter()
-                    .find(has_text)
-                    .and_then(|line| crate::tui::widgets::markdown::offset_at(&line.spans, 0))
-            })
+        crate::tui::document::locate_in(
+            source.lines.len(),
+            source.scroll + pos.row_index.as_usize().saturating_sub(self.origin.0),
+            pos.col_index.as_usize().saturating_sub(self.origin.1),
+            |row| source.lines.get(row),
+            |line: &crate::tui::widgets::markdown::MdLine| {
+                line.spans.iter().any(|span| span.src.is_some())
+            },
+            |line, col| crate::tui::widgets::markdown::offset_at(&line.spans, col),
+        )
     }
 
     /// `marks` are the highlights a Shift or Ctrl drag edits, `None` in a window without

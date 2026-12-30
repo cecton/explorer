@@ -72,18 +72,6 @@ impl<P> Doc<P> {
         self.sections[index].get(row - self.starts[index])
     }
 
-    /// The last line before `row` that shows text.
-    pub(crate) fn text_before(&self, row: usize) -> Option<&DocLine<P>> {
-        (0..row.min(self.rows))
-            .rev()
-            .find_map(|row| self.line(row).filter(|line| !line.spans.is_empty()))
-    }
-
-    /// The first line after `row` that shows text.
-    pub(crate) fn text_after(&self, row: usize) -> Option<&DocLine<P>> {
-        (row + 1..self.rows).find_map(|row| self.line(row).filter(|line| !line.spans.is_empty()))
-    }
-
     #[cfg(test)]
     pub(crate) fn from_sections(sections: Vec<Vec<DocLine<P>>>) -> Self {
         let mut doc = Self {
@@ -133,21 +121,47 @@ pub(crate) fn ends_with_blank<P>(lines: &[DocLine<P>]) -> bool {
 /// text (blank line, rule) stands for the end of the text above it, or else the start
 /// of the text below.
 pub(crate) fn locate<P: Copy>(doc: &Doc<P>, row: usize, col: usize) -> Option<(P, usize)> {
-    let last = doc.len().checked_sub(1)?;
+    locate_in(
+        doc.len(),
+        row,
+        col,
+        |row| doc.line(row),
+        |line| !line.spans.is_empty(),
+        |line, col| {
+            Some((
+                line.part?,
+                crate::tui::widgets::markdown::offset_at(&line.spans, col)?,
+            ))
+        },
+    )
+}
+
+/// What `at` reads under `row` and `col` of `len` rows, `line` reading a row and `shows_text`
+/// telling a row with text. A row without text stands for the end of the nearest text above
+/// it, or else the start of the one below; past the last row is the end of the last one.
+pub(crate) fn locate_in<'a, L: 'a, T>(
+    len: usize,
+    row: usize,
+    col: usize,
+    line: impl Fn(usize) -> Option<&'a L>,
+    shows_text: impl Fn(&L) -> bool,
+    at: impl Fn(&L, usize) -> Option<T>,
+) -> Option<T> {
+    let last = len.checked_sub(1)?;
     let (row, col) = if row > last {
         (last, usize::MAX)
     } else {
         (row, col)
     };
-    let on = |line: &DocLine<P>, col: usize| {
-        Some((
-            line.part?,
-            crate::tui::widgets::markdown::offset_at(&line.spans, col)?,
-        ))
-    };
-    on(doc.line(row)?, col)
-        .or_else(|| doc.text_before(row).and_then(|line| on(line, usize::MAX)))
-        .or_else(|| doc.text_after(row).and_then(|line| on(line, 0)))
+    let text = |row| line(row).filter(|line| shows_text(line));
+    at(line(row)?, col)
+        .or_else(|| {
+            (0..row)
+                .rev()
+                .find_map(text)
+                .and_then(|line| at(line, usize::MAX))
+        })
+        .or_else(|| (row + 1..len).find_map(text).and_then(|line| at(line, 0)))
 }
 
 /// The word under a click at byte `anchor` of `text`, or `None` when the click is past

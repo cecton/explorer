@@ -1,10 +1,10 @@
 ---
 title: The document and its offset helpers
 summary: The wrapped texts of a window and the helpers that map a screen position to a byte offset in one of them, shared by the Discussion, the todo window and the markdown views.
-refs: src/tui/document.rs, Doc, DocLine, locate, drag_span, add_range, remove_range, push_wrapped
+refs: src/tui/document.rs, Doc, DocLine, locate, locate_in, drag_span, add_range, remove_range, push_wrapped
 ---
 
-`src/tui/document.rs` is the wrapped text of a window that shows several texts, and the helpers that turn a screen position into a byte offset in one of them. It is generic over `P`, the type that names which text a line belongs to, so each window picks its own: `DocPart` for a Discussion, `TodoPart` for a todo item, `()` for the single text of a markdown view (`panes/markdown_view.rs`).
+`src/tui/document.rs` is the wrapped text of a window that shows several texts, and the helpers that turn a screen position into a byte offset in one of them. It is generic over `P`, the type that names which text a line belongs to, so each window picks its own: `DocPart` for a Discussion, `TodoPart` for a todo item. A markdown view (`panes/markdown_view.rs`) holds one text as plain `MdLine`s, not a `Doc`, and finds its offsets through `locate_in`, the row-without-text rule `locate` is built on.
 
 A `Doc` is a list of sections, each laid out on its own, in the order the window shows them. Each section is the lines of one text, and `refresh` recounts the row each starts at after a section was rewritten. A window re-wraps in a section what changed and leaves the rest alone. The Discussion keeps the cache that decides this (`DocCache` in `panes/discussion/document.rs`); it names its four sections by index.
 
