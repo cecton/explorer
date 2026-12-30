@@ -1,7 +1,7 @@
-//! The keys and the mouse a git log window takes: a `/` query, the arrows over the list and
-//! the body, and the letters that act on the selected commit. Every mouse position is moved
-//! into the pane's own coordinates here, once, so a hit test below counts rows and columns
-//! from the content's origin and nothing else.
+//! The keys and the mouse a git log window takes: a `/` query, the arrows and page keys over
+//! the list and the body, and the letters that act on the selected commit. Every mouse
+//! position is moved into the pane's own coordinates here, once, so a hit test below counts
+//! rows and columns from the content's origin and nothing else.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -154,12 +154,54 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::PageUp),
             }) => {
+                return Ok(
+                    if Self::move_selection(
+                        win,
+                        win.selected.saturating_sub(self.list_rows.max(1)),
+                        crate::tui::panes::git_log::list::visible_len(win),
+                    ) {
+                        EventPropagation::ConsumedRender
+                    } else {
+                        EventPropagation::Consumed
+                    },
+                );
+            }
+            InputEvent::Keyboard(KeyPress::WithModifiers {
+                key: Key::SpecialKey(SpecialKey::PageUp),
+                mask:
+                    ModifierKeysMask {
+                        shift_key_state: KeyState::Pressed,
+                        ctrl_key_state: KeyState::NotPressed,
+                        alt_key_state: KeyState::NotPressed,
+                    },
+            }) => {
                 win.detail
                     .scroll_to(win.detail.offset.saturating_sub(self.body_page().max(1)));
                 return Ok(EventPropagation::ConsumedRender);
             }
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::PageDown),
+            }) => {
+                return Ok(
+                    if Self::move_selection(
+                        win,
+                        win.selected.saturating_add(self.list_rows.max(1)),
+                        crate::tui::panes::git_log::list::visible_len(win),
+                    ) {
+                        EventPropagation::ConsumedRender
+                    } else {
+                        EventPropagation::Consumed
+                    },
+                );
+            }
+            InputEvent::Keyboard(KeyPress::WithModifiers {
+                key: Key::SpecialKey(SpecialKey::PageDown),
+                mask:
+                    ModifierKeysMask {
+                        shift_key_state: KeyState::Pressed,
+                        ctrl_key_state: KeyState::NotPressed,
+                        alt_key_state: KeyState::NotPressed,
+                    },
             }) => {
                 win.detail
                     .scroll_to(win.detail.offset.saturating_add(self.body_page().max(1)));

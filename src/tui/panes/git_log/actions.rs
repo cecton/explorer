@@ -112,12 +112,12 @@ pub(crate) fn help_actions(
     });
     rows.push(ActionRow {
         action: None,
-        label: "↑↓: select  /: search all history  b: branch".to_string(),
+        label: "↑↓, PageUp/PageDown: select  /: search all history  b: branch".to_string(),
         note: None,
     });
     rows.push(ActionRow {
         action: None,
-        label: "PageUp/PageDown, Shift+↑/↓: scroll the description".to_string(),
+        label: "Shift+↑/↓, Shift+PageUp/PageDown: scroll the description".to_string(),
         note: None,
     });
     if let Some(notice) = state.git_logs.get(window_id).and_then(live_notice) {

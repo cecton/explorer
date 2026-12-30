@@ -1181,7 +1181,7 @@ mod tests {
         (global, component, origin)
     }
 
-    /// The page keys and Shift+arrows stop at the last page on the spot, like the wheel.
+    /// Shift+PageDown and Shift+Down stop at the last page on the spot, like the wheel.
     #[tokio::test]
     async fn the_page_keys_stop_at_the_last_page() {
         let (mut global, mut component, _) = long_body_frame(false).await;
@@ -1194,32 +1194,62 @@ mod tests {
             );
             detail.max_offset()
         };
+        let shift = |key: SpecialKey| {
+            InputEvent::Keyboard(KeyPress::WithModifiers {
+                key: Key::SpecialKey(key),
+                mask: ModifierKeysMask {
+                    shift_key_state: KeyState::Pressed,
+                    ..ModifierKeysMask::default()
+                },
+            })
+        };
         for _ in 0..100 {
             component
-                .handle_event(
-                    &mut global,
-                    InputEvent::Keyboard(KeyPress::Plain {
-                        key: Key::SpecialKey(SpecialKey::PageDown),
-                    }),
-                    &mut has_focus,
-                )
+                .handle_event(&mut global, shift(SpecialKey::PageDown), &mut has_focus)
                 .unwrap();
         }
         assert_eq!(global.state.git_logs[&0].detail.offset, last);
-        let shift_down = InputEvent::Keyboard(KeyPress::WithModifiers {
-            key: Key::SpecialKey(SpecialKey::Down),
-            mask: ModifierKeysMask {
-                shift_key_state: KeyState::Pressed,
-                ..ModifierKeysMask::default()
-            },
-        });
         component
-            .handle_event(&mut global, shift_down, &mut has_focus)
+            .handle_event(&mut global, shift(SpecialKey::Down), &mut has_focus)
             .unwrap();
         assert_eq!(global.state.git_logs[&0].detail.offset, last);
     }
 
-    /// The help page hides the description, but the sizes the page keys clamp against are
+    #[tokio::test]
+    async fn the_page_keys_walk_the_list() {
+        let (mut global, mut component, _) = long_body_frame(false).await;
+        let page = component.list_rows;
+        assert!(page > 1, "a page is more than an arrow's step");
+        let win = global.state.git_logs.get_mut(&0).expect("the window");
+        let mut history = (**win.list.as_ref().expect("the list")).clone();
+        history.entries = vec![history.entries[0].clone(); 2 * page + 1];
+        win.list = Some(std::sync::Arc::new(history));
+
+        for (pressed, selected, result) in [
+            (SpecialKey::PageDown, page, EventPropagation::ConsumedRender),
+            (
+                SpecialKey::PageDown,
+                2 * page,
+                EventPropagation::ConsumedRender,
+            ),
+            (SpecialKey::PageDown, 2 * page, EventPropagation::Consumed),
+            (SpecialKey::PageUp, page, EventPropagation::ConsumedRender),
+            (SpecialKey::PageUp, 0, EventPropagation::ConsumedRender),
+            (SpecialKey::PageUp, 0, EventPropagation::Consumed),
+        ] {
+            let answered = component
+                .handle_event(
+                    &mut global,
+                    key(Key::SpecialKey(pressed)),
+                    &mut HasFocus::default(),
+                )
+                .unwrap();
+            assert_eq!(answered, result);
+            assert_eq!(global.state.git_logs[&0].selected, selected);
+        }
+    }
+
+    /// The help page hides the description, but the sizes its scroll keys clamp against are
     /// still those of the current frame.
     #[tokio::test]
     async fn the_description_sizes_are_stored_while_help_is_open() {
