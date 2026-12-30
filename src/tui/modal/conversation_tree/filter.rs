@@ -1,29 +1,29 @@
 /// Byte ranges of a text, start inclusive and end exclusive, in order.
 pub(crate) type Ranges = Vec<(usize, usize)>;
 
-/// A node the filter kept, with what matched in its title and in its summary.
+/// A candidate the filter kept, with what matched in its title and in its summary.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FilterMatch {
-    pub node: crate::conversation::NodeId,
+pub(crate) struct Matched<K> {
+    pub key: K,
     pub title: Ranges,
     pub summary: Ranges,
 }
 
-/// The nodes holding every word of `text` in their title or their summary, in any
-/// order: best match first, then newest first.
-pub(crate) fn filter_nodes(
-    tree: &crate::conversation::ConversationTree,
+pub(crate) type FilterMatch = Matched<crate::conversation::NodeId>;
+
+/// The candidates holding every word of `text` in their title or their summary, in any
+/// order: best match first, then the greatest key, which is the newest, first.
+pub(crate) fn rank<'a, K: Clone + Ord + 'a>(
     text: &str,
-) -> Vec<FilterMatch> {
+    candidates: impl Iterator<Item = (&'a K, &'a str, Option<&'a str>)>,
+) -> Vec<Matched<K>> {
     use crate::util::fuzzy::{Kind, Query};
     let mut query = Query::new(Kind::Substring);
     query.set(text);
     let mut indices = Vec::new();
-    let mut scored: Vec<(u32, FilterMatch)> = tree
-        .nodes()
-        .filter_map(|(id, node)| {
-            let title = node.display_title();
-            let text = match crate::tui::modal::conversation_tree::layout::shown_summary(node) {
+    let mut scored: Vec<(u32, Matched<K>)> = candidates
+        .filter_map(|(key, title, summary)| {
+            let text = match summary {
                 Some(summary) => format!("{title}\n{summary}"),
                 None => title.to_string(),
             };
@@ -31,16 +31,33 @@ pub(crate) fn filter_nodes(
             let (title, summary) = matched_ranges(&text, title.len(), &indices);
             Some((
                 score,
-                FilterMatch {
-                    node: id.clone(),
+                Matched {
+                    key: key.clone(),
                     title,
                     summary,
                 },
             ))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.node.cmp(&a.1.node)));
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.key.cmp(&a.1.key)));
     scored.into_iter().map(|(_, found)| found).collect()
+}
+
+/// The nodes holding every word of `text` in their title or their summary.
+pub(crate) fn filter_nodes(
+    tree: &crate::conversation::ConversationTree,
+    text: &str,
+) -> Vec<FilterMatch> {
+    rank(
+        text,
+        tree.nodes().map(|(id, node)| {
+            (
+                id,
+                node.display_title(),
+                crate::tui::modal::conversation_tree::layout::shown_summary(node),
+            )
+        }),
+    )
 }
 
 /// The nodes the filter kept, with what matched in them, and the query and tree revision
@@ -104,7 +121,7 @@ mod tests {
     use crate::tui::modal::conversation_tree::test_support::described_tree;
 
     fn matched_ids(matches: &[FilterMatch]) -> Vec<&str> {
-        matches.iter().map(|found| found.node.as_str()).collect()
+        matches.iter().map(|found| found.key.as_str()).collect()
     }
 
     #[test]
@@ -141,7 +158,7 @@ mod tests {
         let sorted_ids = |query: &str| {
             let mut ids: Vec<String> = filter_nodes(&tree, query)
                 .into_iter()
-                .map(|found| found.node.as_str().to_string())
+                .map(|found| found.key.as_str().to_string())
                 .collect();
             ids.sort();
             ids
@@ -190,7 +207,7 @@ mod tests {
         assert_eq!(
             matches,
             [FilterMatch {
-                node: NodeId::new("a1"),
+                key: NodeId::new("a1"),
                 title: vec![(0, 5), (6, 11)],
                 summary: vec![(3, 8), (14, 19), (30, 35)],
             }]

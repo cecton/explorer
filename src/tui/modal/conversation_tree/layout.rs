@@ -185,7 +185,7 @@ fn flat_rows(
 ) -> Vec<TreeRow> {
     matches
         .iter()
-        .map(|found| TreeRow::node(&found.node, Vec::new(), Fold::Leaf, Branch::None))
+        .map(|found| TreeRow::node(&found.key, Vec::new(), Fold::Leaf, Branch::None))
         .collect()
 }
 

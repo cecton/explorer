@@ -14,12 +14,7 @@ pub(crate) struct TodoRow {
     pub progress: Option<(usize, usize)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Match {
-    pub id: crate::todo::TodoId,
-    pub title: crate::tui::modal::conversation_tree::filter::Ranges,
-    pub summary: crate::tui::modal::conversation_tree::filter::Ranges,
-}
+pub(crate) type Match = crate::tui::modal::conversation_tree::filter::Matched<crate::todo::TodoId>;
 
 pub(crate) fn rows(
     store: &crate::todo::TodoStore,
@@ -32,11 +27,11 @@ pub(crate) fn rows(
         let rows = matches
             .iter()
             .map(|found| TodoRow {
-                id: found.id.clone(),
+                id: found.key.clone(),
                 rails: Vec::new(),
                 fold: Fold::Leaf,
                 branch: Branch::None,
-                progress: store.progress(&found.id),
+                progress: store.progress(&found.key),
             })
             .collect();
         return (rows, matches);
@@ -95,36 +90,13 @@ fn push(
 /// The items holding every word of `text` in their title or their summary, best match
 /// first, then newest first.
 fn filter_items(store: &crate::todo::TodoStore, text: &str) -> Vec<Match> {
-    use crate::util::fuzzy::{Kind, Query};
-    let mut query = Query::new(Kind::Substring);
-    query.set(text);
-    let mut indices = Vec::new();
-    let mut scored: Vec<(u32, Match)> = store
-        .items()
-        .filter_map(|(id, item)| {
-            let haystack = if item.summary.is_empty() {
-                item.title.clone()
-            } else {
-                format!("{}\n{}", item.title, item.summary)
-            };
-            let score = query.score_and_occurrences(&haystack, &mut indices)?;
-            let (title, summary) = crate::tui::modal::conversation_tree::filter::matched_ranges(
-                &haystack,
-                item.title.len(),
-                &indices,
-            );
-            Some((
-                score,
-                Match {
-                    id: id.clone(),
-                    title,
-                    summary,
-                },
-            ))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
-    scored.into_iter().map(|(_, found)| found).collect()
+    crate::tui::modal::conversation_tree::filter::rank(
+        text,
+        store.items().map(|(id, item)| {
+            let summary = (!item.summary.is_empty()).then_some(item.summary.as_str());
+            (id, item.title.as_str(), summary)
+        }),
+    )
 }
 
 /// The row the selection sits on; the first when it names nothing shown.
@@ -256,9 +228,9 @@ mod tests {
         let (shown, matches) = rows(&store, &view);
         assert_eq!(shown.len(), 2);
         assert!(shown.iter().all(|row| row.rails.is_empty()));
-        let first = matches.iter().find(|found| found.id == ids[0]).unwrap();
+        let first = matches.iter().find(|found| found.key == ids[0]).unwrap();
         assert_eq!(first.title, [(8, 14)]);
-        let second = matches.iter().find(|found| found.id == ids[1]).unwrap();
+        let second = matches.iter().find(|found| found.key == ids[1]).unwrap();
         assert!(second.title.is_empty());
         assert_eq!(second.summary, [(0, 6)]);
     }
