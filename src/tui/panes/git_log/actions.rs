@@ -66,20 +66,11 @@ pub(crate) fn help_actions(
     id: Option<[u8; 20]>,
     window_id: &usize,
 ) -> Vec<ActionRow> {
-    use crate::agent::turn::Claim;
-    let busy = state
-        .running_turns
-        .values()
-        .any(|turn| matches!(turn.claim(), Claim::Exclusive | Claim::Copying));
+    let busy = move_refusal(state);
     let note = |own: Option<&str>| {
         own.map(str::to_string).or_else(|| {
-            if busy {
-                Some(BUSY.to_string())
-            } else if state.repo_status.changes {
-                Some(DIRTY.to_string())
-            } else {
-                None
-            }
+            busy.clone()
+                .or_else(|| state.repo_status.changes.then(|| DIRTY.to_string()))
         })
     };
     let detach = ActionRow {
@@ -100,7 +91,7 @@ pub(crate) fn help_actions(
         rows.push(ActionRow {
             action: Some(LogAction::Return),
             label: format!("return to {branch}, losing what the detour left"),
-            note: if busy { Some(BUSY.to_string()) } else { None },
+            note: busy.clone(),
         });
     }
     let pushed = state
@@ -112,11 +103,7 @@ pub(crate) fn help_actions(
     rows.push(ActionRow {
         action: Some(LogAction::Push),
         label,
-        note: if busy {
-            Some(BUSY.to_string())
-        } else {
-            push_note
-        },
+        note: busy.or(push_note),
     });
     rows.push(ActionRow {
         action: Some(LogAction::Help),
@@ -277,32 +264,60 @@ pub(crate) fn push_row(
     id: Option<[u8; 20]>,
     source: &crate::tui::panes::git_log::state::LogSource,
 ) -> ActionRow {
-    let mut row = ActionRow {
-        action: Some(LogAction::Push),
-        label: "push".to_string(),
-        note: id.is_none().then(|| "no commit selected".to_string()),
+    let (label, note) = match push_plan(state, id, source) {
+        Ok(target) => (
+            format!("push to {}/{}", target.remote, target.remote_branch),
+            None,
+        ),
+        Err(Refusal { branch, reason }) => (
+            branch.map_or_else(|| "push".to_string(), |branch| format!("push {branch}")),
+            Some(reason),
+        ),
     };
-    if id.is_none() {
-        return row;
+    ActionRow {
+        action: Some(LogAction::Push),
+        label,
+        note,
     }
+}
+
+struct PushTarget {
+    id: [u8; 20],
+    remote: String,
+    remote_branch: String,
+}
+
+/// Why a push cannot run, with the local branch once there is one, for the help row to name.
+struct Refusal {
+    branch: Option<String>,
+    reason: String,
+}
+
+/// Where a push of the selected commit goes, or why it cannot. Asks git for the upstream.
+fn push_plan(
+    state: &crate::tui::state::AppState,
+    id: Option<[u8; 20]>,
+    source: &crate::tui::panes::git_log::state::LogSource,
+) -> Result<PushTarget, Refusal> {
+    let refuse = |branch, reason: &str| Refusal {
+        branch,
+        reason: reason.to_string(),
+    };
+    let Some(id) = id else {
+        return Err(refuse(None, "no commit selected"));
+    };
     let Some(branch) = push_branch(state, source) else {
-        row.note = Some("a log of a commit has no branch to push".to_string());
-        return row;
+        return Err(refuse(None, "a log of a commit has no branch to push"));
     };
     match crate::git::push_target(&state.root, &branch) {
-        Ok(Some((remote, remote_branch))) => {
-            row.label = format!("push to {remote}/{remote_branch}");
-        }
-        Ok(None) => {
-            row.label = format!("push {branch}");
-            row.note = Some("no upstream".to_string());
-        }
-        Err(error) => {
-            row.label = format!("push {branch}");
-            row.note = Some(error);
-        }
+        Ok(Some((remote, remote_branch))) => Ok(PushTarget {
+            id,
+            remote,
+            remote_branch,
+        }),
+        Ok(None) => Err(refuse(Some(branch), "no upstream")),
+        Err(error) => Err(refuse(Some(branch), &error)),
     }
-    row
 }
 
 /// Runs one push in a terminal of its own. Nothing here fetches or moves the local
@@ -314,16 +329,13 @@ pub(crate) fn push(
     source: &crate::tui::panes::git_log::state::LogSource,
 ) -> Option<String> {
     use crate::signal::AppSignal;
-    let Some(id) = id else {
-        return Some("no commit selected".to_string());
-    };
-    let Some(branch) = push_branch(state, source) else {
-        return Some("a log of a commit has no branch to push".to_string());
-    };
-    let (remote, remote_branch) = match crate::git::push_target(&state.root, &branch) {
-        Ok(Some(target)) => target,
-        Ok(None) => return Some("no upstream".to_string()),
-        Err(error) => return Some(error),
+    let PushTarget {
+        id,
+        remote,
+        remote_branch,
+    } = match push_plan(state, id, source) {
+        Ok(target) => target,
+        Err(refusal) => return Some(refusal.reason),
     };
     let cmd = push_script(&remote, &remote_branch, &hex::encode(id));
     crate::signal::send(
