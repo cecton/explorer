@@ -87,15 +87,7 @@ pub(crate) fn render_input_title(
         selection: color_selection,
     } = colors;
     let bg_style = color_fg.on(color_bg);
-    for row_offset in 0..height {
-        *ops +=
-            RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(row_offset as u16));
-        *ops += RenderOpCommon::ApplyColors(Some(bg_style));
-        *ops += RenderOpIR::PaintTextWithAttributes(
-            " ".repeat(width as usize).as_str().into(),
-            Some(bg_style),
-        );
-    }
+    crate::tui::widgets::text_row::fill_rows(ops, origin, 0..height, width as usize, bg_style);
     input.render(
         ops,
         None,

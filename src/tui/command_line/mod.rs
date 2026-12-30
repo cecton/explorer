@@ -546,12 +546,13 @@ pub fn render_command_line(
 
     let fill_style = color_fg.on(color_bg);
     let mut ops = RenderOpIRVec::new();
-    let blank = " ".repeat(width as usize);
-    for row_idx in top..(top + rows + list_rows).min(screen_rows) {
-        ops += RenderOpCommon::MoveCursorPositionAbs(vp_col(0) + vp_row(row_idx as u16));
-        ops += RenderOpCommon::ApplyColors(Some(fill_style));
-        ops += RenderOpIR::PaintTextWithAttributes(blank.as_str().into(), Some(fill_style));
-    }
+    crate::tui::widgets::text_row::fill_rows(
+        &mut ops,
+        vp_col(0) + vp_row(0),
+        top..(top + rows + list_rows).min(screen_rows),
+        width as usize,
+        fill_style,
+    );
     command_line.input.render(
         &mut ops,
         placeholder

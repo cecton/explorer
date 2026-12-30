@@ -160,9 +160,6 @@ impl FuzzyPicker {
 
         for offset in 0..height {
             let index = scroll + offset;
-            render_ops +=
-                RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(offset as u16));
-
             let is_selected = index < count && selected == Some(index);
             let row_bg = if is_selected {
                 colors.selected
@@ -176,11 +173,12 @@ impl FuzzyPicker {
             } else {
                 colors.text
             };
-            let row_style = row_fg.on(row_bg);
-            render_ops += RenderOpCommon::ApplyColors(Some(row_style));
-            render_ops += RenderOpIR::PaintTextWithAttributes(
-                " ".repeat(width).as_str().into(),
-                Some(row_style),
+            crate::tui::widgets::text_row::fill_rows(
+                &mut render_ops,
+                origin,
+                offset..offset + 1,
+                width,
+                row_fg.on(row_bg),
             );
 
             if index >= count {

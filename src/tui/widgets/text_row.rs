@@ -48,7 +48,7 @@ pub(crate) fn paint_row(
     bg_style: TuiStyle,
     runs: &[(String, TuiStyle)],
 ) {
-    paint_stripe(ops, origin, row, width, bg_style);
+    fill_rows(ops, origin, row..row + 1, width, bg_style);
     paint_runs(
         ops,
         origin,
@@ -59,10 +59,21 @@ pub(crate) fn paint_row(
     );
 }
 
-fn paint_stripe(ops: &mut RenderOpIRVec, origin: VPPos, row: usize, width: usize, style: TuiStyle) {
-    *ops += RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(row as u16));
-    *ops += RenderOpCommon::ApplyColors(Some(style));
-    *ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(width).into(), Some(style));
+/// Paints `rows` blank in `style`, `width` cells each: the ground a row's text or an input
+/// is painted over.
+pub(crate) fn fill_rows(
+    ops: &mut RenderOpIRVec,
+    origin: VPPos,
+    rows: std::ops::Range<usize>,
+    width: usize,
+    style: TuiStyle,
+) {
+    let blank = " ".repeat(width);
+    for row in rows {
+        *ops += RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(row as u16));
+        *ops += RenderOpCommon::ApplyColors(Some(style));
+        *ops += RenderOpIR::PaintTextWithAttributes(blank.as_str().into(), Some(style));
+    }
 }
 
 /// Paint style for one markdown span: its fg over `bg`, with the span's attributes.
@@ -189,7 +200,7 @@ pub(crate) fn paint_spans(
     width: usize,
 ) {
     let (fg, bg) = (colors.fg, colors.bg);
-    paint_stripe(ops, origin, row, width, fg.on(bg));
+    fill_rows(ops, origin, row..row + 1, width, fg.on(bg));
     let runs = row_pieces(spans, marks.ranges).into_iter().map(|piece| {
         let mut style = span_style(piece.span, bg);
         if piece.marked {

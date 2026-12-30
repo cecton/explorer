@@ -168,12 +168,11 @@ pub(crate) fn paint_input(
     bands: &crate::tui::panes::discussion::layout::Bands,
     style: TuiStyle,
 ) {
-    for row_offset in 0..bands.input_rows {
-        *ops += RenderOpCommon::MoveCursorPositionRelTo(
-            input_origin,
-            vp_col(0) + vp_row(row_offset as u16),
-        );
-        *ops += RenderOpCommon::ApplyColors(Some(style));
-        *ops += RenderOpIR::PaintTextWithAttributes(" ".repeat(bands.width).into(), Some(style));
-    }
+    crate::tui::widgets::text_row::fill_rows(
+        ops,
+        input_origin,
+        0..bands.input_rows,
+        bands.width,
+        style,
+    );
 }
