@@ -199,8 +199,6 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         index: usize,
         input_event: &InputEvent,
     ) -> EventPropagation {
-        use crate::todo::Priority;
-        use crate::todo::Status;
         use crate::tui::modal::conversation_tree::layout::Fold;
         use crate::tui::modal::conversation_tree::state::TodoPending;
         let current = rows.get(index);
@@ -276,25 +274,13 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                 }
             }
             InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::Character('s'),
+                key: Key::Character(key @ ('s' | 'p')),
             }) => {
-                let status = current
-                    .and_then(|row| state.todos.read().item(&row.id).map(|item| item.status));
-                let at =
-                    status.and_then(|status| Status::ALL.iter().position(|each| *each == status));
-                if let Some(at) = at {
-                    state.todo_view.pending = Some(TodoPending::Status(at));
-                }
-            }
-            InputEvent::Keyboard(KeyPress::Plain {
-                key: Key::Character('p'),
-            }) => {
-                let priority = current
-                    .and_then(|row| state.todos.read().item(&row.id).map(|item| item.priority));
-                let at = priority
-                    .and_then(|priority| Priority::ALL.iter().position(|each| *each == priority));
-                if let Some(at) = at {
-                    state.todo_view.pending = Some(TodoPending::Priority(at));
+                let pending = current.and_then(|row| {
+                    TodoPending::for_item(state.todos.read().item(&row.id)?, *key == 's')
+                });
+                if pending.is_some() {
+                    state.todo_view.pending = pending;
                 }
             }
             InputEvent::Mouse(MouseInput {

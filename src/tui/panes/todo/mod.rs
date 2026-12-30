@@ -163,29 +163,13 @@ impl TodoComponent {
         todo: &crate::todo::TodoId,
         status: bool,
     ) {
-        use crate::todo::Priority;
-        use crate::todo::Status;
         use crate::tui::modal::conversation_tree::state::TodoPending;
         use crate::tui::modal::conversation_tree::state::TreeMode;
-        let Some((current_status, current_priority)) = state
+        let pending = state
             .todos
             .read()
             .item(todo)
-            .map(|item| (item.status, item.priority))
-        else {
-            return;
-        };
-        let pending = if status {
-            Status::ALL
-                .iter()
-                .position(|each| *each == current_status)
-                .map(TodoPending::Status)
-        } else {
-            Priority::ALL
-                .iter()
-                .position(|each| *each == current_priority)
-                .map(TodoPending::Priority)
-        };
+            .and_then(|item| TodoPending::for_item(item, status));
         let Some(pending) = pending else {
             return;
         };

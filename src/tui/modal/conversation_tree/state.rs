@@ -65,6 +65,25 @@ pub enum TodoPending {
     },
 }
 
+impl TodoPending {
+    /// The status picker, or the priority one, open on the value `item` has.
+    pub(crate) fn for_item(item: &crate::todo::Item, status: bool) -> Option<Self> {
+        use crate::todo::Priority;
+        use crate::todo::Status;
+        if status {
+            Status::ALL
+                .iter()
+                .position(|each| *each == item.status)
+                .map(Self::Status)
+        } else {
+            Priority::ALL
+                .iter()
+                .position(|each| *each == item.priority)
+                .map(Self::Priority)
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct TodoViewState {
     pub selected: Option<crate::todo::TodoId>,
