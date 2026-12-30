@@ -487,17 +487,12 @@ Explorer is used every day by its owner and by nobody else. Know this before try
 
 ## License
 
-Licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
-  <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
-
-at your option.
+Explorer is licensed under the GNU General Public License, version 3 or (at your option)
+any later version ([LICENSE](LICENSE) or <https://www.gnu.org/licenses/gpl-3.0.html>).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for
-inclusion in this work, as defined in the Apache-2.0 license, shall be dual licensed as
-above, without any additional terms or conditions.
+inclusion in this work shall be licensed under the same terms, without any additional
+terms or conditions.
 
 Two things hold other people's work: the TUI framework, `r3bl_tui`, pulled as a git
 dependency and Apache-2.0, and `themes/`, copied from Helix, where each theme keeps its own
