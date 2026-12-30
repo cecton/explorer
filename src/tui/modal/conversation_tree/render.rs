@@ -266,46 +266,68 @@ fn build_lines(
             crate::tui::widgets::text_layout::display_width(&label) + 1
         });
         let text_width = pane_width.saturating_sub(prefix_width + label_width).max(1);
-        if row_idx != selected {
-            lines.push(Line {
-                row: row_idx,
-                kind: LineKind::Head,
-                offset: 0,
-                text: crate::tui::widgets::text_layout::truncate(node.display_title(), text_width),
-            });
-            continue;
-        }
         let start = lines.len();
-        for (i, (offset, text)) in
-            crate::tui::widgets::text_layout::wrap(node.display_title(), text_width)
-                .into_iter()
-                .enumerate()
-        {
-            let kind = if i == 0 {
-                LineKind::Head
-            } else {
-                LineKind::TitleRest
-            };
-            lines.push(Line {
-                row: row_idx,
-                kind,
-                offset,
-                text: text.to_string(),
-            });
+        push_row_lines(
+            &mut lines,
+            row_idx,
+            row_idx == selected,
+            node.display_title(),
+            layout::shown_summary(node),
+            text_width,
+        );
+        if row_idx == selected {
+            selected_span = (start, lines.len());
         }
-        if let Some(summary) = layout::shown_summary(node) {
-            for (offset, text) in crate::tui::widgets::text_layout::wrap(summary, text_width) {
-                lines.push(Line {
-                    row: row_idx,
-                    kind: LineKind::Summary,
-                    offset,
-                    text: text.to_string(),
-                });
-            }
-        }
-        selected_span = (start, lines.len());
     }
     (lines, selected_span)
+}
+
+/// Pushes the lines of row `row`: its title cut to `width`, or, when it is the selected
+/// row, its title wrapped and its summary wrapped under it.
+pub(crate) fn push_row_lines(
+    lines: &mut Vec<Line>,
+    row: usize,
+    selected: bool,
+    title: &str,
+    summary: Option<&str>,
+    width: usize,
+) {
+    if !selected {
+        lines.push(Line {
+            row,
+            kind: LineKind::Head,
+            offset: 0,
+            text: crate::tui::widgets::text_layout::truncate(title, width),
+        });
+        return;
+    }
+    for (i, (offset, text)) in crate::tui::widgets::text_layout::wrap(title, width)
+        .into_iter()
+        .enumerate()
+    {
+        let kind = if i == 0 {
+            LineKind::Head
+        } else {
+            LineKind::TitleRest
+        };
+        lines.push(Line {
+            row,
+            kind,
+            offset,
+            text: text.to_string(),
+        });
+    }
+    for (offset, text) in summary
+        .map(|summary| crate::tui::widgets::text_layout::wrap(summary, width))
+        .unwrap_or_default()
+    {
+        lines.push(Line {
+            row,
+            kind: LineKind::Summary,
+            offset,
+            text: text.to_string(),
+        });
+    }
 }
 
 /// What painting the lines of one frame reads.

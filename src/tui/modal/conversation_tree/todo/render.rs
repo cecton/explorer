@@ -84,8 +84,6 @@ fn build_lines(
     Vec<crate::tui::modal::conversation_tree::render::Line>,
     (usize, usize),
 ) {
-    use crate::tui::modal::conversation_tree::render::Line;
-    use crate::tui::modal::conversation_tree::render::LineKind;
     let mut lines = Vec::with_capacity(rows.len() + 8);
     let mut span = (0, 0);
     for (index, row) in rows.iter().enumerate() {
@@ -106,42 +104,20 @@ fn build_lines(
         let width = pane_width
             .saturating_sub(reserved + usize::from(label.is_some()))
             .max(1);
-        if index != selected {
-            lines.push(Line {
-                row: index,
-                kind: LineKind::Head,
-                offset: 0,
-                text: crate::tui::widgets::text_layout::truncate(&item.title, width),
-            });
-            continue;
-        }
         let start = lines.len();
-        for (i, (offset, text)) in crate::tui::widgets::text_layout::wrap(&item.title, width)
-            .into_iter()
-            .enumerate()
-        {
-            lines.push(Line {
-                row: index,
-                kind: if i == 0 {
-                    LineKind::Head
-                } else {
-                    LineKind::TitleRest
-                },
-                offset,
-                text: text.to_string(),
-            });
+        let summary = (!item.summary.is_empty() && item.summary != item.title)
+            .then_some(item.summary.as_str());
+        crate::tui::modal::conversation_tree::render::push_row_lines(
+            &mut lines,
+            index,
+            index == selected,
+            &item.title,
+            summary,
+            width,
+        );
+        if index == selected {
+            span = (start, lines.len());
         }
-        if !item.summary.is_empty() && item.summary != item.title {
-            for (offset, text) in crate::tui::widgets::text_layout::wrap(&item.summary, width) {
-                lines.push(Line {
-                    row: index,
-                    kind: LineKind::Summary,
-                    offset,
-                    text: text.to_string(),
-                });
-            }
-        }
-        span = (start, lines.len());
     }
     (lines, span)
 }
