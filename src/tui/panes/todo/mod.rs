@@ -383,13 +383,7 @@ impl TodoComponent {
         let window = Window::Todo(id);
         let page = state.pane_manager.scroll(&window).page_size.max(1);
         let scroll = state.pane_manager.scroll(&window).offset;
-        let target = if first < scroll {
-            first
-        } else if first + rows > scroll + page {
-            (first + rows).saturating_sub(page).min(first)
-        } else {
-            scroll
-        };
+        let target = crate::tui::widgets::scrollbar::into_view(scroll, first, rows, page);
         state.pane_manager.scroll_mut(&window).scroll_to(target);
     }
 
@@ -668,13 +662,7 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for TodoCo
 
             let mut scroll = state.pane_manager.fit_scroll(&window, rows, line_count);
             if let Some((first, count)) = edit_at {
-                let target = if first < scroll {
-                    first
-                } else if first + count > scroll + rows {
-                    (first + count).saturating_sub(rows).min(first)
-                } else {
-                    scroll
-                };
+                let target = crate::tui::widgets::scrollbar::into_view(scroll, first, count, rows);
                 state.pane_manager.scroll_mut(&window).scroll_to(target);
                 scroll = state.pane_manager.scroll(&window).offset;
             }

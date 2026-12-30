@@ -521,12 +521,8 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             state.tree_view.center_selection = false;
         } else if self.shown_selection != selected_target && total_rows > 0 {
             let (start, end) = selected_span;
-            if end > scroll + total_rows {
-                scroll = end - total_rows;
-            }
-            if start < scroll {
-                scroll = start;
-            }
+            scroll =
+                crate::tui::widgets::scrollbar::into_view(scroll, start, end - start, total_rows);
             state.tree_view.scroll.offset = scroll;
             self.shown_selection = selected_target.clone();
         } else if was_at_scroll_max && total_rows > 0 {

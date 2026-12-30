@@ -72,6 +72,19 @@ impl Scroll {
     }
 }
 
+/// The offset that brings rows `first..first + len` into a view of `page` rows scrolled to
+/// `offset`, moving it as little as it takes; a span taller than the page shows its start.
+pub(crate) fn into_view(offset: usize, first: usize, len: usize, page: usize) -> usize {
+    let end = first + len;
+    if first < offset {
+        first
+    } else if end > offset + page {
+        (end - page).min(first)
+    } else {
+        offset
+    }
+}
+
 impl Scrollbar {
     #[cfg(test)]
     pub fn track(&self) -> Track {
@@ -215,6 +228,19 @@ impl Scrollbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn into_view_moves_as_little_as_it_takes() {
+        assert_eq!(into_view(10, 12, 3, 5), 10, "already shown");
+        assert_eq!(into_view(10, 4, 3, 5), 4, "above: its start on top");
+        assert_eq!(into_view(10, 14, 3, 5), 12, "below: its end at the bottom");
+        assert_eq!(
+            into_view(10, 14, 9, 5),
+            14,
+            "taller than the page: its start"
+        );
+        assert_eq!(into_view(10, 4, 9, 5), 4);
+    }
 
     fn track(rows: usize) -> Track {
         Track {
