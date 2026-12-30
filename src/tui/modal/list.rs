@@ -74,7 +74,6 @@ pub(crate) fn paint_rows(
         query,
         rows,
         selected,
-        0,
         list.origin,
         list.rows,
         list.width,

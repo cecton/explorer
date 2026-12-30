@@ -33,9 +33,7 @@ pub fn open(
 pub fn refresh(state: &mut crate::tui::state::AppState) {
     let refs = state.git_refs.as_deref().map_or(&[][..], Vec::as_slice);
     let results = run_ref_match(state.branch_picker.query.text(), refs);
-    state.branch_picker.selected = results.first().copied();
-    state.branch_picker.results = results;
-    state.branch_picker.scroll_offset = 0;
+    state.branch_picker.set_results(results);
 }
 
 /// Hands `input_event` to the branch picker, the modal in front.
@@ -81,11 +79,7 @@ fn picked_source(
     state: &crate::tui::state::AppState,
 ) -> Option<crate::tui::panes::git_log::state::LogSource> {
     use crate::tui::panes::git_log::state::LogSource;
-    let row = state
-        .branch_picker
-        .selected
-        .or_else(|| state.branch_picker.results.first().copied())?;
-    match row {
+    match state.branch_picker.picked()? {
         BranchRow::Head => Some(LogSource::Head),
         BranchRow::Ref(index) => {
             let git_ref = state.git_refs.as_ref()?.get(index)?;
@@ -156,17 +150,12 @@ pub fn render(
             }
         })
         .collect();
-    let selected = if state.branch_picker.results.is_empty() {
-        None
-    } else {
-        Some(view.selected)
-    };
     crate::tui::modal::list::paint_rows(
         PickerColors::in_overlay(&state.theme),
         painter,
         state.branch_picker.query.text(),
         &rows,
-        selected,
+        Some(view.selected),
         list,
     )
 }

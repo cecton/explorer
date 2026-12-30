@@ -169,10 +169,7 @@ pub fn handle(
 }
 
 fn picked(state: &crate::tui::state::AppState) -> Option<crate::session_daemon::SessionEntry> {
-    let index = state
-        .session_picker
-        .selected
-        .or_else(|| state.session_picker.results.first().copied())?;
+    let index = state.session_picker.picked()?;
     state.sessions.as_ref()?.get(index).cloned()
 }
 
@@ -275,17 +272,12 @@ pub fn render(
             }
         })
         .collect();
-    let selected = if state.session_picker.results.is_empty() {
-        None
-    } else {
-        Some(view.selected)
-    };
     crate::tui::modal::list::paint_rows(
         PickerColors::in_overlay(&state.theme),
         painter,
         state.session_picker.query.text(),
         &rows,
-        selected,
+        Some(view.selected),
         list,
     )
 }

@@ -698,7 +698,6 @@ mod tests {
             "",
             &rows,
             Some(0),
-            0,
             list.origin,
             list.rows,
             list.width,

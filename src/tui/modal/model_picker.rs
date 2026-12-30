@@ -94,8 +94,7 @@ pub fn handle(
         }) => {
             let picked = state
                 .model_picker
-                .selected
-                .or_else(|| state.model_picker.results.first().copied())
+                .picked()
                 .and_then(|index| state.models.specs.get(index).cloned());
             let Some(mut spec) = picked else {
                 return;
@@ -133,9 +132,8 @@ pub fn handle(
 
     if state.model_picker.query.handle_key(input_event) {
         let query = state.model_picker.query.text().to_string();
-        state.model_picker.results = run_model_match(&query, state);
-        state.model_picker.selected = state.model_picker.results.first().copied();
-        state.model_picker.scroll_offset = 0;
+        let results = run_model_match(&query, state);
+        state.model_picker.set_results(results);
         return;
     }
     if !crate::tui::modal::list::wheel_outside(state, input_event) {
@@ -220,11 +218,7 @@ pub fn render(
         rows.push(PickerRow::accented(text, state.theme.ui.error));
     }
     // The explanation is no result, so it never wears the selection bar.
-    let selected = if state.model_picker.results.is_empty() {
-        None
-    } else {
-        Some(view.selected)
-    };
+    let selected = (!state.model_picker.results.is_empty()).then_some(view.selected);
     crate::tui::modal::list::paint_rows(
         PickerColors::in_overlay(&state.theme),
         painter,

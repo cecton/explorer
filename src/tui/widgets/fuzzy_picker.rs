@@ -35,6 +35,20 @@ impl<T: Clone + PartialEq> FuzzyPickerState<T> {
         self.scroll_offset = 0;
     }
 
+    /// Takes the candidates a new query kept, and selects the best of them from the top.
+    pub fn set_results(&mut self, results: Vec<T>) {
+        self.selected = results.first().cloned();
+        self.results = results;
+        self.scroll_offset = 0;
+    }
+
+    /// What Enter acts on: the selection, or the best result when nothing is selected.
+    pub fn picked(&self) -> Option<T> {
+        self.selected
+            .clone()
+            .or_else(|| self.results.first().cloned())
+    }
+
     /// The index of the selected row among `results`: `0` when nothing is selected, or when
     /// the selection is no longer one of them.
     pub fn selected_index(&self) -> usize {
@@ -139,8 +153,8 @@ impl FuzzyPicker {
         }
     }
 
-    /// Paints `rows` from `scroll` down, `height` of them, at `origin`, each `width` cells
-    /// wide, with row `selected`, if any, wearing the selection colors.
+    /// Paints `rows`, `height` of them, at `origin`, each `width` cells wide, with row
+    /// `selected`, if any, wearing the selection colors.
     #[allow(clippy::too_many_arguments)]
     pub fn render_results(
         &mut self,
@@ -148,19 +162,17 @@ impl FuzzyPicker {
         query: &str,
         rows: &[PickerRow],
         selected: Option<usize>,
-        scroll: usize,
         origin: VPPos,
         height: usize,
         width: usize,
     ) -> RenderOpIRVec {
         let mut render_ops = RenderOpIRVec::new();
-        let count = rows.len();
         self.query.set(query);
         let mut indices = Vec::new();
 
-        for offset in 0..height {
-            let index = scroll + offset;
-            let is_selected = index < count && selected == Some(index);
+        for index in 0..height {
+            let row = rows.get(index);
+            let is_selected = row.is_some() && selected == Some(index);
             let row_bg = if is_selected {
                 colors.selected
             } else {
@@ -176,13 +188,13 @@ impl FuzzyPicker {
             crate::tui::widgets::text_row::fill_rows(
                 &mut render_ops,
                 origin,
-                offset..offset + 1,
+                index..index + 1,
                 width,
                 row_fg.on(row_bg),
             );
 
-            if index >= count {
-                if count == 0 && offset == 0 {
+            let Some(PickerRow { text, accent }) = row else {
+                if rows.is_empty() && index == 0 {
                     let msg = crate::tui::widgets::text_layout::truncate("No results", width);
                     let pad = width.saturating_sub(msg.len()) / 2;
                     // The blank fill above moved the cursor to the row's end.
@@ -194,11 +206,10 @@ impl FuzzyPicker {
                     );
                 }
                 continue;
-            }
+            };
 
             render_ops +=
-                RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(offset as u16));
-            let PickerRow { text, accent } = &rows[index];
+                RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(index as u16));
             // A row longer than the list is cut at its edge: a long path would otherwise
             // paint over the frame and past the box.
             let text = &crate::tui::widgets::text_layout::truncate(text, width);

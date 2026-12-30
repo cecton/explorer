@@ -68,9 +68,8 @@ pub fn handle(state: &mut crate::tui::state::AppState, input_event: &InputEvent)
 
 fn refilter(state: &mut crate::tui::state::AppState) {
     let query = state.theme_picker.query.text().to_string();
-    state.theme_picker.results = run_theme_name_match(&query, state.theme_picker_light);
-    state.theme_picker.selected = state.theme_picker.results.first().cloned();
-    state.theme_picker.scroll_offset = 0;
+    let results = run_theme_name_match(&query, state.theme_picker_light);
+    state.theme_picker.set_results(results);
     preview_selected_theme(state);
 }
 
