@@ -68,26 +68,17 @@ pub struct GitLogPaneComponent {
     ref_spans: Vec<crate::tui::panes::git_log::list::RefSpan>,
     /// The pane rows of the help page and the actions they run.
     help_rows: Vec<(usize, crate::tui::panes::git_log::actions::LogAction)>,
-    /// Where the body was painted, over how many rows and columns, and how far it was
-    /// scrolled: a drag there selects its text, and a click needs all of it to map back.
-    /// `body_side` is the padding left of the body and right of its scrollbar; the block
-    /// above it spans the whole pane.
+    /// Where the body was painted and over how many rows: the wheel scrolls it there and
+    /// its scrollbar covers them. `body_side` is the padding left of the body and right of
+    /// its scrollbar; the block above it spans the whole pane.
     body_origin_row: usize,
     body_rows: usize,
     body_side: usize,
-    body_width: usize,
-    body_scroll: usize,
-    /// The drag over the body in progress.
-    drag: Option<BodyDrag>,
-}
-
-/// One drag over a commit's body: where it began, where it is, and the commit it began in,
-/// since its points are byte offsets into that commit's body and nothing else.
-#[derive(Clone, Copy, Debug)]
-struct BodyDrag {
-    commit: [u8; 20],
-    anchor: usize,
-    cursor: usize,
+    /// The description's mouse geometry and its drag in progress.
+    view: crate::tui::panes::markdown_view::MarkdownView,
+    /// The commit whose body the last frame showed: a drag begun in it ends once the
+    /// selection names another, since its offsets are that body's bytes.
+    body_commit: Option<[u8; 20]>,
 }
 
 impl GitLogPaneComponent {
@@ -108,9 +99,8 @@ impl GitLogPaneComponent {
             body_origin_row: 0,
             body_rows: 0,
             body_side: 0,
-            body_width: 0,
-            body_scroll: 0,
-            drag: None,
+            view: crate::tui::panes::markdown_view::MarkdownView::default(),
+            body_commit: None,
         }
     }
 
@@ -260,8 +250,8 @@ impl GitLogPaneComponent {
 
     /// Drops the body drag in progress, when this pane stops showing the log it began in.
     pub(crate) fn cancel_drag(&mut self, state: &mut crate::tui::state::AppState) {
-        if self.drag.take().is_some() {
-            state.text_selection = None;
+        if self.view.dragging() {
+            self.view.cancel(&mut state.text_selection);
             state.drag.active = false;
         }
     }
@@ -327,106 +317,64 @@ impl GitLogPaneComponent {
         row >= self.body_origin_row && row < self.body_origin_row + self.body_rows
     }
 
-    /// Whether pane row `row` and column `col` are on the body of the selected commit.
-    fn on_body(&self, row: usize, col: usize) -> bool {
-        self.on_body_rows(row) && col >= self.body_side && col < self.body_side + self.body_width
+    /// The selected commit of a log window and its body, once its header has loaded.
+    pub(crate) fn selected_body(
+        state: &crate::tui::state::AppState,
+        window_id: usize,
+    ) -> Option<([u8; 20], String)> {
+        let id = state
+            .git_logs
+            .get(&window_id)
+            .and_then(crate::tui::panes::git_log::list::selected_commit)?;
+        let header = crate::tui::panes::git_log::header::header_of(state, id)?;
+        Some((id, crate::git::message::split_message(&header.message).body))
     }
 
-    /// The byte offset in the selected commit's body under pane row `row` and column `col`.
-    fn body_offset(
-        &self,
-        win: &crate::tui::panes::git_log::state::GitLogWindowState,
-        row: usize,
-        col: usize,
-    ) -> Option<usize> {
-        let lines = win.body_cache.as_ref()?.lines.as_slice();
-        let index = self.body_scroll + row.checked_sub(self.body_origin_row)?;
-        let line = lines.get(index)?;
-        crate::tui::widgets::markdown::offset_at(&line.spans, col.checked_sub(self.body_side)?)
-    }
-
-    /// The body text a drag covers, and the offsets it spans.
-    fn selected_text(&self, state: &crate::tui::state::AppState) -> Option<String> {
-        use crate::tui::state::CommitLoad;
-        let drag = self.drag?;
-        let (lo, hi) = (drag.anchor.min(drag.cursor), drag.anchor.max(drag.cursor));
-        if lo == hi {
-            return None;
-        }
-        let body = state
-            .commit_headers
-            .get(drag.commit)
-            .and_then(|load| match load {
-                CommitLoad::Ready(header) => {
-                    Some(crate::git::message::split_message(&header.message).body)
-                }
-                _ => None,
-            })?;
-        body.get(lo..hi)
-            .filter(|selected| !selected.is_empty())
-            .map(str::to_string)
-    }
-
-    /// Takes a mouse event while a body drag is open: it extends the drag on each move and
-    /// copies what it covers when the button comes up.
-    fn drag_event(
+    /// Takes a mouse event for the description: a press on a word starts a drag, which
+    /// extends on each move and copies what it covers when the button comes up.
+    fn body_mouse(
         &mut self,
         state: &mut crate::tui::state::AppState,
         window_id: usize,
         mouse: &MouseInput,
     ) -> bool {
-        let Some(drag) = self.drag else {
-            return false;
+        use crate::tui::pane_manager::Window;
+        let body = Self::selected_body(state, window_id);
+        let cache = state
+            .git_logs
+            .get(&window_id)
+            .and_then(|win| Some((win.body_cache.as_ref()?, win.detail.offset)));
+        let (Some((commit, body)), Some((cache, scroll))) = (body, cache) else {
+            let dragging = self.view.dragging();
+            self.cancel_drag(state);
+            return dragging;
         };
-        // A drag that leaves the pane keeps selecting: both coordinates are clamped into the
-        // body below, so the pointer is moved into pane coordinates rather than refused.
-        let row = mouse
-            .pos
-            .row_index
-            .as_usize()
-            .saturating_sub(self.content_origin_row);
-        let col = mouse
-            .pos
-            .col_index
-            .as_usize()
-            .saturating_sub(self.content_origin_col);
-        match mouse.kind {
-            MouseInputKind::MouseDrag(Button::Left) => {
-                let Some(win) = state.git_logs.get(&window_id) else {
-                    return true;
-                };
-                let row = row.clamp(
-                    self.body_origin_row,
-                    self.body_origin_row + self.body_rows.saturating_sub(1),
-                );
-                let col = col.clamp(
-                    self.body_side,
-                    self.body_side + self.body_width.saturating_sub(1),
-                );
-                if let Some(offset) = self.body_offset(win, row, col) {
-                    self.drag = Some(BodyDrag {
-                        cursor: offset,
-                        ..drag
-                    });
-                }
-                true
-            }
-            MouseInputKind::MouseUp(Button::Left) => {
-                if let Some(text) = self.selected_text(state) {
-                    crate::util::clipboard::copy(text);
-                }
-                self.drag = None;
-                state.drag.active = false;
-                let _ = window_id;
-                true
-            }
-            // The drag holds the mouse until the button comes up. A wheel in between is
-            // none of its business, and a scroll would move the description the open
-            // selection is read against, so it is swallowed here.
-            MouseInputKind::ScrollUp | MouseInputKind::ScrollDown => true,
-            _ => false,
+        let source = crate::tui::panes::markdown_view::Source {
+            window: Window::GitLog(window_id),
+            lines: &cache.lines,
+            text: &body,
+            scroll,
+            revision: revision_of(commit),
+        };
+        let outcome = self
+            .view
+            .mouse(&mut state.text_selection, &source, mouse, None);
+        if outcome.taken {
+            state.drag.active = self.view.dragging();
         }
+        if let Some(copied) = outcome.copied {
+            crate::util::clipboard::copy(copied);
+        }
+        outcome.taken
     }
+}
+
+/// A body's offsets are its commit's bytes: a drag begun in one commit is stale in another.
+fn revision_of(commit: [u8; 20]) -> u64 {
+    commit
+        .iter()
+        .take(8)
+        .fold(0, |revision, byte| revision << 8 | u64::from(*byte))
 }
 
 impl GitLogPaneComponent {
@@ -525,16 +473,6 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for GitLog
         has_focus: &mut HasFocus,
     ) -> CommonResult {
         self.render_pane(global_data, current_box, surface_bounds, has_focus)
-    }
-}
-
-impl GitLogPaneComponent {
-    /// The byte range of the body the drag in progress covers, when it is still over the
-    /// commit on screen: its offsets name that body's bytes and no other's.
-    fn selection_range(&self, selected: Option<[u8; 20]>) -> Option<(usize, usize)> {
-        let drag = self.drag?;
-        (selected == Some(drag.commit))
-            .then(|| (drag.anchor.min(drag.cursor), drag.anchor.max(drag.cursor)))
     }
 }
 
@@ -1065,7 +1003,7 @@ mod tests {
                 &mut has_focus,
             )
             .unwrap();
-        assert!(component.drag.is_none(), "the drag ended with the button");
+        assert!(!component.view.dragging(), "the drag ended with the button");
     }
 
     /// The list is clicked in the same frame as everything else: a row of it under the
@@ -1140,6 +1078,7 @@ mod tests {
     /// not start a drag.
     #[tokio::test]
     async fn the_description_is_padded_under_its_header() {
+        use crate::tui::selection::SelPoint;
         let (mut global, mut component, origin) = long_body_frame(false).await;
         assert_eq!(
             component.body_origin_row,
@@ -1147,7 +1086,6 @@ mod tests {
             "a gap under the block"
         );
         assert_eq!(component.body_side, 2);
-        assert_eq!(component.body_width, 60 - 2 * 2 - 1);
         let mut has_focus = HasFocus::default();
         let press = |col: u16| {
             InputEvent::Mouse(MouseInput {
@@ -1160,15 +1098,50 @@ mod tests {
         component
             .handle_event(&mut global, in_padding, &mut has_focus)
             .unwrap();
-        assert!(component.drag.is_none(), "the padding starts no drag");
+        assert!(!component.view.dragging(), "the padding starts no drag");
         component
             .handle_event(&mut global, on_text, &mut has_focus)
             .unwrap();
         assert_eq!(
-            component.drag.map(|drag| drag.anchor),
-            Some(5),
-            "the drag starts on the sixth byte of the body"
+            global.state.text_selection.map(|selection| selection.start),
+            Some(SelPoint::Markdown { offset: 5 }),
+            "the drag starts on the word at the sixth byte of the body"
         );
+    }
+
+    /// A drag over the description selects whole words and copies their source.
+    #[tokio::test]
+    async fn a_body_drag_copies_the_words_it_covers() {
+        let (mut global, mut component, origin) = long_body_frame(false).await;
+        let mut has_focus = HasFocus::default();
+        let body_row = origin.1 + component.body_origin_row as u16;
+        let mut send = |kind, col: u16| {
+            component
+                .handle_event(
+                    &mut global,
+                    InputEvent::Mouse(MouseInput {
+                        pos: vp_col(origin.0 + 2 + col) + vp_row(body_row),
+                        kind,
+                        maybe_modifier_keys: None,
+                    }),
+                    &mut has_focus,
+                )
+                .unwrap();
+            global
+                .state
+                .text_selection
+                .as_ref()
+                .and_then(|selection| crate::tui::selection::text_of(&global.state, selection))
+        };
+        send(MouseInputKind::MouseDown(Button::Left), 8);
+        assert_eq!(
+            send(MouseInputKind::MouseDrag(Button::Left), 11),
+            Some("of the".to_string()),
+            "the selection reads back as the words dragged over"
+        );
+        send(MouseInputKind::MouseUp(Button::Left), 11);
+        assert_eq!(crate::util::clipboard::last().as_deref(), Some("of the"));
+        assert!(!global.state.drag.active);
     }
 
     /// Renders one frame of a log whose commit has a description far longer than the pane.

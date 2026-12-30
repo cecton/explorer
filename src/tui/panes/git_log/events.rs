@@ -24,12 +24,20 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             return Ok(EventPropagation::Propagate);
         }
 
-        // A body drag holds the mouse until the button comes up.
-        if self.drag.is_some()
-            && let InputEvent::Mouse(mouse) = &input_event
-            && self.drag_event(state, window_id, mouse)
-        {
-            return Ok(EventPropagation::ConsumedRender);
+        if let InputEvent::Mouse(mouse) = &input_event {
+            // A body drag holds the mouse until the button comes up. A wheel in between
+            // would move the description the open selection is read against.
+            if self.view.dragging()
+                && matches!(
+                    mouse.kind,
+                    MouseInputKind::ScrollUp | MouseInputKind::ScrollDown
+                )
+            {
+                return Ok(EventPropagation::Consumed);
+            }
+            if self.body_mouse(state, window_id, mouse) {
+                return Ok(EventPropagation::ConsumedRender);
+            }
         }
 
         let AppState {
@@ -275,18 +283,6 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     copied_ref = Some((row - self.block_origin_row, ref_run, name));
                 } else if let Some(kind) = self.field_at(row) {
                     copied = Some((row - self.block_origin_row, kind));
-                }
-                if self.on_body(row, col)
-                    && let Some(id) = crate::tui::panes::git_log::list::selected_commit(win)
-                    && let Some(offset) = self.body_offset(win, row, col)
-                {
-                    self.drag = Some(crate::tui::panes::git_log::BodyDrag {
-                        commit: id,
-                        anchor: offset,
-                        cursor: offset,
-                    });
-                    state.drag.active = true;
-                    return Ok(EventPropagation::ConsumedRender);
                 }
                 if row < self.list_rows {
                     let scroll = pane_manager.scroll(&Window::GitLog(window_id)).offset;

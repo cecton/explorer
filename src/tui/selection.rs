@@ -184,6 +184,16 @@ pub(crate) fn text_of(
             crate::tui::document::slice_of(&report.markdown, lo, hi)
         }),
         (
+            Window::GitLog(id),
+            SelPoint::Markdown { offset: start },
+            SelPoint::Markdown { offset: end },
+        ) => crate::tui::panes::git_log::GitLogPaneComponent::selected_body(state, id).and_then(
+            |(_, body)| {
+                let (lo, hi) = ordered(start, end);
+                crate::tui::document::slice_of(&body, lo, hi)
+            },
+        ),
+        (
             Window::Discussion(id),
             SelPoint::Discussion {
                 part,

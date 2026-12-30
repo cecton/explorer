@@ -33,8 +33,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
             self.body_origin_row = 0;
             self.body_rows = 0;
             self.body_side = 0;
-            self.body_width = 0;
-            self.body_scroll = 0;
+            self.view.set_geometry(origin, 0, 0);
 
             let (list_rows, detail_rows) =
                 crate::tui::panes::git_log::layout::split_rows(total_rows);
@@ -110,13 +109,10 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 .and_then(crate::tui::panes::git_log::list::selected_commit);
             // A drag began in one commit's body: once the selection is on another, its
             // offsets name bytes that are not on screen, and it would keep taking the mouse.
-            if self
-                .drag
-                .is_some_and(|drag| selected_id != Some(drag.commit))
-            {
-                self.drag = None;
-                state.drag.active = false;
+            if self.body_commit != selected_id {
+                self.cancel_drag(state);
             }
+            self.body_commit = selected_id;
             // The same goes for a copy flash: the mark of a copy must never sit on a value
             // nothing was copied from, so it goes when the selection names another commit.
             if let Some(win) = state.git_logs.get_mut(&window_id)
@@ -283,7 +279,21 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                 };
                 self.help_rows = help_rows;
                 if !help {
-                    let selection = self.selection_range(selected_id);
+                    let selection = match (selected_id, message.as_ref()) {
+                        (Some(id), Some(message)) => {
+                            crate::tui::panes::markdown_view::MarkdownView::selected(
+                                &state.text_selection,
+                                &crate::tui::panes::markdown_view::Source {
+                                    window,
+                                    lines: body_lines,
+                                    text: &message.body,
+                                    scroll: detail_scroll,
+                                    revision: crate::tui::panes::git_log::revision_of(id),
+                                },
+                            )
+                        }
+                        _ => None,
+                    };
                     let detail = crate::tui::panes::git_log::header::Detail {
                         first_row: list_rows,
                         pane_width,
@@ -300,7 +310,7 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                         error: header_error.as_deref(),
                         copied,
                         scroll: detail_scroll,
-                        selection: selection.as_ref(),
+                        selection,
                     };
                     let painted = crate::tui::panes::git_log::header::paint_detail(
                         &mut render_ops,
@@ -316,8 +326,11 @@ impl crate::tui::panes::git_log::GitLogPaneComponent {
                     self.body_origin_row = painted.body_row;
                     self.body_rows = painted.body_rows;
                     self.body_side = side;
-                    self.body_width = body_width;
-                    self.body_scroll = detail_scroll;
+                    self.view.set_geometry(
+                        origin + vp_height(painted.body_row as u16) + vp_width(side as u16),
+                        painted.body_rows,
+                        body_width,
+                    );
                 }
             }
             if let Some(win) = state.git_logs.get_mut(&window_id) {

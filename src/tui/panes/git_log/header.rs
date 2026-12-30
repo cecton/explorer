@@ -86,7 +86,7 @@ pub(crate) struct Detail<'a> {
     pub(crate) copied: Option<crate::tui::panes::git_log::state::CopyFlash>,
     pub(crate) scroll: usize,
     /// The byte range of the body a drag covers, if one is in progress.
-    pub(crate) selection: Option<&'a (usize, usize)>,
+    pub(crate) selection: Option<(usize, usize)>,
 }
 
 /// What a frame painted in the detail area: where the block and the body landed, how many
@@ -153,30 +153,22 @@ pub(crate) fn paint_detail(
     let body_row = row + detail.gap;
     // Whatever the block left of the area, up to the rows the body has.
     let body_rows = (detail.first_row + detail.rows).saturating_sub(body_row);
-    let marks = match detail.selection {
-        Some(range) => crate::tui::widgets::markdown::Marks {
-            ranges: std::slice::from_ref(range),
-            bg: theme.ui.selection,
-            keep_fg: false,
+    crate::tui::panes::markdown_view::paint(
+        render_ops,
+        &crate::tui::panes::markdown_view::Paint {
+            origin: origin + vp_height(body_row as u16) + vp_width(detail.body_side as u16),
+            rows: body_rows,
+            width: detail.body_width,
+            scroll: detail.scroll,
+            lines: detail.body,
+            fg: theme.ui.text,
+            bg,
+            selection: detail.selection,
+            selection_bg: theme.ui.selection,
+            highlights: &[],
+            highlight_bg: theme.ui.selection,
         },
-        None => crate::tui::widgets::markdown::Marks::none(bg),
-    };
-    let body_origin = origin + vp_width(detail.body_side as u16);
-    for row_offset in 0..body_rows {
-        let line = detail.body.get(detail.scroll + row_offset);
-        crate::tui::widgets::markdown::paint_row(
-            render_ops,
-            body_origin,
-            body_row + row_offset,
-            line.map_or(&[][..], |line| &line.spans),
-            &crate::tui::widgets::markdown::RowColors {
-                fg: theme.ui.text,
-                bg: line.and_then(|line| line.bg).unwrap_or(bg),
-            },
-            &marks,
-            detail.body_width,
-        );
-    }
+    );
     // Without a header there is no description to scroll, so no scrollbar and no hit area.
     let scrollable = detail.header.is_some() && detail.message.is_some();
     Painted {
