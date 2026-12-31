@@ -33,6 +33,27 @@ pub(crate) fn truncate(text: &str, width: usize) -> String {
     out
 }
 
+/// `path` cut to `width` columns from the left, as git cuts it: the end of a path names
+/// the file, the start only the directories it is in.
+pub(crate) fn fit_path(path: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    if display_width(path) <= width {
+        return path.to_string();
+    }
+    let ellipsis = if width > 3 { "..." } else { "" };
+    let mut kept = String::new();
+    let mut used = display_width(ellipsis);
+    for grapheme in path.graphemes(true).rev() {
+        let w = display_width(grapheme);
+        if used + w > width {
+            break;
+        }
+        kept.insert_str(0, grapheme);
+        used += w;
+    }
+    format!("{ellipsis}{kept}")
+}
+
 /// The byte offset where the run of whole graphemes of `text` starting at byte `start` ends
 /// once it fills `width` display columns. A grapheme wider than `width` is taken alone, so
 /// a row always moves forward.
@@ -296,5 +317,12 @@ mod tests {
         assert_eq!(truncate("日本語", 0), "");
         assert_eq!(truncate("\r\n", 1), "");
         assert_eq!(truncate("a\r\nb", 2), "a");
+    }
+
+    #[test]
+    fn a_path_is_cut_on_grapheme_boundaries() {
+        // The accent is a second char of its grapheme: cut between them, it would start
+        // the path's end with a lone combining mark.
+        assert_eq!(fit_path("cafe\u{301}.rs", 6), "....rs");
     }
 }

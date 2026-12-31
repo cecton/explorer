@@ -1,20 +1,15 @@
 //! The view of one diff, apart from the window that shows it: the list of rows the files
-//! and their folds make, the stat block, and the painting of that list, wrapped to the
-//! pane. It knows nothing of the app's state, so any diff can be shown through it.
+//! and their folds make, and the painting of that list, wrapped to the pane. It knows
+//! nothing of the app's state, so any diff can be shown through it.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
-
-const MIN_BAR_WIDTH: usize = 10;
 
 const LINE_INDENT: usize = 1;
 const HEADER_INDENT: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DiffRow {
-    Stat(usize),
-    Total,
-    Blank,
     Header(usize),
     Line(usize),
 }
@@ -40,11 +35,6 @@ pub(crate) fn diff_rows(
     collapsed: &std::collections::HashSet<usize>,
 ) -> Vec<DiffRow> {
     let mut rows = Vec::new();
-    if !files.is_empty() {
-        rows.extend((0..files.len()).map(DiffRow::Stat));
-        rows.push(DiffRow::Total);
-        rows.push(DiffRow::Blank);
-    }
     let mut next = 0;
     for (index, file) in files.iter().enumerate() {
         rows.extend((next..file.lines.start).map(DiffRow::Line));
@@ -70,24 +60,15 @@ pub(crate) fn default_collapsed(
         .collect()
 }
 
+/// The file whose header is at or above row `at`, the one the fold keys act on.
 pub(crate) fn file_at(rows: &[DiffRow], at: usize) -> Option<usize> {
-    for row in rows.iter().take(at.saturating_add(1)).rev() {
-        match row {
-            DiffRow::Header(file) => return Some(*file),
-            DiffRow::Line(_) => {}
-            DiffRow::Stat(_) | DiffRow::Total | DiffRow::Blank => return None,
-        }
-    }
-    None
-}
-
-/// The file the fold keys act on at row `at`: the file of a stat row, since it is shown
-/// with its fold marker, else the file whose header is at or above the row.
-pub(crate) fn fold_target(rows: &[DiffRow], at: usize) -> Option<usize> {
-    match rows.get(at) {
-        Some(DiffRow::Stat(file)) => Some(*file),
-        _ => file_at(rows, at),
-    }
+    rows.iter()
+        .take(at.saturating_add(1))
+        .rev()
+        .find_map(|row| match row {
+            DiffRow::Header(file) => Some(*file),
+            DiffRow::Line(_) => None,
+        })
 }
 
 /// How far the window scrolls: as far as any content would, and at least until the last
@@ -105,11 +86,10 @@ pub(crate) fn line_at(
     files: &[crate::git::diff::DiffFile],
     at: usize,
 ) -> Option<usize> {
-    match rows.get(at)? {
-        DiffRow::Line(line) => Some(*line),
-        DiffRow::Header(file) => Some(files[*file].lines.start),
-        DiffRow::Stat(_) | DiffRow::Total | DiffRow::Blank => None,
-    }
+    rows.get(at).map(|row| match row {
+        DiffRow::Line(line) => *line,
+        DiffRow::Header(file) => files[*file].lines.start,
+    })
 }
 
 /// The matches of a search in a diff: `(line, start, end)` per diff line, the byte range
@@ -170,8 +150,7 @@ pub(crate) struct PaintedDiff {
     pub hits: Vec<DiffRow>,
 }
 
-/// A line, header or total longer than the pane wraps, and its continuation rows are
-/// indented.
+/// A line or header longer than the pane wraps, and its continuation rows are indented.
 pub(crate) fn paint_diff(
     render_ops: &mut RenderOpIRVec,
     theme: &crate::tui::theme::HelixTheme,
@@ -186,7 +165,6 @@ pub(crate) fn paint_diff(
     let bg_style = theme.ui.text.on(bg);
     let current_bg_style = theme.ui.text.on(theme.ui.selection);
     let current_file = file_at(view.rows, scroll);
-    let layout = StatLayout::new(view.files, pane_width);
     let mut painted = 0;
     let mut cut = false;
     let mut row = 0;
@@ -195,11 +173,7 @@ pub(crate) fn paint_diff(
         let Some(shown) = view.rows.get(index) else {
             break;
         };
-        let current = match *shown {
-            DiffRow::Header(file) => current_file == Some(file),
-            DiffRow::Stat(_) => index == scroll,
-            DiffRow::Line(_) | DiffRow::Total | DiffRow::Blank => false,
-        };
+        let current = current_file.map(DiffRow::Header) == Some(*shown);
         let screen_rows: Vec<Vec<(String, TuiStyle)>> = match *shown {
             DiffRow::Line(line) => line_rows(view, line, pane_width, theme),
             DiffRow::Header(file) => wrap_runs(
@@ -211,16 +185,6 @@ pub(crate) fn paint_diff(
                 ),
                 pane_width,
             ),
-            DiffRow::Stat(file) => {
-                vec![layout.runs(
-                    &view.files[file],
-                    view.collapsed.contains(&file),
-                    current,
-                    theme,
-                )]
-            }
-            DiffRow::Total => wrap_runs(&[(total_text(view.files), bg_style)], pane_width),
-            DiffRow::Blank => vec![Vec::new()],
         };
         let row_bg = if current { current_bg_style } else { bg_style };
         for runs in screen_rows {
@@ -349,7 +313,7 @@ fn header_runs(
     runs
 }
 
-/// The rows `runs` fill: wrapped as one string, so a long header or total takes more rows
+/// The rows `runs` fill: wrapped as one string, so a long header takes more rows
 /// instead of pushing its counts off the edge, each cut keeping its runs' styles.
 fn wrap_runs(runs: &[(String, TuiStyle)], pane_width: usize) -> Vec<Vec<(String, TuiStyle)>> {
     let text: String = runs.iter().map(|(text, _)| text.as_str()).collect();
@@ -371,15 +335,20 @@ fn wrap_runs(runs: &[(String, TuiStyle)], pane_width: usize) -> Vec<Vec<(String,
         .collect()
 }
 
-/// The `N files changed, X insertions(+), Y deletions(-)` line under the stat rows, with
-/// git's wording: a part with nothing to count is left out.
-fn total_text(files: &[crate::git::diff::DiffFile]) -> String {
+pub(crate) fn total_counts(files: &[crate::git::diff::DiffFile]) -> (usize, usize) {
+    files.iter().fold((0, 0), |(added, removed), file| {
+        (added + file.added, removed + file.removed)
+    })
+}
+
+/// `N files changed, X insertions(+), Y deletions(-)`, with git's wording: a part with
+/// nothing to count is left out.
+pub(crate) fn total_text(files: &[crate::git::diff::DiffFile]) -> String {
     let plural = |count: usize, one: &str, many: &str| {
         format!("{count} {}", if count == 1 { one } else { many })
     };
-    let added: usize = files.iter().map(|file| file.added).sum();
-    let removed: usize = files.iter().map(|file| file.removed).sum();
-    let mut text = format!(" {} changed", plural(files.len(), "file", "files"));
+    let (added, removed) = total_counts(files);
+    let mut text = format!("{} changed", plural(files.len(), "file", "files"));
     if added > 0 {
         text.push_str(&format!(
             ", {}(+)",
@@ -393,143 +362,6 @@ fn total_text(files: &[crate::git::diff::DiffFile]) -> String {
         ));
     }
     text
-}
-
-/// The columns of the stat rows, shared by all of them so their bars line up.
-struct StatLayout {
-    name_width: usize,
-    count_width: usize,
-    bar_width: usize,
-    most_changed: usize,
-}
-
-impl StatLayout {
-    const FIXED: usize = 2 + 3 + 1;
-
-    fn new(files: &[crate::git::diff::DiffFile], pane_width: usize) -> Self {
-        use crate::tui::widgets::text_layout::display_width;
-        let most_changed = files
-            .iter()
-            .filter(|file| !file.binary)
-            .map(|file| file.added + file.removed)
-            .max()
-            .unwrap_or(0);
-        let mut count_width = most_changed.to_string().len();
-        if files.iter().any(|file| file.binary) {
-            count_width = count_width.max("bin".len());
-        }
-        let room = pane_width.saturating_sub(Self::FIXED + count_width);
-        let longest = files
-            .iter()
-            .map(|file| display_width(&file.path))
-            .max()
-            .unwrap_or(0);
-        let name_width = longest.min(room.saturating_sub(MIN_BAR_WIDTH).max(room / 2));
-        Self {
-            name_width,
-            count_width,
-            bar_width: room - name_width,
-            most_changed,
-        }
-    }
-
-    /// Scaled down as git does when the largest change outgrows the bar, so a change never
-    /// shows as nothing.
-    fn scaled(&self, count: usize) -> usize {
-        if self.most_changed <= self.bar_width || count == 0 {
-            count
-        } else {
-            1 + count * self.bar_width.saturating_sub(1) / self.most_changed
-        }
-    }
-
-    /// The `+` and `-` bars split one scaled total, as git splits it, so both together never
-    /// take more columns than the bar has.
-    fn bars(&self, added: usize, removed: usize) -> (usize, usize) {
-        let mut total = self.scaled(added + removed);
-        if added > 0 && removed > 0 {
-            total = total.max(2);
-        }
-        // Both signs want a column each, but a bar of one has only one: the larger change
-        // gets it.
-        total = total.min(self.bar_width);
-        let smaller = |count| self.scaled(count).min(total.saturating_sub(1));
-        if added < removed {
-            let plus = smaller(added);
-            (plus, total - plus)
-        } else {
-            let minus = smaller(removed);
-            (total - minus, minus)
-        }
-    }
-
-    /// `current`: the row is on top, where Enter opens its file.
-    fn runs(
-        &self,
-        file: &crate::git::diff::DiffFile,
-        folded: bool,
-        current: bool,
-        theme: &crate::tui::theme::HelixTheme,
-    ) -> Vec<(String, TuiStyle)> {
-        use crate::git::diff::DiffKind;
-        let readable = |color| readable_on(theme, current, color);
-        let text = readable(theme.ui.text);
-        let name = fit_path(&file.path, self.name_width);
-        let pad = self
-            .name_width
-            .saturating_sub(crate::tui::widgets::text_layout::display_width(&name));
-        let count = if file.binary {
-            "bin".to_string()
-        } else {
-            (file.added + file.removed).to_string()
-        };
-        let mut runs = vec![
-            (format!("{} ", fold_marker(folded)), text),
-            (name, readable(kind_color(DiffKind::FileHeader, theme))),
-            (
-                format!(
-                    "{} | {count:>width$} ",
-                    " ".repeat(pad),
-                    width = self.count_width
-                ),
-                text,
-            ),
-        ];
-        if !file.binary {
-            let (plus, minus) = self.bars(file.added, file.removed);
-            runs.push((
-                "+".repeat(plus),
-                readable(theme.color_for_scope("diff.plus")),
-            ));
-            runs.push((
-                "-".repeat(minus),
-                readable(theme.color_for_scope("diff.minus")),
-            ));
-        }
-        runs
-    }
-}
-
-/// `path` cut to `width` columns from the left, as git cuts it: the end of a path names
-/// the file, the start only the directories it is in.
-fn fit_path(path: &str, width: usize) -> String {
-    use crate::tui::widgets::text_layout::display_width;
-    use unicode_segmentation::UnicodeSegmentation;
-    if display_width(path) <= width {
-        return path.to_string();
-    }
-    let ellipsis = if width > 3 { "..." } else { "" };
-    let mut kept = String::new();
-    let mut used = display_width(ellipsis);
-    for grapheme in path.graphemes(true).rev() {
-        let w = display_width(grapheme);
-        if used + w > width {
-            break;
-        }
-        kept.insert_str(0, grapheme);
-        used += w;
-    }
-    format!("{ellipsis}{kept}")
 }
 
 /// The runs one wrapped row is painted as: `base`, cut where a styled span begins and ends,
@@ -973,14 +805,7 @@ mod tests {
         let changes = three_files();
         let collapsed = std::collections::HashSet::from([1]);
         let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
-        let mut expected = vec![
-            DiffRow::Stat(0),
-            DiffRow::Stat(1),
-            DiffRow::Stat(2),
-            DiffRow::Total,
-            DiffRow::Blank,
-            DiffRow::Header(0),
-        ];
+        let mut expected = vec![DiffRow::Header(0)];
         expected.extend((1..7).map(DiffRow::Line));
         expected.push(DiffRow::Header(1));
         expected.push(DiffRow::Header(2));
@@ -988,116 +813,24 @@ mod tests {
         assert_eq!(rows, expected);
         assert_eq!(
             diff_rows(changes.lines.len(), &changes.files, &Default::default()).len(),
-            5 + 19,
+            19,
             "open, every line but the `diff --git` ones is a row under its header"
         );
     }
 
     #[test]
-    fn the_total_row_counts_as_git_does() {
+    fn the_total_counts_as_git_does() {
         let changes = three_files();
         assert_eq!(
             total_text(&changes.files),
-            " 3 files changed, 3 insertions(+), 3 deletions(-)"
+            "3 files changed, 3 insertions(+), 3 deletions(-)"
         );
         assert_eq!(
             total_text(&changes.files[..1]),
-            " 1 file changed, 1 insertion(+), 1 deletion(-)"
+            "1 file changed, 1 insertion(+), 1 deletion(-)"
         );
         let added = commit_changes(&[("n", None, Some("x\n"))]);
-        assert_eq!(total_text(&added.files), " 1 file changed, 1 insertion(+)");
-    }
-
-    #[test]
-    fn a_stat_row_fits_the_pane() {
-        use crate::git::diff::DiffFile;
-        use crate::git::diff::FileStatus;
-        use crate::tui::widgets::text_layout::display_width;
-        let theme = theme();
-        let files = [
-            DiffFile {
-                path: "a/very/long/directory/name/that/goes/on/file.rs".to_string(),
-                status: FileStatus::Modified,
-                lines: 0..1,
-                added: 300,
-                removed: 100,
-                binary: false,
-            },
-            DiffFile {
-                path: "b.rs".to_string(),
-                status: FileStatus::Modified,
-                lines: 1..2,
-                added: 0,
-                removed: 1,
-                binary: false,
-            },
-        ];
-        let layout = StatLayout::new(&files, 40);
-        for file in &files {
-            let runs = layout.runs(file, false, false, &theme);
-            let width: usize = runs.iter().map(|(text, _)| display_width(text)).sum();
-            assert!(width <= 40, "{runs:?}");
-        }
-        let long = layout.runs(&files[0], false, false, &theme);
-        assert!(
-            long[1].0.starts_with("...") && long[1].0.ends_with("file.rs"),
-            "{long:?}"
-        );
-        let short = layout.runs(&files[1], false, false, &theme);
-        assert_eq!(short.last().map(|(bar, _)| bar.as_str()), Some("-"));
-    }
-
-    /// The `+` and `-` bars of a file split one scaled total, so a file at the top of the
-    /// scale fills the bar and no more, and a part that changed never shows as nothing.
-    #[test]
-    fn the_bars_of_a_file_fill_no_more_than_the_bar() {
-        let layout = StatLayout {
-            name_width: 1,
-            count_width: 2,
-            bar_width: 10,
-            most_changed: 12,
-        };
-        for added in 0..=12 {
-            for removed in 0..=12 - added {
-                let (plus, minus) = layout.bars(added, removed);
-                assert!(plus + minus <= 10, "{added} {removed}: {plus} {minus}");
-                assert_eq!(plus > 0, added > 0, "{added} {removed}: {plus} {minus}");
-                assert_eq!(minus > 0, removed > 0, "{added} {removed}: {plus} {minus}");
-            }
-        }
-        assert_eq!(layout.bars(4, 8), (4, 6));
-    }
-
-    #[test]
-    fn a_bar_too_narrow_for_both_signs_gives_the_column_to_the_larger() {
-        let layout = StatLayout {
-            name_width: 1,
-            count_width: 2,
-            bar_width: 1,
-            most_changed: 12,
-        };
-        assert_eq!(layout.bars(1, 5), (0, 1));
-        assert_eq!(layout.bars(5, 1), (1, 0));
-        for bar_width in 0..=2 {
-            let narrow = StatLayout {
-                bar_width,
-                ..layout
-            };
-            for (added, removed) in [(1, 1), (1, 5), (5, 1), (3, 0), (0, 3)] {
-                let (plus, minus) = narrow.bars(added, removed);
-                assert!(
-                    plus + minus <= bar_width,
-                    "width {bar_width}, {added} {removed}: {plus} {minus}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_path_is_cut_on_grapheme_boundaries() {
-        // The accent is a second char of its grapheme: cut between them, it would start
-        // the path's end with a lone combining mark.
-        assert_eq!(fit_path("cafe\u{301}.rs", 6), "....rs");
+        assert_eq!(total_text(&added.files), "1 file changed, 1 insertion(+)");
     }
 
     #[test]
@@ -1119,7 +852,7 @@ mod tests {
                 rows: &rows,
                 collapsed: &collapsed,
                 search: None,
-                scroll: 5,
+                scroll: 0,
             },
         )
         .hits;
@@ -1232,50 +965,5 @@ mod tests {
             })
             .count();
         assert_eq!(filled, header_rows);
-    }
-
-    #[test]
-    fn the_stat_row_on_top_is_highlighted_across_the_pane() {
-        let theme = theme();
-        let changes = three_files();
-        let collapsed = std::collections::HashSet::from([1]);
-        let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
-        let mut ops = RenderOpIRVec::new();
-        paint_diff(
-            &mut ops,
-            &theme,
-            vp_col(0) + vp_row(0),
-            30,
-            60,
-            &DiffView {
-                lines: &changes.lines,
-                files: &changes.files,
-                rows: &rows,
-                collapsed: &collapsed,
-                search: None,
-                scroll: 1,
-            },
-        );
-        let selected: Vec<String> = ops
-            .iter()
-            .filter_map(|op| match op {
-                RenderOpIR::PaintTextWithAttributes(text, style)
-                    if style.as_ref().and_then(|style| style.color_bg)
-                        == theme.ui.selection.tui() =>
-                {
-                    Some(text.to_string())
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(selected.contains(&" ".repeat(60)), "{selected:?}");
-        assert!(
-            selected.iter().any(|text| text == "vendor/Cargo.lock"),
-            "{selected:?}"
-        );
-        assert!(
-            !selected.iter().any(|text| text.contains("b.rs")),
-            "{selected:?}"
-        );
     }
 }

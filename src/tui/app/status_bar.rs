@@ -199,19 +199,10 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 }
                 Some(Window::CommitDiff(id)) => {
                     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
-                    match (
-                        CommitDiffPaneComponent::enter_opens(state, *id),
-                        CommitDiffPaneComponent::folds_apply(state, *id),
-                    ) {
-                        (true, _) => {
-                            "Up/Down:File  Enter:Open  Left/Right,Space:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
-                        }
-                        (false, true) => {
-                            "Up/Down:File  Left/Right,Space:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
-                        }
-                        (false, false) => {
-                            "Up/Down:File  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
-                        }
+                    if CommitDiffPaneComponent::folds_apply(state, *id) {
+                        "Up/Down:File  Space:Files  Left/Right:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
+                    } else {
+                        "Up/Down:File  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                     }
                 }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
@@ -435,71 +426,55 @@ mod tests {
         assert!(super::hints(&state).1.contains("d:Delete the comment"));
     }
 
-    /// The bar promises `Enter:Open` only on a stat row, and the fold keys only where a file
-    /// is their target.
     #[test]
-    fn the_diff_hint_names_only_the_keys_that_act_on_the_top_row() {
+    fn the_diff_hint_names_the_file_keys_only_once_there_is_a_file() {
         use crate::git::diff::CommitDiff;
         use crate::git::diff::DiffTarget;
         use crate::git::diff::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::diff_view::DiffRow;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
         let id = DiffTarget::commit([7u8; 20]);
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();
         state.pane_manager.set_focus(window);
-        let line = || DiffLine {
-            kind: DiffKind::Context,
-            text: "one".to_string(),
+        let diff_of = |files| {
+            std::sync::Arc::new(CommitDiff {
+                summary: None,
+                lines: std::sync::Arc::new(vec![DiffLine {
+                    kind: DiffKind::FileHeader,
+                    text: "diff --git a/a b/a".to_string(),
+                }]),
+                files,
+            })
         };
-        let diff = std::sync::Arc::new(CommitDiff {
-            summary: None,
-            lines: std::sync::Arc::new(vec![line(), line()]),
-            files: vec![
-                DiffFile {
-                    path: "a".to_string(),
-                    status: FileStatus::Modified,
-                    lines: 0..1,
-                    added: 1,
-                    removed: 1,
-                    binary: false,
-                },
-                DiffFile {
-                    path: "b".to_string(),
-                    status: FileStatus::Modified,
-                    lines: 1..2,
-                    added: 1,
-                    removed: 1,
-                    binary: false,
-                },
-            ],
-        });
+        let one = diff_of(vec![DiffFile {
+            path: "a".to_string(),
+            status: FileStatus::Modified,
+            lines: 0..1,
+            added: 1,
+            removed: 1,
+            binary: false,
+        }]);
+        let names_the_keys = |state: &AppState| {
+            let hint = super::hints(state).1;
+            let (space, fold) = (hint.contains("Space:Files"), hint.contains("Right:Fold"));
+            assert_eq!(space, fold, "{hint}");
+            space
+        };
         state
             .diff_views
-            .insert(id, DiffViewState::new(&diff, Some(FileStatus::Deleted)));
-        assert!(!super::hints(&state).1.contains("Enter:Open"));
+            .insert(id, DiffViewState::new(&one, Some(FileStatus::Deleted)));
+        assert!(!names_the_keys(&state), "still loading");
+        state.commit_diffs.finish(id, Ok(one));
+        assert!(names_the_keys(&state));
+
+        let none = diff_of(Vec::new());
         state
-            .commit_diffs
-            .finish(id, Ok(std::sync::Arc::clone(&diff)));
-        let header = state.diff_views[&id]
-            .rows()
-            .iter()
-            .position(|row| *row == DiffRow::Header(0))
-            .expect("a header row");
-        assert!(super::hints(&state).1.contains("Enter:Open"));
-        assert!(super::hints(&state).1.contains("Space:Fold"));
-        state.pane_manager.scroll_mut(&window).offset = header;
-        assert!(!super::hints(&state).1.contains("Enter:Open"));
-        assert!(super::hints(&state).1.contains("Space:Fold"));
-        let total = state.diff_views[&id]
-            .rows()
-            .iter()
-            .position(|row| *row == DiffRow::Total)
-            .expect("a total row");
-        state.pane_manager.scroll_mut(&window).offset = total;
-        assert!(!super::hints(&state).1.contains("Space:Fold"));
+            .diff_views
+            .insert(id, DiffViewState::new(&none, Some(FileStatus::Deleted)));
+        state.commit_diffs.finish(id, Ok(none));
+        assert!(!names_the_keys(&state), "no file");
     }
 
     #[test]

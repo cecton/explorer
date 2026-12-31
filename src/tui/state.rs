@@ -170,6 +170,8 @@ pub struct AppState {
     pub branch_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<
         crate::tui::modal::branch_picker::BranchRow,
     >,
+    /// Diff File Picker rows: indexes into the files of the diff the modal names.
+    pub diff_file_picker: crate::tui::widgets::fuzzy_picker::FuzzyPickerState<usize>,
     /// Turns in progress, by node.
     pub running_turns: HashMap<crate::conversation::NodeId, crate::agent::turn::TurnHandle>,
     /// Animation step shared by every spinner on screen; advanced by `TurnTick`.

@@ -9,21 +9,21 @@
 //! `l` opens the git log at the newest commit of the diff, `L` the same before this window.
 //!
 //! A line longer than the pane wraps rather than being cut, so nothing of a change is out
-//! of reach, and the window scrolls a row of its list (a diff line, a file header or a stat
-//! row) at a time rather than a screen row, which a wrapped line would make ambiguous.
+//! of reach, and the window scrolls a row of its list (a diff line or a file header) at a
+//! time rather than a screen row, which a wrapped line would make ambiguous.
 //!
 //! `/` and `?` search the changes by regular expression, `n` and `N` step between the
 //! matches. The match positions are found per diff line and cut at the wrap points when
 //! they are painted, so a match spanning a wrap shows whole on both of its rows.
 //!
-//! The diff opens on a `git diff --stat` block, which scrolls away with the rest, and each
-//! file can be folded down to its header. The window paints and scrolls a list of visible
-//! rows built from the files and the folds, so its scroll position is a row of that list,
-//! not a diff line. Files a reader seldom reads line by line start folded: lockfiles, the
-//! knowledge base and deleted files (in a reversed range, added ones; in a comparison of
-//! two branches, neither). Up and Down step between the stat rows and the file headers,
-//! since a diff is read file by file, and Enter opens the file of the stat row on top, as a
-//! click on it does; Shift+Up/Down keep scrolling by one row, as everywhere.
+//! Each file can be folded down to its header. The window paints and scrolls a list of
+//! visible rows built from the files and the folds, so its scroll position is a row of that
+//! list, not a diff line. Files a reader seldom reads line by line start folded: lockfiles,
+//! the knowledge base and deleted files (in a reversed range, added ones; in a comparison
+//! of two branches, neither). Up and Down step between the file headers, since a diff is
+//! read file by file; Shift+Up/Down keep scrolling by one row, as everywhere. Space opens
+//! the list of the files (`modal::diff_file_picker`), and the title bar counts the lines
+//! the whole diff adds and removes.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -114,7 +114,7 @@ impl CommitDiffPaneComponent {
         title
     }
 
-    /// The file Left, Right and Space act on, named in the title because its header may be
+    /// The file Left and Right act on, named in the title because its header may be
     /// scrolled off. Read-only: the title is built from a shared state, so it names none
     /// until a frame has seeded the folds.
     fn current_path<'a>(
@@ -125,8 +125,24 @@ impl CommitDiffPaneComponent {
         use crate::tui::pane_manager::Window;
         let view = state.diff_views.get(&id)?;
         let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
-        crate::tui::panes::diff_view::fold_target(view.rows(), scroll)
+        crate::tui::panes::diff_view::file_at(view.rows(), scroll)
             .map(|file| diff.files[file].path.as_str())
+    }
+
+    /// `None` with nothing to count: a diff still loading, an empty one, or one of binary
+    /// files only.
+    fn title_total(
+        state: &crate::tui::state::AppState,
+        id: crate::git::diff::DiffTarget,
+    ) -> Option<String> {
+        use crate::tui::state::CommitLoad;
+        let Some(CommitLoad::Ready(diff)) = state.commit_diffs.get(id) else {
+            return None;
+        };
+        match crate::tui::panes::diff_view::total_counts(&diff.files) {
+            (0, 0) => None,
+            (added, removed) => Some(format!("+{added} -{removed}")),
+        }
     }
 
     /// Opens the diff window of `id` — a new one, or the one already open on that diff —
@@ -306,7 +322,7 @@ impl CommitDiffPaneComponent {
     }
 
     /// The loaded diff of `id`, with its folds seeded on the first look.
-    fn view(
+    pub(crate) fn view(
         state: &mut crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
     ) -> Option<Arc<crate::git::diff::CommitDiff>> {
@@ -401,7 +417,7 @@ impl CommitDiffPaneComponent {
     }
 
     /// Unfolds `file`, when the row is in one, and scrolls `target` to the top.
-    fn reveal(
+    pub(crate) fn reveal(
         state: &mut crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
         file: Option<usize>,
@@ -420,7 +436,7 @@ impl CommitDiffPaneComponent {
         Self::scroll_to_row(state, id, row);
     }
 
-    /// Steps to the next or previous stat row or file header. `false` when the diff is not
+    /// Steps to the next or previous file header. `false` when the diff is not
     /// there yet, or when Down has no header left below: the key then scrolls a row, so the
     /// last file can still be read.
     fn step_file(
@@ -435,7 +451,7 @@ impl CommitDiffPaneComponent {
             return false;
         };
         let rows = view.rows();
-        let is_stop = |row: &DiffRow| matches!(row, DiffRow::Header(_) | DiffRow::Stat(_));
+        let is_stop = |row: &DiffRow| matches!(row, DiffRow::Header(_));
         let target = if forward {
             rows.iter()
                 .enumerate()
@@ -452,57 +468,8 @@ impl CommitDiffPaneComponent {
         true
     }
 
-    /// The file of the stat row on top, the one Enter opens.
-    fn top_stat(
-        state: &crate::tui::state::AppState,
-        id: crate::git::diff::DiffTarget,
-    ) -> Option<usize> {
-        use crate::tui::pane_manager::Window;
-        use crate::tui::panes::diff_view::DiffRow;
-        let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
-        match state
-            .diff_views
-            .get(&id)
-            .and_then(|view| view.rows().get(scroll).copied())
-        {
-            Some(DiffRow::Stat(file)) => Some(file),
-            Some(DiffRow::Header(_))
-            | Some(DiffRow::Line(_))
-            | Some(DiffRow::Total)
-            | Some(DiffRow::Blank)
-            | None => None,
-        }
-    }
-
-    /// `false` when the row on top is no stat row.
-    fn open_top_stat(
-        state: &mut crate::tui::state::AppState,
-        id: crate::git::diff::DiffTarget,
-    ) -> bool {
-        use crate::tui::panes::diff_view::DiffRow;
-        if Self::view(state, id).is_none() {
-            return false;
-        }
-        let Some(file) = Self::top_stat(state, id) else {
-            return false;
-        };
-        Self::reveal(state, id, Some(file), DiffRow::Header(file));
-        true
-    }
-
-    /// Whether the status bar owes an `Enter:Open`: Enter opens a file only for a stat row
-    /// on top of a diff whose load came back, the gate `open_top_stat` has.
-    pub(crate) fn enter_opens(
-        state: &crate::tui::state::AppState,
-        id: crate::git::diff::DiffTarget,
-    ) -> bool {
-        use crate::tui::state::CommitLoad;
-        matches!(state.commit_diffs.get(id), Some(CommitLoad::Ready(_)))
-            && Self::top_stat(state, id).is_some()
-    }
-
-    /// Whether the status bar owes the fold keys: they act only where a file is the target
-    /// of the row on top, in a diff whose load came back.
+    /// Whether the status bar owes the fold keys and Space: they act only where there is a
+    /// file, in a diff whose load came back.
     pub(crate) fn folds_apply(
         state: &crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
@@ -512,26 +479,23 @@ impl CommitDiffPaneComponent {
         let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         matches!(state.commit_diffs.get(id), Some(CommitLoad::Ready(_)))
             && state.diff_views.get(&id).is_some_and(|view| {
-                crate::tui::panes::diff_view::fold_target(view.rows(), scroll).is_some()
+                crate::tui::panes::diff_view::file_at(view.rows(), scroll).is_some()
             })
     }
 
     fn fold_current(
         state: &mut crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
-        folded: Option<bool>,
+        folded: bool,
     ) {
         use crate::tui::pane_manager::Window;
         let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
         let Some(file) = Self::seeded_view(state, id)
-            .and_then(|view| crate::tui::panes::diff_view::fold_target(view.rows(), scroll))
+            .and_then(|view| crate::tui::panes::diff_view::file_at(view.rows(), scroll))
         else {
             return;
         };
-        match folded {
-            Some(folded) => Self::set_folded(state, id, file, folded),
-            None => Self::toggle_file(state, id, file),
-        }
+        Self::set_folded(state, id, file, folded);
     }
 
     pub(crate) fn handle_mouse(
@@ -552,11 +516,6 @@ impl CommitDiffPaneComponent {
         }
         let state = &mut global_data.state;
         match self.hits.get(row - origin_row) {
-            Some(DiffRow::Stat(file)) => {
-                let file = *file;
-                Self::reveal(state, id, Some(file), DiffRow::Header(file));
-                true
-            }
             Some(DiffRow::Header(file)) => {
                 Self::toggle_file(state, id, *file);
                 true
@@ -632,7 +591,7 @@ impl CommitDiffPaneComponent {
             ops,
             pane_box,
             &Self::title(state, id),
-            None,
+            Self::title_total(state, id).as_deref(),
             false,
             theme,
             focused,
@@ -748,22 +707,15 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                     }
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
-                    key: Key::SpecialKey(SpecialKey::Enter),
-                }) => {
-                    if Self::open_top_stat(state, id) {
-                        return Ok(EventPropagation::ConsumedRender);
-                    }
-                }
-                InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::Character(' '),
                 }) => {
-                    Self::fold_current(state, id, None);
+                    crate::tui::modal::diff_file_picker::open(state, id);
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::SpecialKey(key @ (SpecialKey::Left | SpecialKey::Right)),
                 }) => {
-                    Self::fold_current(state, id, Some(key == SpecialKey::Left));
+                    Self::fold_current(state, id, key == SpecialKey::Left);
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
@@ -1170,8 +1122,8 @@ mod tests {
         // The two `one`s are on diff lines 4 and 5, at the byte the `let ` ends on.
         assert_eq!(search.current, Some((4, 5)));
         let window = Window::CommitDiff(id);
-        // Under the stat row, the total, a blank, the header and three diff lines.
-        assert_eq!(global.state.pane_manager.scroll(&window).offset, 7);
+        // Under the header and three diff lines.
+        assert_eq!(global.state.pane_manager.scroll(&window).offset, 4);
 
         send(
             &mut component,
@@ -1450,12 +1402,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn up_and_down_step_between_stat_rows_and_files_and_shift_scrolls_a_row() {
+    async fn up_and_down_step_between_files_and_shift_scrolls_a_row() {
         let (mut global, mut component, id) = diff_in_a_frame(three_files());
         let down = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Down));
         let up = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Up));
         // Past the last header, Down scrolls a row, so the last file can be read.
-        for expected in [1, 2, 5, 12, 13, 14] {
+        for expected in [7, 8, 9] {
             press(&mut component, &mut global, down.clone());
             assert_eq!(scroll_of(&global, id), expected);
         }
@@ -1463,7 +1415,7 @@ mod tests {
             global.state.diff_views[&id].is_folded(1),
             "passing over a folded file leaves it folded"
         );
-        for expected in [13, 12, 5, 2, 1, 0] {
+        for expected in [8, 7, 0] {
             press(&mut component, &mut global, up.clone());
             assert_eq!(scroll_of(&global, id), expected);
         }
@@ -1474,41 +1426,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn space_folds_and_opens_the_current_file() {
-        use crate::tui::pane_manager::Window;
+    async fn space_opens_the_file_picker_and_folds_nothing() {
+        use crate::tui::modal::Modal;
         let (mut global, mut component, id) = diff_in_a_frame(three_files());
-        let space = crate::tui::test_support::key(Key::Character(' '));
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 1;
-        press(&mut component, &mut global, space.clone());
-        assert_eq!(
-            *global.state.diff_views[&id].collapsed(),
-            std::collections::HashSet::new(),
-            "Space on a stat row opens its file"
-        );
-        assert_eq!(scroll_of(&global, id), 1, "the stat row stays on top");
-        press(&mut component, &mut global, space.clone());
-        assert!(global.state.diff_views[&id].is_folded(1));
+        let folds = global.state.diff_views[&id].collapsed().clone();
+        let space = || crate::tui::test_support::key(Key::Character(' '));
+        press(&mut component, &mut global, space());
+        assert_eq!(global.state.modal, Some(Modal::DiffFilePicker(id)));
+        assert_eq!(*global.state.diff_views[&id].collapsed(), folds);
 
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 8;
-        press(&mut component, &mut global, space.clone());
-        assert!(global.state.diff_views[&id].is_folded(0));
-        assert_eq!(
-            scroll_of(&global, id),
-            5,
-            "the folded file's header is on top"
-        );
-
-        press(&mut component, &mut global, space);
-        assert!(!global.state.diff_views[&id].is_folded(0));
-        assert_eq!(scroll_of(&global, id), 5);
+        let (mut global, mut component, _id) = diff_in_a_frame(plain_changes(""));
+        press(&mut component, &mut global, space());
+        assert!(global.state.modal.is_none(), "a diff of no file");
+        let (mut global, mut component, id) = diff_in_a_frame(three_files());
+        global.state.commit_diffs.retain(&Default::default());
+        global.state.commit_diffs.begin(id);
+        press(&mut component, &mut global, space());
+        assert!(global.state.modal.is_none(), "a diff still loading");
     }
 
     #[tokio::test]
@@ -1521,43 +1455,24 @@ mod tests {
             global.state.diff_views[&id].collapsed().clone()
         };
 
-        press(&mut component, &mut global, left.clone());
-        assert_eq!(collapsed(&global), std::collections::HashSet::from([0, 1]));
-        assert_eq!(scroll_of(&global, id), 0, "the stat row stays on top");
-        press(&mut component, &mut global, right.clone());
-        assert_eq!(collapsed(&global), std::collections::HashSet::from([1]));
-
         global
             .state
             .pane_manager
             .scroll_mut(&Window::CommitDiff(id))
             .offset = 3;
-        press(&mut component, &mut global, left.clone());
-        assert_eq!(
-            collapsed(&global),
-            std::collections::HashSet::from([1]),
-            "the total row is no file"
-        );
-        assert_eq!(scroll_of(&global, id), 3);
-
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 8;
         press(&mut component, &mut global, right.clone());
         assert_eq!(collapsed(&global), std::collections::HashSet::from([1]));
-        assert_eq!(scroll_of(&global, id), 8, "an open file stays as it is");
+        assert_eq!(scroll_of(&global, id), 3, "an open file stays as it is");
 
         press(&mut component, &mut global, left.clone());
         assert_eq!(collapsed(&global), std::collections::HashSet::from([0, 1]));
-        assert_eq!(scroll_of(&global, id), 5, "the folded header is on top");
+        assert_eq!(scroll_of(&global, id), 0, "the folded header is on top");
 
         press(&mut component, &mut global, left);
-        assert_eq!(scroll_of(&global, id), 5, "a folded file stays folded");
+        assert_eq!(scroll_of(&global, id), 0, "a folded file stays folded");
         press(&mut component, &mut global, right);
         assert_eq!(collapsed(&global), std::collections::HashSet::from([1]));
-        assert_eq!(scroll_of(&global, id), 5);
+        assert_eq!(scroll_of(&global, id), 0);
     }
 
     #[tokio::test]
@@ -1569,41 +1484,17 @@ mod tests {
         let title = |global: &crate::tui::test_support::GlobalDataForTests| {
             CommitDiffPaneComponent::title(&global.state, id)
         };
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 5;
         assert_eq!(
             title(&global),
             format!("commit {short} feat: one"),
             "no file is named before a frame has seeded the folds"
         );
         CommitDiffPaneComponent::view(&mut global.state, id);
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 0;
-        assert!(
-            title(&global).ends_with(" - src/a.rs"),
-            "a stat row names its file"
-        );
-        global
-            .state
-            .pane_manager
-            .scroll_mut(&Window::CommitDiff(id))
-            .offset = 3;
-        assert!(
-            !title(&global).contains(" - "),
-            "the total row names no file: {}",
-            title(&global)
-        );
         for (scroll, path) in [
-            (1, "vendor/Cargo.lock"),
-            (5, "src/a.rs"),
-            (8, "src/a.rs"),
-            (12, "vendor/Cargo.lock"),
+            (0, "src/a.rs"),
+            (3, "src/a.rs"),
+            (7, "vendor/Cargo.lock"),
+            (9, "w/b.rs"),
         ] {
             global
                 .state
@@ -1620,46 +1511,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_click_on_a_stat_row_opens_its_file_and_jumps_to_it() {
-        let (mut global, mut component, id) = diff_in_a_frame(three_files());
-        let origin = (30u16, 4u16);
-        let render =
-            |component: &mut CommitDiffPaneComponent,
-             global: &mut crate::tui::test_support::GlobalDataForTests| {
-                component
-                    .render(
-                        global,
-                        crate::tui::test_support::frame_box_at(origin.0, origin.1, 60, 24),
-                        VPBoundingBox::new(
-                            vp_col(origin.0) + vp_row(origin.1),
-                            vp_width(60) + vp_height(24),
-                        ),
-                        &mut HasFocus::default(),
-                    )
-                    .unwrap();
-            };
-        let click = |row: u16| MouseInput {
-            pos: vp_col(origin.0 + 3) + vp_row(origin.1 + row),
-            kind: MouseInputKind::MouseDown(Button::Left),
-            maybe_modifier_keys: None,
+    async fn the_title_bar_counts_the_whole_diff_at_its_right() {
+        let bar = |global: &mut crate::tui::test_support::GlobalDataForTests,
+                   component: &CommitDiffPaneComponent| {
+            let mut ops = RenderOpIRVec::new();
+            let pane = crate::tui::test_support::frame_box(80, 10);
+            component.render_title_row(&mut ops, &pane, true, &mut global.state);
+            crate::tui::widgets::test_support::Screen::of_ops(ops, vp_width(80) + vp_height(1))
+                .text(0)
         };
-        render(&mut component, &mut global);
-        assert!(component.handle_mouse(&mut global, click(1), id));
-        assert!(!global.state.diff_views[&id].is_folded(1));
-        assert_eq!(
-            scroll_of(&global, id),
-            12,
-            "the lockfile's header is on top"
-        );
+        let (mut global, component, id) = diff_in_a_frame(three_files());
+        let text = bar(&mut global, &component);
+        assert!(text.ends_with(" +3 -3"), "{text:?}");
 
-        render(&mut component, &mut global);
-        assert!(component.handle_mouse(&mut global, click(0), id));
-        assert!(global.state.diff_views[&id].is_folded(1));
-        assert_eq!(scroll_of(&global, id), 12, "the header stays where it was");
-        assert!(
-            !component.handle_mouse(&mut global, click(30), id),
-            "below the pane is not the diff's"
-        );
+        global.state.commit_diffs.retain(&Default::default());
+        global.state.commit_diffs.begin(id);
+        let text = bar(&mut global, &component);
+        assert!(!text.contains('+'), "loading: {text:?}");
+
+        let binary = commit_changes(&[("logo.png", Some("a\0b"), Some("c\0d"))]);
+        assert!(binary.files[0].binary);
+        for changes in [binary, plain_changes("")] {
+            let (mut global, component, _id) = diff_in_a_frame(changes);
+            let text = bar(&mut global, &component);
+            assert!(!text.contains("+0"), "nothing counted: {text:?}");
+        }
     }
 
     /// A match inside a folded file opens it: a search must not skip what is folded.
@@ -1679,7 +1555,7 @@ mod tests {
             crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Enter)),
         );
         assert!(!global.state.diff_views[&id].is_folded(1));
-        assert_eq!(scroll_of(&global, id), 17);
+        assert_eq!(scroll_of(&global, id), 12);
     }
 
     /// Esc drops the search and leaves the folds beside it: they are kept apart for that.
@@ -1725,26 +1601,6 @@ mod tests {
         assert!(global.state.diff_views.contains_key(&id));
         crate::tui::focus::close_window(&mut global.state, Window::CommitDiff(id));
         assert!(!global.state.diff_views.contains_key(&id));
-    }
-
-    #[tokio::test]
-    async fn the_total_wraps_in_a_narrow_pane_instead_of_losing_its_deletions() {
-        let changes = commit_changes(&[("a.rs", Some("old\n"), Some("new\n"))]);
-        let (mut global, mut component, _id) = diff_in_a_frame(changes);
-        component
-            .render(
-                &mut global,
-                crate::tui::test_support::frame_box_at(0, 0, 24, 24),
-                VPBoundingBox::new(vp_col(0) + vp_row(0), vp_width(24) + vp_height(24)),
-                &mut HasFocus::default(),
-            )
-            .unwrap();
-        let total_rows = component
-            .hits
-            .iter()
-            .filter(|row| **row == DiffRow::Total)
-            .count();
-        assert!(total_rows > 1, "{:?}", component.hits);
     }
 
     #[tokio::test]
@@ -1873,14 +1729,12 @@ mod tests {
     async fn every_file_of_a_diff_that_fits_can_come_to_the_top() {
         let (mut global, mut component, id) = diff_in_a_frame(three_files());
         render_sized(&mut component, &mut global, 60, 24);
-        let click = MouseInput {
-            pos: vp_col(3) + vp_row(2),
-            kind: MouseInputKind::MouseDown(Button::Left),
-            maybe_modifier_keys: None,
-        };
-        assert!(component.handle_mouse(&mut global, click, id));
+        for _ in 0..2 {
+            let down = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Down));
+            press(&mut component, &mut global, down);
+        }
         render_sized(&mut component, &mut global, 60, 24);
-        assert_eq!(scroll_of(&global, id), 13, "the last header is on top");
+        assert_eq!(scroll_of(&global, id), 8, "the last header is on top");
         assert!(
             CommitDiffPaneComponent::title(&global.state, id).ends_with(" - w/b.rs"),
             "{}",
@@ -1928,33 +1782,6 @@ mod tests {
         );
         press(&mut component, &mut global, key('n'));
         assert_eq!(current(&global), Some((3, 2)));
-    }
-
-    /// Enter on the stat row on top does what a click on it does: it opens the file and
-    /// puts its header on top.
-    #[tokio::test]
-    async fn enter_opens_the_file_of_the_stat_row_on_top() {
-        let (mut global, mut component, id) = diff_in_a_frame(three_files());
-        let down = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Down));
-        let enter = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Enter));
-        press(&mut component, &mut global, down);
-        assert_eq!(
-            scroll_of(&global, id),
-            1,
-            "the lockfile's stat row is on top"
-        );
-        press(&mut component, &mut global, enter.clone());
-        assert!(!global.state.diff_views[&id].is_folded(1));
-        assert_eq!(
-            scroll_of(&global, id),
-            12,
-            "the lockfile's header is on top"
-        );
-
-        let folds = global.state.diff_views[&id].collapsed().clone();
-        press(&mut component, &mut global, enter);
-        assert_eq!(scroll_of(&global, id), 12, "a header is no stat row");
-        assert_eq!(*global.state.diff_views[&id].collapsed(), folds);
     }
 
     fn range(first: [u8; 20], last: [u8; 20]) -> DiffTarget {

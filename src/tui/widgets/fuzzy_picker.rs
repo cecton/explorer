@@ -193,7 +193,7 @@ impl FuzzyPicker {
                 row_fg.on(row_bg),
             );
 
-            let Some(PickerRow { text, accent }) = row else {
+            let Some(PickerRow { text, accent, tail }) = row else {
                 if rows.is_empty() && index == 0 {
                     let msg = crate::tui::widgets::text_layout::truncate("No results", width);
                     let pad = width.saturating_sub(msg.len()) / 2;
@@ -212,7 +212,8 @@ impl FuzzyPicker {
                 RenderOpCommon::MoveCursorPositionRelTo(origin, vp_col(0) + vp_row(index as u16));
             // A row longer than the list is cut at its edge: a long path would otherwise
             // paint over the frame and past the box.
-            let text = &crate::tui::widgets::text_layout::truncate(text, width);
+            let room = text_room(tail, width);
+            let text = &crate::tui::widgets::text_layout::truncate(text, room);
             let base_fg = accent.unwrap_or(row_fg);
             let emphasized = accent.is_some();
             self.query.match_indices(text, &mut indices);
@@ -228,18 +229,54 @@ impl FuzzyPicker {
                 }
             };
             crate::tui::widgets::fuzzy::paint_runs(&mut render_ops, text, style_of);
+            if room < width {
+                let runs = tail.iter().map(|(text, color)| {
+                    let fg = color.map_or(row_fg, |color| {
+                        crate::tui::widgets::contrast::ensure_readable_fg(color, row_bg)
+                    });
+                    (text, fg.on(row_bg))
+                });
+                crate::tui::widgets::text_row::paint_runs(
+                    &mut render_ops,
+                    origin,
+                    index,
+                    room + TAIL_GAP,
+                    runs,
+                    width,
+                );
+            }
         }
 
         render_ops
     }
 }
 
-/// One row of a picker: its text, and the color rows of its kind wear instead of the plain
-/// text color.
+const TAIL_GAP: usize = 2;
+
+/// The runs painted at the right edge of a row, each in its color or in the row's own.
+pub type Tail = Vec<(String, Option<crate::tui::theme::Color>)>;
+
+/// The columns `tail` leaves to the text of a row `width` wide: all of them when the text
+/// would have none, since such a row is painted without its tail.
+pub fn text_room(tail: &Tail, width: usize) -> usize {
+    let taken: usize = tail
+        .iter()
+        .map(|(text, _)| crate::tui::widgets::text_layout::display_width(text))
+        .sum();
+    if taken == 0 || taken + TAIL_GAP >= width {
+        width
+    } else {
+        width - taken - TAIL_GAP
+    }
+}
+
+/// One row of a picker: its text, the color rows of its kind wear instead of the plain
+/// text color, and what stands at its right edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PickerRow {
     pub text: String,
     pub accent: Option<crate::tui::theme::Color>,
+    pub tail: Tail,
 }
 
 impl PickerRow {
@@ -247,13 +284,18 @@ impl PickerRow {
         Self {
             text: text.into(),
             accent: None,
+            tail: Tail::new(),
         }
     }
 
     pub fn accented(text: impl Into<String>, accent: crate::tui::theme::Color) -> Self {
         Self {
-            text: text.into(),
             accent: Some(accent),
+            ..Self::plain(text)
         }
+    }
+
+    pub fn with_tail(self, tail: Tail) -> Self {
+        Self { tail, ..self }
     }
 }
