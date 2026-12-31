@@ -14,6 +14,6 @@ Placement: `push_window(window, side)` puts a new window at the start of the col
 
 The session saves the order and the view through `view_start`/`restore_view_start` (see `tui/session`), naming the window; `focus::focus_window` marks the session dirty since it may reorder the stack.
 
-Every `Window` is unique: one `FilePreview` per file, one `CommitDiff` per commit, the others by id. The conversation tree is a modal panel (see `tui/modals`); it reads `visible()` to pick its column.
+Every `Window` is unique: one `FilePreview` per file, one `CommitDiff` per `DiffTarget` (a commit, a range or two diverged commits, and its direction), the others by id. The conversation tree is a modal panel (see `tui/modals`); it reads `visible()` to pick its column.
 
 Columns: `column_grid(surface width)`, the width over 100 rounded and split evenly. Panes stack by `PaneSize`, the last absorbing leftover rows. `MAX_PANES` is 16, whole columns only.

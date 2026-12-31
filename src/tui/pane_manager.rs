@@ -11,7 +11,7 @@ pub const WHEEL_STEP: usize = 3;
 /// A pane that can appear in the window stack.
 ///
 /// Each variant is unique: there is at most one `FilePreview`/`CommitDiff` per key
-/// (file/commit id) in the stack. The pickers and the conversation tree are not
+/// (file/diff target) in the stack. The pickers and the conversation tree are not
 /// here: they are modals, painted over the panes and taking every event while open.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Window {
@@ -22,8 +22,8 @@ pub enum Window {
     /// Git log pane listing first-parent history of HEAD or a chosen ref.
     /// Identified by a unique id; `<leader>g` opens additional instances.
     GitLog(usize),
-    /// Unified diff of a single commit, identified by its object id.
-    CommitDiff([u8; 20]),
+    /// Unified diff of a commit, of a range of commits, or between two diverged ones.
+    CommitDiff(crate::git::diff::DiffTarget),
     /// One conversation node: its prompt and reply. Identified by a window id.
     Discussion(usize),
     /// Markdown to read and nothing else: not part of the conversation, never saved.

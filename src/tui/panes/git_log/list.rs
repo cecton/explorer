@@ -205,7 +205,7 @@ pub(crate) fn prune_commit_caches(state: &mut crate::tui::state::AppState) {
         .values()
         .filter_map(selected_commit)
         .collect();
-    let diffs: std::collections::HashSet<[u8; 20]> = state
+    let diffs: std::collections::HashSet<crate::git::diff::DiffTarget> = state
         .pane_manager
         .window_stack
         .iter()
@@ -219,6 +219,7 @@ pub(crate) fn prune_commit_caches(state: &mut crate::tui::state::AppState) {
     // A search belongs to the diff it found its matches in: with the diff gone, so is it.
     state.diff_searches.retain(|id, _| diffs.contains(id));
     state.diff_views.retain(|id, _| diffs.contains(id));
+    state.diff_notices.retain(|id, _| diffs.contains(id));
 }
 
 /// Starts loading the header of commit `id`.
@@ -1253,19 +1254,21 @@ mod tests {
 
     #[test]
     fn a_prune_keeps_the_diff_of_every_open_window_and_drops_unselected_headers() {
+        use crate::git::diff::DiffTarget;
         use crate::tui::pane_manager::Window;
         let mut state = crate::tui::state::AppState::blank_for_test();
         for byte in 0..40u8 {
             state
                 .pane_manager
                 .window_stack
-                .push(Window::CommitDiff([byte; 20]));
-            state.commit_diffs.begin([byte; 20]);
+                .push(Window::CommitDiff(DiffTarget::commit([byte; 20])));
+            state.commit_diffs.begin(DiffTarget::commit([byte; 20]));
         }
         state.commit_headers.begin([200u8; 20]);
         prune_commit_caches(&mut state);
         for byte in 0..40u8 {
-            assert!(state.commit_diffs.get([byte; 20]).is_some(), "{byte}");
+            let diff = state.commit_diffs.get(DiffTarget::commit([byte; 20]));
+            assert!(diff.is_some(), "{byte}");
         }
         assert!(state.commit_headers.get([200u8; 20]).is_none());
     }

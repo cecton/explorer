@@ -100,9 +100,9 @@ pub enum AppSignal {
     SessionsLoaded(Arc<Vec<crate::session_daemon::SessionEntry>>),
     /// Result of an async `git::log::load_refs` run (branch picker list).
     GitRefsLoaded(Result<Arc<Vec<crate::git::log::GitRef>>, String>),
-    /// Result of an async `git::diff::load_commit_diff` run for `id`.
+    /// Result of an async `git::diff::load_diff` run for `id`.
     CommitDiffLoaded {
-        id: [u8; 20],
+        id: crate::git::diff::DiffTarget,
         result: Result<Arc<crate::git::diff::CommitDiff>, String>,
     },
     /// Result of an async `git::log::load_commit_header` run for `id`.

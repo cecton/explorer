@@ -151,7 +151,9 @@ pub enum PaneEntry {
     },
 
     #[serde(rename = "commit_diff")]
-    CommitDiff { hash: String },
+    CommitDiff {
+        target: crate::git::diff::DiffTarget,
+    },
 
     #[serde(rename = "discussion")]
     Discussion {
@@ -383,15 +385,7 @@ impl Session {
                     Window::GitLog(id)
                 }
 
-                PaneEntry::CommitDiff { hash } => {
-                    let Ok(bytes) = hex::decode(&hash) else {
-                        continue;
-                    };
-                    let Ok(id) = <[u8; 20]>::try_from(bytes.as_slice()) else {
-                        continue;
-                    };
-                    Window::CommitDiff(id)
-                }
+                PaneEntry::CommitDiff { target } => Window::CommitDiff(target),
 
                 PaneEntry::Discussion {
                     node,
@@ -575,9 +569,7 @@ fn pane_entry_from_window(
                 scroll: window_state.scroll.offset,
             }
         }
-        Window::CommitDiff(id) => PaneEntry::CommitDiff {
-            hash: hex::encode(id),
-        },
+        Window::CommitDiff(target) => PaneEntry::CommitDiff { target: *target },
         Window::Discussion(id) => {
             let discussion = state.discussions.get(id)?;
             PaneEntry::Discussion {
@@ -1730,35 +1722,38 @@ mod tests {
         assert_eq!(restored_win.query.text(), "fix:");
     }
 
-    /// A diff window is part of the session like any other window: it reopens on the commit
-    /// it showed, so a diff being read comes back with the log it was opened from.
+    /// A diff window is part of the session like any other window: it reopens on the diff it
+    /// showed, so a diff being read comes back with the log it was opened from.
     #[test]
-    fn commit_diff_pane_round_trips_through_the_session() {
+    fn diff_windows_round_trip_through_the_session_file() {
+        use crate::git::diff::DiffTarget;
         use crate::tui::state::AppState;
         let (_dir, root) = temp_root();
         let mut state = AppState::for_test(root.clone());
-        let id = [0x42u8; 20];
-        state.pane_manager.window_stack = vec![Window::CommitDiff(id)];
-        state.pane_manager.window_states.insert(
-            Window::CommitDiff(id),
-            WindowState {
-                pane_size: PaneSize::Half,
-                ..Default::default()
-            },
-        );
-
-        let session = Session::from_state(&state);
-        let PaneEntry::CommitDiff { hash } = &session.panes[0].entry else {
-            panic!("expected commit_diff entry");
+        let range = DiffTarget::Range {
+            first: [0x41u8; 20],
+            last: [0x42u8; 20],
+            reversed: false,
         };
-        assert_eq!(hash, &hex::encode([0x42u8; 20]));
+        let stack = [
+            DiffTarget::commit([0x42u8; 20]),
+            range,
+            range.reversed(),
+            DiffTarget::Compare {
+                from: [0x41u8; 20],
+                to: [0x42u8; 20],
+            },
+        ]
+        .map(Window::CommitDiff)
+        .to_vec();
+        state.pane_manager.window_stack = stack.clone();
+        let json = serde_json::to_string(&Session::from_state(&state)).expect("serialize");
+        assert!(json.contains(&hex::encode([0x41u8; 20])), "{json}");
 
-        let mut restored = AppState::for_test(root.clone());
+        let session: Session = serde_json::from_str(&json).expect("deserialize");
+        let mut restored = AppState::for_test(root);
         session.apply(&mut restored);
-        assert_eq!(
-            restored.pane_manager.window_stack,
-            vec![Window::CommitDiff(id)]
-        );
+        assert_eq!(restored.pane_manager.window_stack, stack);
     }
 
     #[test]

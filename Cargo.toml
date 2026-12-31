@@ -12,7 +12,7 @@ license = "GPL-3.0-or-later"
 arc-swap = "1"
 camino = { version = "1", features = ["serde1"] }
 directories = "5"
-hex = "0.4"
+hex = { version = "0.4", features = ["serde"] }
 gix = { version = "0.87", features = ["blob-diff"] }
 jwalk = "0.8"
 rayon = "1"

@@ -512,7 +512,7 @@ fn window_id(
         Window::FilePreview(key) => format!("file:{}", file_path(state, key)),
         Window::Terminal(id) => format!("terminal:{id}"),
         Window::GitLog(id) => format!("log:{id}"),
-        Window::CommitDiff(commit) => format!("commit:{}", crate::git::short_id(&commit)),
+        Window::CommitDiff(target) => target.label().replacen(' ', ":", 1),
         Window::Discussion(id) => format!("discussion:{id}"),
         Window::Report(id) => format!("report:{id}"),
         Window::Todo(id) => format!("todo:{id}"),
@@ -568,9 +568,9 @@ fn content(
             log_description(state, id),
             "run `git log` or `git show` with the shell",
         ),
-        Window::CommitDiff(commit) => other(
-            commit_description(state, commit),
-            &format!("run `git show {}` with the shell", hex::encode(commit)),
+        Window::CommitDiff(target) => other(
+            diff_description(state, target),
+            &format!("run `{}` with the shell", diff_command(state, target)),
         ),
         Window::Discussion(id) => other(
             discussion_description(state, id, lineage),
@@ -636,24 +636,66 @@ fn log_description(state: &crate::tui::state::AppState, id: usize) -> String {
     out
 }
 
-fn commit_description(state: &crate::tui::state::AppState, commit: [u8; 20]) -> String {
+fn diff_command(
+    state: &crate::tui::state::AppState,
+    target: crate::git::diff::DiffTarget,
+) -> String {
+    use crate::git::diff::DiffTarget;
+    let full = |id: [u8; 20]| hex::encode(id);
+    match target {
+        DiffTarget::Range {
+            first,
+            last,
+            reversed,
+        } => {
+            let reverse = if reversed { "-R " } else { "" };
+            if first == last {
+                format!("git show {reverse}{}", full(last))
+            } else {
+                let base = state
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| crate::git::diff::base_revision(repo, first).ok())
+                    .unwrap_or_else(|| format!("{}^", full(first)));
+                format!("git diff {reverse}{base} {}", full(last))
+            }
+        }
+        DiffTarget::Compare { from, to } => format!("git diff {} {}", full(from), full(to)),
+    }
+}
+
+fn diff_description(
+    state: &crate::tui::state::AppState,
+    target: crate::git::diff::DiffTarget,
+) -> String {
+    use crate::git::diff::DiffTarget;
     use crate::tui::pane_manager::Window;
     use crate::tui::state::CommitLoad;
-    let mut out = format!("diff of commit {}", crate::git::short_id(&commit));
-    let subject = match state.commit_headers.get(commit) {
-        Some(CommitLoad::Ready(header)) => header.message.lines().next(),
-        Some(CommitLoad::Loading | CommitLoad::Failed(_)) | None => None,
+    let mut out = match target {
+        DiffTarget::Range { first, last, .. } if first == last => {
+            let label = target.label();
+            match state.commit_headers.get(last) {
+                Some(CommitLoad::Ready(header)) => match header.message.lines().next() {
+                    Some(subject) => format!("diff of {label} {subject:?}"),
+                    None => format!("diff of {label}"),
+                },
+                Some(CommitLoad::Loading | CommitLoad::Failed(_)) | None => {
+                    format!("diff of {label}")
+                }
+            }
+        }
+        DiffTarget::Range { .. } | DiffTarget::Compare { .. } => target.label(),
     };
-    if let Some(subject) = subject {
-        out.push_str(&format!(" {subject:?}"));
+    if let DiffTarget::Range { reversed: true, .. } = target {
+        out.push_str(", reversed");
     }
     let scroll = state
         .pane_manager
-        .scroll(&Window::CommitDiff(commit))
+        .scroll(&Window::CommitDiff(target))
         .offset;
     let file = match (
-        state.commit_diffs.get(commit),
-        state.diff_views.get(&commit),
+        state.commit_diffs.get(target),
+        state.diff_views.get(&target),
     ) {
         (Some(CommitLoad::Ready(diff)), Some(view)) => {
             crate::tui::panes::diff_view::file_at(view.rows(), scroll)
@@ -825,6 +867,90 @@ mod tests {
             line_of("todo:4").contains("todo item todo-2026-12-09-10-00"),
             "{listed}"
         );
+    }
+
+    #[test]
+    fn a_diff_is_listed_by_its_commits_with_the_git_command_that_shows_it() {
+        use crate::git::diff::DiffTarget;
+        use crate::tui::pane_manager::{Side, Window};
+        let commit = DiffTarget::commit([1u8; 20]);
+        let range = DiffTarget::Range {
+            first: [1u8; 20],
+            last: [2u8; 20],
+            reversed: false,
+        };
+        let compare = DiffTarget::Compare {
+            from: [1u8; 20],
+            to: [2u8; 20],
+        };
+        let (one, two) = ("01".repeat(20), "02".repeat(20));
+        let cases = [
+            (
+                commit,
+                "commit:01010101",
+                "diff of commit 01010101",
+                format!("git show {one}"),
+            ),
+            (
+                commit.reversed(),
+                "commit:01010101",
+                "diff of commit 01010101, reversed",
+                format!("git show -R {one}"),
+            ),
+            (
+                range,
+                "diff:01010101^..02020202",
+                "diff 01010101^..02020202",
+                format!("git diff {one}^ {two}"),
+            ),
+            (
+                range.reversed(),
+                "diff:01010101^..02020202",
+                "diff 01010101^..02020202, reversed",
+                format!("git diff -R {one}^ {two}"),
+            ),
+            (
+                compare,
+                "diff:01010101..02020202",
+                "diff 01010101..02020202",
+                format!("git diff {one} {two}"),
+            ),
+        ];
+        for (target, id, description, command) in cases {
+            let mut state = state();
+            state
+                .pane_manager
+                .push_window(Window::CommitDiff(target), Side::After);
+            let listed = ask(&state, serde_json::json!({"action": "windows"})).unwrap();
+            let line = listed.lines().find(|line| line.contains(id)).unwrap();
+            assert!(line.ends_with(&format!(": {description}")), "{line}");
+            let refused = ask(&state, serde_json::json!({"action": "read", "window": id}));
+            let refused = refused.unwrap_err();
+            assert!(refused.contains(&format!("`{command}`")), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_git_command_of_a_range_down_to_the_root_commit_runs() {
+        use crate::git::diff::DiffTarget;
+        use crate::util::test_support::{commit, git};
+        let (_tmp, root) = crate::util::test_support::temp_repo();
+        let id = |hex_id: String| <[u8; 20]>::try_from(hex::decode(hex_id).unwrap()).unwrap();
+        let first = id(commit(&root, "a", "x\n", "root"));
+        let last = id(commit(&root, "b", "y\n", "next"));
+        let mut state = state();
+        state.repo = Some(gix::ThreadSafeRepository::open(root.as_std_path()).unwrap());
+        let range = DiffTarget::Range {
+            first,
+            last,
+            reversed: false,
+        };
+        for (target, status) in [(range, "new file"), (range.reversed(), "deleted file")] {
+            let command = diff_command(&state, target);
+            let args: Vec<&str> = command.split(' ').skip(1).collect();
+            let shown = git(&root, &args);
+            assert_eq!(shown.matches(status).count(), 2, "{command}: {shown}");
+        }
     }
 
     #[test]

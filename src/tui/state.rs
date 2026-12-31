@@ -21,16 +21,17 @@ pub enum CommitLoad<T> {
     Failed(String),
 }
 
-/// Loaded commit data by commit id, kept while a log selects it or a diff window shows it. A
-/// scroll through a long history asks for one commit after another, so `prune_commit_caches`
-/// drops the rest. The cache has no cap of its own: one would evict the diff of a window that
-/// is still open, which is that diff's only reader.
+/// Loaded commit data by what it was asked for: a commit, or the target of a diff. Kept while
+/// a log selects it or a diff window shows it. A scroll through a long history asks for one
+/// commit after another, so `prune_commit_caches` drops the rest. The cache has no cap of its
+/// own: one would evict the diff of a window that is still open, which is that diff's only
+/// reader.
 #[derive(Clone)]
-pub struct CommitCache<T> {
-    entries: HashMap<[u8; 20], CommitLoad<T>>,
+pub struct CommitCache<K, T> {
+    entries: HashMap<K, CommitLoad<T>>,
 }
 
-impl<T> Default for CommitCache<T> {
+impl<K, T> Default for CommitCache<K, T> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -38,13 +39,13 @@ impl<T> Default for CommitCache<T> {
     }
 }
 
-impl<T> CommitCache<T> {
-    pub fn get(&self, id: [u8; 20]) -> Option<&CommitLoad<T>> {
+impl<K: Copy + Eq + std::hash::Hash, T> CommitCache<K, T> {
+    pub fn get(&self, id: K) -> Option<&CommitLoad<T>> {
         self.entries.get(&id)
     }
 
     /// Records that `id` is being loaded; `false` when it is loaded or loading already.
-    pub fn begin(&mut self, id: [u8; 20]) -> bool {
+    pub fn begin(&mut self, id: K) -> bool {
         use std::collections::hash_map::Entry;
         let Entry::Vacant(slot) = self.entries.entry(id) else {
             return false;
@@ -53,7 +54,7 @@ impl<T> CommitCache<T> {
         true
     }
 
-    pub fn finish(&mut self, id: [u8; 20], result: Result<T, String>) {
+    pub fn finish(&mut self, id: K, result: Result<T, String>) {
         let slot = self.entries.entry(id).or_insert(CommitLoad::Loading);
         *slot = match result {
             Ok(loaded) => CommitLoad::Ready(loaded),
@@ -61,8 +62,8 @@ impl<T> CommitCache<T> {
         };
     }
 
-    /// Drops every commit `keep` does not name.
-    pub fn retain(&mut self, keep: &HashSet<[u8; 20]>) {
+    /// Drops every entry `keep` does not name.
+    pub fn retain(&mut self, keep: &HashSet<K>) {
         self.entries.retain(|id, _| keep.contains(id));
     }
 }
@@ -108,16 +109,19 @@ pub struct AppState {
     pub git_logs: HashMap<usize, crate::tui::panes::git_log::state::GitLogWindowState>,
     /// Cached flat list of all branches and tags for the branch picker.
     pub git_refs: Option<Arc<Vec<crate::git::log::GitRef>>>,
-    /// The diff of each commit a diff window shows, keyed by commit object id.
-    pub commit_diffs: CommitCache<Arc<crate::git::diff::CommitDiff>>,
-    /// The search of each diff window, by commit. In memory only: a search is dropped with
+    pub commit_diffs: CommitCache<crate::git::diff::DiffTarget, Arc<crate::git::diff::CommitDiff>>,
+    /// The search of each diff window. In memory only: a search is dropped with
     /// the window, as a file preview's is.
-    pub diff_searches: HashMap<[u8; 20], crate::tui::search_bar::SearchBar>,
-    /// The folds of each diff window, by commit. Kept apart from `diff_searches`, which Esc
+    pub diff_searches: HashMap<crate::git::diff::DiffTarget, crate::tui::search_bar::SearchBar>,
+    /// The folds of each diff window. Kept apart from `diff_searches`, which Esc
     /// drops whole; not saved with the session.
-    pub diff_views: HashMap<[u8; 20], crate::tui::panes::diff_view::DiffViewState>,
+    pub diff_views:
+        HashMap<crate::git::diff::DiffTarget, crate::tui::panes::diff_view::DiffViewState>,
+    /// Why a diff window's last key did nothing. Kept apart from `diff_searches`, since a
+    /// window without a search refuses too.
+    pub diff_notices: HashMap<crate::git::diff::DiffTarget, crate::tui::notice::Notice>,
     /// The header of each commit a log shows, keyed by commit object id.
-    pub commit_headers: CommitCache<Arc<crate::git::log::CommitHeader>>,
+    pub commit_headers: CommitCache<[u8; 20], Arc<crate::git::log::CommitHeader>>,
     /// Maps editor terminal IDs back to the FileKey they should restore on exit.
     pub terminal_to_preview: HashMap<usize, crate::loader::FileKey>,
     /// Agent conversation tree, read at startup.
@@ -598,7 +602,7 @@ mod tests {
 
     #[test]
     fn a_commit_cache_loads_once_and_keeps_the_answer() {
-        let mut cache: CommitCache<String> = CommitCache::default();
+        let mut cache: CommitCache<[u8; 20], String> = CommitCache::default();
         let id = [1u8; 20];
         assert!(cache.begin(id), "the first ask starts a load");
         assert!(!cache.begin(id), "the second does not");
@@ -612,7 +616,7 @@ mod tests {
 
     #[test]
     fn a_commit_cache_drops_what_no_log_selects() {
-        let mut cache: CommitCache<String> = CommitCache::default();
+        let mut cache: CommitCache<[u8; 20], String> = CommitCache::default();
         cache.begin([1u8; 20]);
         cache.begin([2u8; 20]);
         cache.retain(&HashSet::from([[2u8; 20]]));
@@ -622,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_commit_cache_keeps_every_diff_until_a_prune() {
-        let mut cache: CommitCache<String> = CommitCache::default();
+        let mut cache: CommitCache<[u8; 20], String> = CommitCache::default();
         for byte in 0..64u8 {
             cache.begin([byte; 20]);
         }

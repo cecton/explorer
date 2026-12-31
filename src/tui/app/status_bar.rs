@@ -204,13 +204,13 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                         CommitDiffPaneComponent::folds_apply(state, *id),
                     ) {
                         (true, _) => {
-                            "Up/Down:File  Enter:Open  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
+                            "Up/Down:File  Enter:Open  Left/Right,Space:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                         }
                         (false, true) => {
-                            "Up/Down:File  Left/Right:Fold/Open  Space:Toggle  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
+                            "Up/Down:File  Left/Right,Space:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                         }
                         (false, false) => {
-                            "Up/Down:File  Bksp:Send to back  /,?:Search  n,N:Next/Prev  Esc:Clear search"
+                            "Up/Down:File  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                         }
                     }
                 }
@@ -440,12 +440,13 @@ mod tests {
     #[test]
     fn the_diff_hint_names_only_the_keys_that_act_on_the_top_row() {
         use crate::git::diff::CommitDiff;
+        use crate::git::diff::DiffTarget;
         use crate::git::diff::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::diff_view::DiffRow;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
-        let id = [7u8; 20];
+        let id = DiffTarget::commit([7u8; 20]);
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();
         state.pane_manager.set_focus(window);
@@ -454,7 +455,7 @@ mod tests {
             text: "one".to_string(),
         };
         let diff = std::sync::Arc::new(CommitDiff {
-            summary: String::new(),
+            summary: None,
             lines: std::sync::Arc::new(vec![line(), line()]),
             files: vec![
                 DiffFile {
@@ -475,7 +476,9 @@ mod tests {
                 },
             ],
         });
-        state.diff_views.insert(id, DiffViewState::new(&diff));
+        state
+            .diff_views
+            .insert(id, DiffViewState::new(&diff, Some(FileStatus::Deleted)));
         assert!(!super::hints(&state).1.contains("Enter:Open"));
         state
             .commit_diffs
@@ -486,17 +489,17 @@ mod tests {
             .position(|row| *row == DiffRow::Header(0))
             .expect("a header row");
         assert!(super::hints(&state).1.contains("Enter:Open"));
-        assert!(super::hints(&state).1.contains("Space:Toggle"));
+        assert!(super::hints(&state).1.contains("Space:Fold"));
         state.pane_manager.scroll_mut(&window).offset = header;
         assert!(!super::hints(&state).1.contains("Enter:Open"));
-        assert!(super::hints(&state).1.contains("Space:Toggle"));
+        assert!(super::hints(&state).1.contains("Space:Fold"));
         let total = state.diff_views[&id]
             .rows()
             .iter()
             .position(|row| *row == DiffRow::Total)
             .expect("a total row");
         state.pane_manager.scroll_mut(&window).offset = total;
-        assert!(!super::hints(&state).1.contains("Space:Toggle"));
+        assert!(!super::hints(&state).1.contains("Space:Fold"));
     }
 
     #[test]

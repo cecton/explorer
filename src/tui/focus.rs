@@ -102,7 +102,7 @@ pub(crate) fn close_window(
             state.git_logs.remove(&id);
         }
         Window::CommitDiff(id) => {
-            // A search left with the commit it was made in: its matches name that diff.
+            // A search left with the diff it was made in: its matches name that diff.
             state.diff_searches.remove(&id);
             state.diff_views.remove(&id);
         }
@@ -597,8 +597,9 @@ mod tests {
     /// prune that would drop it, since no log has to be open beside a diff.
     #[test]
     fn closing_a_diff_drops_the_commit_it_showed() {
+        use crate::git::diff::DiffTarget;
         let mut state = AppState::blank_for_test();
-        let id = [7u8; 20];
+        let id = DiffTarget::commit([7u8; 20]);
         state
             .pane_manager
             .push_window(Window::CommitDiff(id), Side::After);

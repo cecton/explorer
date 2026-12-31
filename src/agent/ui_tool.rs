@@ -39,7 +39,7 @@ pub fn spec() -> crate::agent::llm::ToolSpec {
              when they point at their screen (\"check my terminal\"). The answer is a \
              snapshot taken at the call, and the call fails if Explorer does not answer \
              within 2 seconds. `windows` lists the open windows in stack order \
-             with an id (`terminal:3`, `file:<path>`, `log:1`, `commit:<short hash>`, \
+             with an id (`terminal:3`, `file:<path>`, `log:1`, `commit:<short hash>`, `diff:<a>^..<b>`, `diff:<x>..<y>`, \
              `discussion:2`, `report:1`, `todo:4`), whether each is visible or focused and \
              what it shows (a discussion window showing this turn is marked `<- this turn`, one \
              showing an earlier node of its branch `<- your branch`), plus any open modal and the text selection being dragged (at \

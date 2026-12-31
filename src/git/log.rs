@@ -255,6 +255,15 @@ pub fn load_commit_header(
     })
 }
 
+pub fn load_subject(repo: &gix::ThreadSafeRepository, id: [u8; 20]) -> Result<String, String> {
+    let repo = repo.to_thread_local();
+    let commit = repo
+        .find_commit(gix::ObjectId::from(id))
+        .map_err(|e| format!("find commit: {e}"))?;
+    let subject = first_message_line(commit.message_raw_sloppy());
+    Ok(String::from_utf8_lossy(subject).into_owned())
+}
+
 fn first_message_line(message: &[u8]) -> &[u8] {
     message.split(|&b| b == b'\n').next().unwrap_or(b"")
 }

@@ -148,7 +148,7 @@ pub(super) fn background_services(
                     &mut global_data.state,
                     notify_tx.clone(),
                     id,
-                    String::new(),
+                    None,
                 )
             }
             Window::GitLog(id) => {

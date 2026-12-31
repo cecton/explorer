@@ -20,12 +20,16 @@ pub(crate) enum DiffRow {
 }
 
 /// Files a reader seldom wants line by line: generated lockfiles, the knowledge base, and
-/// files that are only going away. A binary file is a few label lines around its `Binary
-/// files differ` line; folding would hide that line and save nothing, so it stays open.
-fn folded_by_default(file: &crate::git::diff::DiffFile) -> bool {
-    use crate::git::diff::FileStatus;
+/// files that are only going away. `going_away` is the status the diff lists those under:
+/// `Added` in a reversed one, and none in a comparison of two branches, where a file missing
+/// on one side was not removed. A binary file is a few label lines around its `Binary files
+/// differ` line; folding would hide that line and save nothing, so it stays open.
+fn folded_by_default(
+    file: &crate::git::diff::DiffFile,
+    going_away: Option<crate::git::diff::FileStatus>,
+) -> bool {
     !file.binary
-        && (file.status == FileStatus::Deleted
+        && (going_away == Some(file.status)
             || file.path.rsplit('/').next() == Some("Cargo.lock")
             || file.path.starts_with("docs/knowledge/"))
 }
@@ -56,11 +60,12 @@ pub(crate) fn diff_rows(
 
 pub(crate) fn default_collapsed(
     files: &[crate::git::diff::DiffFile],
+    going_away: Option<crate::git::diff::FileStatus>,
 ) -> std::collections::HashSet<usize> {
     files
         .iter()
         .enumerate()
-        .filter(|(_, file)| folded_by_default(file))
+        .filter(|(_, file)| folded_by_default(file, going_away))
         .map(|(index, _)| index)
         .collect()
 }
@@ -589,8 +594,11 @@ pub struct DiffViewState {
 }
 
 impl DiffViewState {
-    pub fn new(diff: &crate::git::diff::CommitDiff) -> Self {
-        let collapsed = crate::tui::panes::diff_view::default_collapsed(&diff.files);
+    pub fn new(
+        diff: &crate::git::diff::CommitDiff,
+        going_away: Option<crate::git::diff::FileStatus>,
+    ) -> Self {
+        let collapsed = crate::tui::panes::diff_view::default_collapsed(&diff.files, going_away);
         let rows =
             crate::tui::panes::diff_view::diff_rows(diff.lines.len(), &diff.files, &collapsed);
         Self {
@@ -722,7 +730,13 @@ pub(crate) mod test_support {
             *byte = u8::from_str_radix(&id[index * 2..index * 2 + 2], 16).unwrap();
         }
         let repo = gix::ThreadSafeRepository::open(root.as_std_path()).unwrap();
-        crate::git::diff::load_commit_diff(&repo, bytes).unwrap()
+        let diff =
+            crate::git::diff::load_diff(&repo, crate::git::diff::DiffTarget::commit(bytes), None)
+                .unwrap();
+        crate::git::diff::CommitChanges {
+            lines: std::sync::Arc::unwrap_or_clone(diff.lines),
+            files: diff.files,
+        }
     }
 
     /// Diff lines with no file behind them, for what only reads lines.
@@ -896,6 +910,8 @@ mod tests {
     fn lockfiles_the_knowledge_base_and_deleted_files_start_folded() {
         use crate::git::diff::DiffFile;
         use crate::git::diff::FileStatus;
+        let deleting = Some(FileStatus::Deleted);
+        let reversing = Some(FileStatus::Added);
         let file = |path: &str, status, binary| DiffFile {
             path: path.to_string(),
             status,
@@ -904,51 +920,52 @@ mod tests {
             removed: 0,
             binary,
         };
-        assert!(folded_by_default(&file(
-            "Cargo.lock",
-            FileStatus::Modified,
-            false
-        )));
-        assert!(folded_by_default(&file(
-            "xtask/Cargo.lock",
-            FileStatus::Modified,
-            false
-        )));
-        assert!(folded_by_default(&file(
-            "docs/knowledge/tui/a.md",
-            FileStatus::Added,
-            false
-        )));
-        assert!(!folded_by_default(&file(
-            "logo.png",
-            FileStatus::Modified,
-            true
-        )));
-        assert!(!folded_by_default(&file(
-            "assets/old.png",
-            FileStatus::Deleted,
-            true
-        )));
-        assert!(folded_by_default(&file(
-            "src/gone.rs",
-            FileStatus::Deleted,
-            false
-        )));
-        assert!(!folded_by_default(&file(
-            "src/main.rs",
-            FileStatus::Modified,
-            false
-        )));
-        assert!(!folded_by_default(&file(
-            "MyCargo.lock",
-            FileStatus::Modified,
-            false
-        )));
-        assert!(!folded_by_default(&file(
-            "docs/knowledgeable.md",
-            FileStatus::Added,
-            false
-        )));
+        assert!(folded_by_default(
+            &file("Cargo.lock", FileStatus::Modified, false),
+            deleting
+        ));
+        assert!(folded_by_default(
+            &file("xtask/Cargo.lock", FileStatus::Modified, false),
+            deleting
+        ));
+        assert!(folded_by_default(
+            &file("docs/knowledge/tui/a.md", FileStatus::Added, false),
+            deleting
+        ));
+        assert!(!folded_by_default(
+            &file("logo.png", FileStatus::Modified, true),
+            deleting
+        ));
+        assert!(!folded_by_default(
+            &file("assets/old.png", FileStatus::Deleted, true),
+            deleting
+        ));
+        assert!(folded_by_default(
+            &file("src/gone.rs", FileStatus::Deleted, false),
+            deleting
+        ));
+        assert!(!folded_by_default(
+            &file("src/main.rs", FileStatus::Modified, false),
+            deleting
+        ));
+        assert!(!folded_by_default(
+            &file("MyCargo.lock", FileStatus::Modified, false),
+            deleting
+        ));
+        assert!(!folded_by_default(
+            &file("docs/knowledgeable.md", FileStatus::Added, false),
+            deleting
+        ));
+        let deleted = file("src/gone.rs", FileStatus::Deleted, false);
+        let added = file("src/new.rs", FileStatus::Added, false);
+        assert!(!folded_by_default(&deleted, reversing));
+        assert!(folded_by_default(&added, reversing));
+        assert!(!folded_by_default(&added, deleting));
+        let lockfile = file("Cargo.lock", FileStatus::Deleted, false);
+        assert!(folded_by_default(&lockfile, reversing));
+        assert!(!folded_by_default(&deleted, None));
+        assert!(!folded_by_default(&added, None));
+        assert!(folded_by_default(&lockfile, None));
     }
 
     #[test]

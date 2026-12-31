@@ -961,15 +961,16 @@ mod tests {
     #[test]
     fn the_bar_of_a_diff_that_fits_shows_the_content_not_the_overscroll_room() {
         use crate::git::diff::CommitDiff;
+        use crate::git::diff::DiffTarget;
         use crate::git::diff::{DiffKind, FileStatus};
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
-        let id = [7u8; 20];
+        let id = DiffTarget::commit([7u8; 20]);
         let window = Window::CommitDiff(id);
         let mut state = AppState::blank_for_test();
         let diff = CommitDiff {
-            summary: String::new(),
+            summary: None,
             lines: std::sync::Arc::new(vec![crate::git::diff::DiffLine {
                 kind: DiffKind::Context,
                 text: "one".to_string(),
@@ -983,7 +984,9 @@ mod tests {
                 binary: false,
             }],
         };
-        state.diff_views.insert(id, DiffViewState::new(&diff));
+        state
+            .diff_views
+            .insert(id, DiffViewState::new(&diff, Some(FileStatus::Deleted)));
         let rows = state.diff_views[&id].rows().len();
         state.pane_manager.scroll_mut(&window).page_size = 24;
         // What the window itself allows: past the content, until the header is on top.

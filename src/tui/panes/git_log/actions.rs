@@ -205,13 +205,17 @@ pub(crate) fn run_action(
 ) -> Option<String> {
     match action {
         LogAction::Diff => {
+            use crate::git::diff::DiffTarget;
             let summary = state
                 .git_logs
                 .get(&window_id)
                 .and_then(crate::tui::panes::git_log::list::selected_summary);
             if let Some((id, summary)) = id.zip(summary) {
                 crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent::open(
-                    state, main_tx, id, summary,
+                    state,
+                    main_tx,
+                    DiffTarget::commit(id),
+                    Some(summary),
                 );
             }
             None
@@ -566,6 +570,7 @@ mod tests {
     /// log already knew so the window has a name before the diff is computed.
     #[tokio::test]
     async fn enter_opens_the_diff_of_the_selected_commit() {
+        use crate::git::diff::DiffTarget;
         use crate::tui::pane_manager::Window;
         let (mut global, mut component, id) = log_in_a_frame();
         component
@@ -580,11 +585,11 @@ mod tests {
                 .state
                 .pane_manager
                 .window_stack
-                .contains(&Window::CommitDiff(id))
+                .contains(&Window::CommitDiff(DiffTarget::commit(id)))
         );
         assert_eq!(
             global.state.pane_manager.focused_window(),
-            Some(Window::CommitDiff(id))
+            Some(Window::CommitDiff(DiffTarget::commit(id)))
         );
     }
     /// A refused action says why in the title bar: it changes nothing else on screen, so

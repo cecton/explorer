@@ -43,7 +43,7 @@ manager, tmux, a file manager, `tig` and an agent CLI held together by habit:
 
 ### The workspace
 
-Everything is a window: a file, a terminal, a git log, a commit diff, a conversation.
+Everything is a window: a file, a terminal, a git log, a diff, a conversation.
 Windows live in one stack, and Explorer tiles them by itself: about 100 cells per column,
 as many columns as the surface width over 100 rounds to, and at least one, each window a
 full, a half, a third or a quarter of a column.
@@ -199,10 +199,15 @@ devshell, saves no session, and exits once you pick a project or press Esc. Quit
 diff of a commit: a `--stat` block of the files it touches, with their change counts and
 a `+/-` bar, then each file's diff. A click on a file row jumps to its diff and unfolds
 it, and a click on a header toggles its fold. `Up` and `Down` step between the files,
-`Shift+Up` and `Shift+Down` scroll one row, `Space`, `Left` and `Right` fold and
-unfold a file (`Cargo.lock`, `docs/knowledge/` and deleted files start folded), and
-`/`, `?`, `n` and `N` search the diff. Several logs can be open at once. Status and
-blame are planned, to finish replacing `tig`.
+`Shift+Up` and `Shift+Down` scroll one row, `Space`, `Left` and `Right` fold and unfold a
+file (`Cargo.lock`, `docs/knowledge/` and deleted files start folded; a reversed diff
+folds added files instead of deleted ones, and a comparison folds neither), and `/`, `?`,
+`n` and `N` search the diff. `<` and `>` swallow the diff window just before or after
+this one: the diff then covers everything both showed, from the oldest commit to the
+newest. Two commits on diverged branches are compared with each other instead, and other
+diverged diffs do not join. `r` reverses a diff. `l` opens the git log at the newest
+commit of the diff, and `L` opens it before the diff instead of after. Several logs can
+be open at once. Status and blame are planned, to finish replacing `tig`.
 
 ### The agent
 
