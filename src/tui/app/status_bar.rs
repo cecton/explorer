@@ -442,10 +442,10 @@ mod tests {
         let diff_of = |files| {
             std::sync::Arc::new(CommitDiff {
                 summary: None,
-                lines: std::sync::Arc::new(vec![DiffLine {
-                    kind: DiffKind::FileHeader,
-                    text: "diff --git a/a b/a".to_string(),
-                }]),
+                lines: std::sync::Arc::new(vec![DiffLine::new(
+                    DiffKind::FileHeader,
+                    "diff --git a/a b/a".to_string(),
+                )]),
                 files,
             })
         };

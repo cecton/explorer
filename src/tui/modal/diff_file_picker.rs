@@ -266,8 +266,7 @@ mod tests {
             .map(|(path, counts)| {
                 let start = lines.len();
                 for kind in [DiffKind::FileHeader, DiffKind::Context, DiffKind::Context] {
-                    let text = path.to_string();
-                    lines.push(DiffLine { kind, text });
+                    lines.push(DiffLine::new(kind, path.to_string()));
                 }
                 let (added, removed) = counts.unwrap_or_default();
                 DiffFile {

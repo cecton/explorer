@@ -972,10 +972,10 @@ mod tests {
         let mut state = AppState::blank_for_test();
         let diff = CommitDiff {
             summary: None,
-            lines: std::sync::Arc::new(vec![crate::git::diff::DiffLine {
-                kind: DiffKind::Context,
-                text: "one".to_string(),
-            }]),
+            lines: std::sync::Arc::new(vec![crate::git::diff::DiffLine::new(
+                DiffKind::Context,
+                "one".to_string(),
+            )]),
             files: vec![crate::git::diff::DiffFile {
                 path: "x".to_string(),
                 status: FileStatus::Modified,

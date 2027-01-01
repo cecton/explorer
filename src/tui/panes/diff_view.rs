@@ -2,12 +2,14 @@
 //! and their folds make, and the painting of that list, wrapped to the pane. It knows
 //! nothing of the app's state, so any diff can be shown through it.
 //!
-//! Side by side, a row of a hunk holds an old line and a new one. A run of removed lines and
-//! the run of added lines right after it are paired in order, first with first, whatever they
-//! say; the longer run leaves blanks across from its end. The `---` and `+++` lines name the
-//! file of each half, and an `@@` line is on both, which keeps the divider unbroken. Headers
-//! and files with nothing on one of the sides keep the whole width. The caller says which
-//! mode applies: this view knows neither the window nor the terminal.
+//! Side by side, a row of a hunk holds an old line and a new one. In a run of removed lines
+//! and the run of added lines right after it, a line is across from its partner, the line it
+//! was rewritten to. The lines between two such rows are put beside each other in order, first
+//! with first, whatever they say; the longer side leaves blanks across from its end. The
+//! `---` and `+++` lines name the file of each half, and an `@@` line is on both, which keeps
+//! the divider unbroken. Headers and files with nothing on one of the sides keep the whole
+//! width. The caller says which mode applies: this view knows neither the window nor the
+//! terminal.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -74,6 +76,16 @@ pub(crate) fn diff_rows(
     rows
 }
 
+fn by_position(
+    mut olds: std::ops::Range<usize>,
+    mut news: std::ops::Range<usize>,
+) -> impl Iterator<Item = DiffRow> {
+    (0..olds.len().max(news.len())).map(move |_| DiffRow::Pair {
+        old: olds.next(),
+        new: news.next(),
+    })
+}
+
 fn paired_rows(lines: &[crate::git::diff::DiffLine], body: std::ops::Range<usize>) -> Vec<DiffRow> {
     use crate::git::diff::DiffKind;
     let run_end = |start: usize, kind: DiffKind| {
@@ -89,11 +101,18 @@ fn paired_rows(lines: &[crate::git::diff::DiffLine], body: std::ops::Range<usize
             DiffKind::Del | DiffKind::Add if in_hunk => {
                 let added = run_end(at, DiffKind::Del);
                 let end = run_end(added, DiffKind::Add);
-                let (mut old, mut new) = (at..added, added..end);
-                rows.extend((0..old.len().max(new.len())).map(|_| DiffRow::Pair {
-                    old: old.next(),
-                    new: new.next(),
-                }));
+                let partners =
+                    (at..added).filter_map(|old| lines[old].partner.map(|new| (old, new)));
+                let (mut next_old, mut next_new) = (at, added);
+                for (old, new) in partners {
+                    rows.extend(by_position(next_old..old, next_new..new));
+                    rows.push(DiffRow::Pair {
+                        old: Some(old),
+                        new: Some(new),
+                    });
+                    (next_old, next_new) = (old + 1, new + 1);
+                }
+                rows.extend(by_position(next_old..added, next_new..end));
                 at = end;
                 continue;
             }
@@ -800,10 +819,7 @@ pub(crate) mod test_support {
         use crate::git::diff::DiffKind;
         texts
             .iter()
-            .map(|text| crate::git::diff::DiffLine {
-                kind: DiffKind::Context,
-                text: (*text).to_string(),
-            })
+            .map(|text| crate::git::diff::DiffLine::new(DiffKind::Context, (*text).to_string()))
             .collect()
     }
 }
@@ -1096,6 +1112,31 @@ mod tests {
         assert_eq!(
             paired("ctx\n", "x\nctx\n"),
             [(None, Some(4)), (Some(5), Some(5))]
+        );
+    }
+
+    #[test]
+    fn partners_share_a_row_and_the_lines_between_them_are_put_side_by_side() {
+        assert_eq!(
+            paired(
+                "let a = foo(x);\nlet b = bar(y);\n",
+                "let a = foo(zed);\n// new\nlet b = bar(w, y);\n"
+            ),
+            [(Some(4), Some(6)), (None, Some(7)), (Some(5), Some(8))]
+        );
+        assert_eq!(
+            paired(
+                "one\nlet a = foo(x);\ntwo\nthree\n",
+                "1\n2\nlet a = foo(y);\n3\n"
+            ),
+            [
+                (Some(4), Some(8)),
+                (None, Some(9)),
+                (Some(5), Some(10)),
+                (Some(6), Some(11)),
+                (Some(7), None),
+            ],
+            "leftovers before and after a pair"
         );
     }
 

@@ -6,6 +6,8 @@
 //! everything both showed. Only a line of history has such a range, so diverged diffs refuse
 //! to join, except two single commits, which are then compared with each other.
 
+mod words;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DiffKind {
     FileHeader,
@@ -20,6 +22,18 @@ pub enum DiffKind {
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: String,
+    /// The line this one was rewritten to or from, by its index in the lines of the diff.
+    pub partner: Option<usize>,
+}
+
+impl DiffLine {
+    pub fn new(kind: DiffKind, text: String) -> Self {
+        Self {
+            kind,
+            text,
+            partner: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -232,10 +246,7 @@ pub fn classify_diff(text: &str) -> Vec<DiffLine> {
             } else {
                 DiffKind::Context
             };
-            DiffLine {
-                kind,
-                text: expand_tabs(line),
-            }
+            DiffLine::new(kind, expand_tabs(line))
         })
         .collect()
 }
@@ -384,6 +395,7 @@ pub fn diff_trees(
         let binary = file_diff(algorithm, &path, &sides, &mut text)?;
         let start = out.lines.len();
         out.lines.extend(classify_diff(&text));
+        crate::git::diff::words::mark_changes(&mut out.lines, start);
         let own = &out.lines[start..];
         out.files.push(DiffFile {
             path,
