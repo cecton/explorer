@@ -156,8 +156,9 @@ impl TodoComponent {
         }
     }
 
-    /// Opens the panel on the todo list with `todo` selected and the status or priority
-    /// picker already open, so the window reuses the list's picker and reason line.
+    /// Opens the panel on the todo list, which selects the focused window's item, with the
+    /// status or priority picker already open, so the window reuses the list's picker and
+    /// reason line.
     fn open_picker(
         state: &mut crate::tui::state::AppState,
         todo: &crate::todo::TodoId,
@@ -174,10 +175,6 @@ impl TodoComponent {
             return;
         };
         crate::tui::modal::conversation_tree::open(state, TreeMode::Todo);
-        state.todo_view.list.query.set_text("");
-        state.todo_view.list.end_search();
-        crate::tui::modal::conversation_tree::ConversationTreeComponent::reveal_todo(state, todo);
-        state.todo_view.list.selected = Some(todo.clone());
         state.todo_view.pending = Some(pending);
     }
 

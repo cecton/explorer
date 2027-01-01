@@ -383,8 +383,9 @@ pub(crate) fn open(
     state.todo_view.armed_delete = None;
     state.notice = None;
     state.tree_mode = mode;
-    if mode == TreeMode::Conversations {
-        reveal_focused_conversation(state);
+    match mode {
+        TreeMode::Conversations => reveal_focused_conversation(state),
+        TreeMode::Todo => reveal_focused_todo(state),
     }
     Modal::open(state, Modal::ConversationTree);
 }
@@ -407,8 +408,27 @@ fn reveal_focused_conversation(state: &mut crate::tui::state::AppState) {
         state.tree_view.list.query.set_text("");
     }
     ConversationTreeComponent::reveal(state, RowTarget::Node(id));
-    state.tree_view.center_selection = true;
+    state.tree_view.list.center_selection = true;
     state.mark_session_dirty();
+}
+
+/// A held filter is dropped here for the same reason as in [`reveal_focused_conversation`].
+/// A draft window has no item yet, so it leaves the list as it was.
+fn reveal_focused_todo(state: &mut crate::tui::state::AppState) {
+    use crate::tui::pane_manager::Window;
+    let Some(Window::Todo(window)) = state.pane_manager.focused_window() else {
+        return;
+    };
+    let Some(todo) = state
+        .todo_windows
+        .get(&window)
+        .map(|shown| shown.todo.clone())
+    else {
+        return;
+    };
+    state.todo_view.list.query.set_text("");
+    ConversationTreeComponent::reveal_todo(state, todo);
+    state.todo_view.list.center_selection = true;
 }
 
 /// Closes the panel, ending the `/` filter as Enter does: the query stays applied, and the
@@ -1042,7 +1062,7 @@ mod panel_tests {
         let id = crate::conversation::NodeId::new("c1");
         assert_eq!(state.tree_view.list.selected, Some(RowTarget::Node(id)));
         assert!(!state.tree_view.list.filtering());
-        assert!(state.tree_view.center_selection);
+        assert!(state.tree_view.list.center_selection);
         assert!(
             state.session_dirty,
             "the session saves the filter and the folds"
@@ -1059,13 +1079,13 @@ mod panel_tests {
     fn opening_from_another_window_leaves_the_selection_alone() {
         use crate::tui::modal::conversation_tree::state::TreeMode;
         let (mut state, _tree) = open_panel();
-        assert!(!state.tree_view.center_selection);
+        assert!(!state.tree_view.list.center_selection);
         assert_eq!(state.tree_view.list.selected, None);
         state.tree_view.list.query.set_text("queue");
         open(&mut state, TreeMode::Conversations);
         assert!(state.tree_view.list.filtering());
         assert_eq!(state.tree_view.list.selected, None);
-        assert!(!state.tree_view.center_selection);
+        assert!(!state.tree_view.list.center_selection);
     }
 
     #[test]
@@ -1077,7 +1097,7 @@ mod panel_tests {
         let mut tree = crate::tui::modal::conversation_tree::ConversationTreeComponent::new();
         open(&mut state, TreeMode::Conversations);
         render(&mut state, &mut tree, vp_width(20) + vp_height(10));
-        assert!(!state.tree_view.center_selection);
+        assert!(!state.tree_view.list.center_selection);
         let page = state.tree_view.list.scroll.page_size;
         let offset = state.tree_view.list.scroll.offset;
         assert!(offset > 0);

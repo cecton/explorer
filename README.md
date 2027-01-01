@@ -294,11 +294,12 @@ summary, and writes it again whenever the body changes, whoever changes it; for 
 it also writes the title.
 
 `<leader>c` opens the Conversation Tree panel on the conversation tree and `<leader>t` on
-the todo list, whatever list was shown last. While the panel is open each of the two keys
-toggles its own list: the key of the list in front closes the panel, the other one brings
-its list forward, leaving both lists' filter, cursor and scroll alone, and does nothing
-while a filter is being typed or a status, priority or reason is being chosen. `Tab`
-switches between the two (and back, with `Shift`+`Tab`): the items as a
+the todo list, whatever list was shown last. Opened from a conversation or todo window, it
+selects what that window shows, clearing the list's filter. While the panel is open each
+of the two keys toggles its own list: the key of the list in front closes the panel, the
+other one brings its list forward, leaving both lists' filter, cursor and scroll alone,
+and does nothing while a filter is being typed or a status, priority or reason is being
+chosen. `Tab` switches between the two (and back, with `Shift`+`Tab`): the items as a
 hierarchy, by status then priority, the selected one showing its summary; `/` filters,
 the closed and done ones stay listed last, `s` and `p` set the status and the priority, with an
 optional reason, `n` and `N` add a top-level item, in a window after or

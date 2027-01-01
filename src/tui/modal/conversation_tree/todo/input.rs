@@ -155,14 +155,16 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         }
     }
 
-    /// Opens the folds that hide `id`.
-    pub(crate) fn reveal_todo(state: &mut crate::tui::state::AppState, id: &crate::todo::TodoId) {
+    /// Selects `id`, opening the folds that hide it.
+    pub(crate) fn reveal_todo(state: &mut crate::tui::state::AppState, id: crate::todo::TodoId) {
         let store = state.todos.read();
-        let mut ancestor = store.item(id).and_then(|item| item.parent.clone());
+        let mut ancestor = store.item(&id).and_then(|item| item.parent.clone());
         while let Some(current) = ancestor {
             state.todo_view.collapsed.remove(&current);
             ancestor = store.item(&current).and_then(|item| item.parent.clone());
         }
+        drop(store);
+        state.todo_view.list.selected = Some(id);
     }
 
     fn handle_todo_search(state: &mut crate::tui::state::AppState, input_event: &InputEvent) {
@@ -176,8 +178,7 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
                     .map(|row| row.id.clone())
                     .or_else(|| state.todo_view.list.before_search.take());
                 if let Some(id) = kept {
-                    Self::reveal_todo(state, &id);
-                    state.todo_view.list.selected = Some(id);
+                    Self::reveal_todo(state, id);
                 }
             }
             state.todo_view.list.query.clear();
@@ -751,5 +752,65 @@ mod tests {
             state.pane_manager.focused_window(),
             Some(Window::Todo(window))
         );
+    }
+
+    #[test]
+    fn opening_from_a_todo_window_selects_and_centres_its_item() {
+        let mut items = vec![("item", None, Status::Todo, Priority::P2); 40];
+        items[21].1 = Some(20);
+        let (_tmp, mut state, mut component, ids) = panel(&items);
+        crate::tui::panes::todo::TodoComponent::open(&mut state, ids[21].clone());
+        state.todo_view.collapsed.insert(ids[20].clone());
+        state.todo_view.list.query.set_text("zzz");
+
+        let open_and_paint = |state: &mut AppState, component: &mut ConversationTreeComponent| {
+            open_panel(state);
+            crate::tui::modal::conversation_tree::render(
+                state,
+                component,
+                vp_width(40) + vp_height(12),
+            );
+        };
+        open_and_paint(&mut state, &mut component);
+        assert!(!state.todo_view.list.filtering());
+        assert!(!state.todo_view.collapsed.contains(&ids[20]));
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[21]));
+        assert!(!state.todo_view.list.center_selection);
+        let row = ConversationTreeComponent::todo_rows(&state)
+            .iter()
+            .position(|row| row.id == ids[21])
+            .unwrap();
+        let centred = state.todo_view.list.scroll.offset;
+        assert_eq!(centred + state.todo_view.list.scroll.page_size / 2, row);
+
+        crate::tui::modal::conversation_tree::close(&mut state);
+        state.todo_view.list.scroll.offset = 0;
+        open_and_paint(&mut state, &mut component);
+        assert_eq!(
+            state.todo_view.list.scroll.offset, centred,
+            "an item already selected is centred again"
+        );
+    }
+
+    #[test]
+    fn opening_without_an_item_in_focus_leaves_the_selection_alone() {
+        let (_tmp, mut state, _component, ids) = panel(&[
+            ("first", None, Status::Todo, Priority::P2),
+            ("second", None, Status::Todo, Priority::P2),
+        ]);
+        state.todo_view.list.selected = Some(ids[1].clone());
+        state.todo_view.list.query.set_text("second");
+        let assert_untouched = |state: &AppState| {
+            assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
+            assert!(state.todo_view.list.filtering());
+            assert!(!state.todo_view.list.center_selection);
+        };
+        open_panel(&mut state);
+        assert_untouched(&state);
+        crate::tui::modal::conversation_tree::close(&mut state);
+
+        crate::tui::panes::todo::TodoComponent::open_draft(&mut state, Some(ids[0].clone()));
+        open_panel(&mut state);
+        assert_untouched(&state);
     }
 }

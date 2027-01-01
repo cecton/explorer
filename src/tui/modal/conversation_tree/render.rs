@@ -532,26 +532,14 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
 
         state.tree_view.list.scroll.scroll_max = lines.len();
         state.tree_view.list.scroll.clamp();
-        let mut scroll = state.tree_view.list.scroll.offset;
-        if state.tree_view.center_selection && total_rows > 0 {
-            let (start, end) = selected_span;
-            let middle = (start + end) / 2;
-            scroll = middle
-                .saturating_sub(total_rows / 2)
-                .min(state.tree_view.list.scroll.max_offset());
-            state.tree_view.list.scroll.offset = scroll;
-            state.tree_view.list.shown = selected_target.clone();
-            state.tree_view.center_selection = false;
-        } else if state.tree_view.list.shown != selected_target && total_rows > 0 {
-            let (start, end) = selected_span;
-            scroll =
-                crate::tui::widgets::scrollbar::into_view(scroll, start, end - start, total_rows);
-            state.tree_view.list.scroll.offset = scroll;
-            state.tree_view.list.shown = selected_target.clone();
-        } else if was_at_scroll_max && total_rows > 0 {
-            scroll = state.tree_view.list.scroll.max_offset();
-            state.tree_view.list.scroll.offset = scroll;
+        let list = &mut state.tree_view.list;
+        if !list.anchor(selected_target.as_ref(), selected_span)
+            && was_at_scroll_max
+            && total_rows > 0
+        {
+            list.scroll.offset = list.scroll.max_offset();
         }
+        let scroll = list.scroll.offset;
 
         let painter = LinePainter {
             tree: &tree,
