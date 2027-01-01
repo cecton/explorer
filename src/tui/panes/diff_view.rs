@@ -7,9 +7,9 @@
 //! was rewritten to. The lines between two such rows are put beside each other in order, first
 //! with first, whatever they say; the longer side leaves blanks across from its end. The
 //! `---` and `+++` lines name the file of each half, and an `@@` line is on both, which keeps
-//! the divider unbroken. Headers and files with nothing on one of the sides keep the whole
-//! width. The caller says which mode applies: this view knows neither the window nor the
-//! terminal.
+//! the divider unbroken. File headers and the message line of a binary file keep the whole
+//! width; an added or deleted file leaves the other half blank. The caller says which mode
+//! applies: this view knows neither the window nor the terminal.
 //!
 //! In both modes the words that differ between a line and its partner are marked, and a
 //! search match covers the mark where both apply.
@@ -59,7 +59,6 @@ pub(crate) fn diff_rows(
     collapsed: &std::collections::HashSet<usize>,
     mode: DiffMode,
 ) -> Vec<DiffRow> {
-    use crate::git::diff::FileStatus;
     let mut rows = Vec::new();
     let mut next = 0;
     for (index, file) in files.iter().enumerate() {
@@ -67,10 +66,9 @@ pub(crate) fn diff_rows(
         rows.push(DiffRow::Header(index));
         if !collapsed.contains(&index) {
             let body = file.lines.start + 1..file.lines.end;
-            let two_sided = file.status == FileStatus::Modified && !file.binary;
             match mode {
-                DiffMode::SideBySide if two_sided => rows.extend(paired_rows(lines, body)),
-                _ => rows.extend(body.map(DiffRow::Line)),
+                DiffMode::SideBySide => rows.extend(paired_rows(lines, body)),
+                DiffMode::Unified => rows.extend(body.map(DiffRow::Line)),
             }
         }
         next = file.lines.end;
@@ -1188,15 +1186,36 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_nothing_on_one_side_keeps_the_whole_width() {
+    fn a_file_on_one_side_only_leaves_the_other_half_blank() {
         let changes = commit_changes(&[
             ("gone", Some("x\n"), None),
             ("new", None, Some("x\n")),
             ("picture", Some("\0a"), Some("\0b")),
         ]);
         assert!(changes.files[2].binary);
-        let rows = |mode| diff_rows(&changes.lines, &changes.files, &Default::default(), mode);
-        assert_eq!(rows(DiffMode::SideBySide), rows(DiffMode::Unified));
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &Default::default(),
+            DiffMode::SideBySide,
+        );
+        let pair = |old, new| DiffRow::Pair { old, new };
+        assert_eq!(
+            rows,
+            [
+                DiffRow::Header(0),
+                pair(Some(1), Some(2)),
+                pair(Some(3), Some(3)),
+                pair(Some(4), None),
+                DiffRow::Header(1),
+                pair(Some(6), Some(7)),
+                pair(Some(8), Some(8)),
+                pair(None, Some(9)),
+                DiffRow::Header(2),
+                pair(Some(11), Some(12)),
+                DiffRow::Line(13),
+            ]
+        );
     }
 
     fn side_by_side(
