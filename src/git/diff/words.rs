@@ -1,10 +1,14 @@
-//! Which added line a removed line became. A block of removed lines followed by added ones
-//! is matched by the words its lines share, in order, so that a line inserted in the middle
-//! does not shift every line after it away from the one it replaces.
+//! Which added line a removed line became, and the words that changed between them. A block of
+//! removed lines followed by added ones is matched by the words its lines share, in order, so
+//! that a line inserted in the middle does not shift every line after it away from the one it
+//! replaces.
 //!
 //! The work is bounded twice, since the lines of a block bound the comparisons but not what
 //! each of them costs: a pair of minified files is two lines. Past either limit no line of
 //! the block has a partner.
+//!
+//! Changed white space is left out of the changed words, unless nothing else differs: the two
+//! lines would then look the same.
 
 const MAX_LINE_COMBINATIONS: usize = 2500;
 const MAX_WORD_COMBINATIONS: usize = 100_000_000;
@@ -26,12 +30,22 @@ pub fn mark_changes(lines: &mut [crate::git::diff::DiffLine], start: usize) {
         };
         let added = run_end(at, DiffKind::Del);
         let end = run_end(added, DiffKind::Add);
-        for (old, new) in partners(&lines[at..added], &lines[added..end]) {
-            lines[at + old].partner = Some(added + new);
-            lines[added + new].partner = Some(at + old);
+        for rewrite in rewrites(&lines[at..added], &lines[added..end]) {
+            let (old, new) = (at + rewrite.old, added + rewrite.new);
+            lines[old].partner = Some(new);
+            lines[old].changed = rewrite.old_changed;
+            lines[new].partner = Some(old);
+            lines[new].changed = rewrite.new_changed;
         }
         at = end;
     }
+}
+
+struct Rewrite {
+    old: usize,
+    new: usize,
+    old_changed: Vec<std::ops::Range<usize>>,
+    new_changed: Vec<std::ops::Range<usize>>,
 }
 
 struct Words<'a> {
@@ -83,10 +97,10 @@ fn visible_size(word: &str) -> usize {
     }
 }
 
-fn partners(
+fn rewrites(
     old: &[crate::git::diff::DiffLine],
     new: &[crate::git::diff::DiffLine],
-) -> Vec<(usize, usize)> {
+) -> Vec<Rewrite> {
     let combinations = old.len() * new.len();
     if combinations == 0 || combinations > MAX_LINE_COMBINATIONS {
         return Vec::new();
@@ -122,11 +136,18 @@ fn partners(
             best[i][j] = paired.max(best[i + 1][j]).max(best[i][j + 1]);
         }
     }
-    let mut pairs = Vec::new();
+    let mut found = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < old.len() && j < new.len() {
         if similar[i][j].is_some_and(|similar| similar + best[i + 1][j + 1] >= best[i][j]) {
-            pairs.push((i, j));
+            let (old_changed, new_changed) =
+                changed_words(&old[i], &new[j], &mut diff, interner.num_tokens());
+            found.push(Rewrite {
+                old: i,
+                new: j,
+                old_changed,
+                new_changed,
+            });
             i += 1;
             j += 1;
         } else if best[i + 1][j] >= best[i][j + 1] {
@@ -135,7 +156,7 @@ fn partners(
             j += 1;
         }
     }
-    pairs
+    found
 }
 
 fn similarity(
@@ -164,6 +185,58 @@ fn similarity(
         .map(|(_, word)| visible_size(word))
         .sum();
     share(kept)
+}
+
+fn changed_words(
+    old: &Words<'_>,
+    new: &Words<'_>,
+    diff: &mut gix::diff::blob::Diff,
+    num_tokens: u32,
+) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    diff.compute_with(
+        gix::diff::blob::Algorithm::Myers,
+        &old.tokens,
+        &new.tokens,
+        num_tokens,
+    );
+    let removed = |index| diff.is_removed(index);
+    let added = |index| diff.is_added(index);
+    let visible = |words: &[&str], changed: &dyn Fn(u32) -> bool| {
+        (0..)
+            .zip(words)
+            .any(|(index, word)| changed(index) && visible_size(word) > 0)
+    };
+    let only_space = !visible(&old.words, &removed) && !visible(&new.words, &added);
+    (
+        changed_ranges(&old.words, only_space, removed),
+        changed_ranges(&new.words, only_space, added),
+    )
+}
+
+fn changed_ranges(
+    words: &[&str],
+    mark_space: bool,
+    changed: impl Fn(u32) -> bool,
+) -> Vec<std::ops::Range<usize>> {
+    const SIGN: usize = 1;
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = SIGN;
+    let mut joins = false;
+    for (index, word) in (0..).zip(words) {
+        let end = start + word.len();
+        let space = visible_size(word) == 0;
+        if changed(index) && (mark_space || !space) {
+            match ranges.last_mut() {
+                Some(last) if joins => last.end = end,
+                _ => ranges.push(start..end),
+            }
+            joins = true;
+        } else if !space {
+            joins = false;
+        }
+        start = end;
+    }
+    ranges
 }
 
 #[cfg(test)]
@@ -248,6 +321,75 @@ mod tests {
         };
         assert_eq!(partners_of(&block(10_000)), [None, Some(2), Some(1)]);
         assert_eq!(partners_of(&block(10_001)), [None; 3]);
+    }
+
+    fn changed_of(old: &str, new: &str) -> [Vec<String>; 2] {
+        let lines = marked(&format!("@@ -1 +1 @@\n-{old}\n+{new}\n"));
+        assert_eq!(lines[1].partner, Some(2), "{old:?} became {new:?}");
+        [1, 2].map(|line| {
+            let line = &lines[line];
+            line.changed
+                .iter()
+                .map(|range| line.text[range.clone()].to_string())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn only_the_words_that_differ_are_marked() {
+        assert_eq!(
+            changed_of("let a = foo(x);", "let a = foo(zed);"),
+            [["x"], ["zed"]]
+        );
+        assert_eq!(
+            changed_of("call(a, b, first)", "call(c, b, second)"),
+            [["a", "first"], ["c", "second"]]
+        );
+    }
+
+    #[test]
+    fn an_insertion_marks_nothing_on_the_old_line() {
+        assert_eq!(
+            changed_of("let b = bar(y);", "let b = bar(w, y);"),
+            [vec![], vec!["w,".to_string()]]
+        );
+    }
+
+    #[test]
+    fn changed_words_with_only_white_space_between_them_are_one_range() {
+        assert_eq!(
+            changed_of("the quick fox jumps over", "the slow  cat jumps over"),
+            [["quick fox"], ["slow  cat"]]
+        );
+    }
+
+    #[test]
+    fn white_space_is_marked_only_when_nothing_else_differs() {
+        assert_eq!(
+            changed_of("    foo(a)", "        foo(a)"),
+            [vec![], vec!["    ".to_string()]]
+        );
+        assert_eq!(changed_of("foo(a)  ", "foo(a)"), [vec!["  "], vec![]]);
+        assert_eq!(changed_of("  foo(a)", "    foo(b)"), [["a"], ["b"]]);
+        assert_eq!(
+            changed_of("foo(a)\r", "foo(a)"),
+            [Vec::<String>::new(), vec![]],
+            "the loader drops the carriage return"
+        );
+    }
+
+    #[test]
+    fn ranges_count_the_sign_expanded_tabs_and_wide_characters() {
+        let lines = marked("@@ -1 +1 @@\n-\tlog(\"日本\", a)\n+\tlog(\"日本\", b)\n");
+        assert_eq!(lines[2].text, "+    log(\"日本\", b)");
+        for line in &lines[1..] {
+            assert_eq!(
+                line.changed,
+                std::slice::from_ref(&(19..20)),
+                "{}",
+                line.text
+            );
+        }
     }
 
     #[test]

@@ -495,17 +495,20 @@ const MARKER_STRENGTH: f32 = 0.4;
 /// background, since `ui.selection` barely differs from it in many themes. The mix needs
 /// both in RGB; with a color of the terminal's on either side it is `ui.selection`.
 pub(crate) fn marker_bg(theme: &HelixTheme) -> Color {
-    let (Some(pane_bg), Some(accent)) = (theme.ui.background.rgb(), theme.ui.warning.rgb()) else {
-        return theme.ui.selection;
+    mix(theme.ui.background, theme.ui.warning, MARKER_STRENGTH).unwrap_or(theme.ui.selection)
+}
+
+/// `None` when either is a color of the terminal's, whose RGB value is unknown.
+pub(crate) fn mix(bg: Color, accent: Color, strength: f32) -> Option<Color> {
+    let (bg, accent) = (bg.rgb()?, accent.rgb()?);
+    let channel = |bg: u8, accent: u8| {
+        (f32::from(bg) + (f32::from(accent) - f32::from(bg)) * strength).round() as u8
     };
-    let mix = |bg: u8, accent: u8| {
-        (f32::from(bg) + (f32::from(accent) - f32::from(bg)) * MARKER_STRENGTH).round() as u8
-    };
-    Color::from_u8(
-        mix(pane_bg.red, accent.red),
-        mix(pane_bg.green, accent.green),
-        mix(pane_bg.blue, accent.blue),
-    )
+    Some(Color::from_u8(
+        channel(bg.red, accent.red),
+        channel(bg.green, accent.green),
+        channel(bg.blue, accent.blue),
+    ))
 }
 
 #[cfg(test)]

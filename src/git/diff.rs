@@ -24,6 +24,8 @@ pub struct DiffLine {
     pub text: String,
     /// The line this one was rewritten to or from, by its index in the lines of the diff.
     pub partner: Option<usize>,
+    /// What differs from the partner, as byte ranges of `text`, its sign counted.
+    pub changed: Vec<std::ops::Range<usize>>,
 }
 
 impl DiffLine {
@@ -32,6 +34,7 @@ impl DiffLine {
             kind,
             text,
             partner: None,
+            changed: Vec::new(),
         }
     }
 }

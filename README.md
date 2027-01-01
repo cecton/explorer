@@ -206,7 +206,8 @@ file (`Cargo.lock`, `docs/knowledge/` and deleted files start folded; a reversed
 folds added files instead of deleted ones, and a comparison folds neither), and `/`, `?`,
 `n` and `N` search the diff. `s` shows the old lines beside the new ones, in a window two
 columns wide, and `s` again goes back. Where the diff has a single column, beside the window
-you moved to or in a terminal under 150 cells, it is unified until it gets both back. `<` and `>` swallow the diff window just before or after
+you moved to or in a terminal under 150 cells, it is unified until it gets both back. Either
+way, a removed line and the added line it became have the words that differ marked. `<` and `>` swallow the diff window just before or after
 this one: the diff then covers everything both showed, from the oldest commit to the
 newest. Two commits on diverged branches are compared with each other instead, and other
 diverged diffs do not join. `r` reverses a diff. `l` opens the git log at the newest

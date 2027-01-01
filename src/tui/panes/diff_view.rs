@@ -10,6 +10,9 @@
 //! the divider unbroken. Headers and files with nothing on one of the sides keep the whole
 //! width. The caller says which mode applies: this view knows neither the window nor the
 //! terminal.
+//!
+//! In both modes the words that differ between a line and its partner are marked, and a
+//! search match covers the mark where both apply.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
@@ -267,6 +270,49 @@ fn kind_color(
     }
 }
 
+/// Share of the line's green or red in the background of its changed words.
+const CHANGED_STRENGTH: f32 = 0.3;
+
+/// The text over the tint is the theme's own: green or red on a tint of itself is too close
+/// to read in most themes. A theme of terminal colors has nothing to mix a tint from.
+fn changed_style(
+    kind: crate::git::diff::DiffKind,
+    theme: &crate::tui::theme::HelixTheme,
+) -> TuiStyle {
+    let color = kind_color(kind, theme);
+    match crate::tui::theme::mix(theme.ui.background, color, CHANGED_STRENGTH) {
+        Some(bg) => crate::tui::widgets::contrast::ensure_readable_fg(theme.ui.text, bg).on(bg),
+        None => color.on(theme.ui.background) + new_style!(bold underline),
+    }
+}
+
+/// `found` over `changed`, in order and apart, as `styled_runs` takes its spans.
+fn overlay(
+    changed: &[std::ops::Range<usize>],
+    style: TuiStyle,
+    found: Vec<(usize, usize, TuiStyle)>,
+) -> Vec<(usize, usize, TuiStyle)> {
+    let mut spans = Vec::new();
+    for range in changed {
+        let mut at = range.start;
+        for &(start, end, _) in &found {
+            if end <= at || start >= range.end {
+                continue;
+            }
+            if at < start {
+                spans.push((at, start, style));
+            }
+            at = end;
+        }
+        if at < range.end {
+            spans.push((at, range.end, style));
+        }
+    }
+    spans.extend(found);
+    spans.sort_unstable_by_key(|&(start, ..)| start);
+    spans
+}
+
 pub(crate) struct DiffView<'a> {
     pub lines: &'a [crate::git::diff::DiffLine],
     pub files: &'a [crate::git::diff::DiffFile],
@@ -388,13 +434,14 @@ fn line_rows(
             .collect(),
         None => Vec::new(),
     };
+    let spans = overlay(&line.changed, changed_style(line.kind, theme), found);
     let indent = indent_for(pane_width, LINE_INDENT);
     wrap_indented(&line.text, pane_width, LINE_INDENT)
         .into_iter()
         .enumerate()
         .map(|(part, (piece_start, piece))| {
             let indent = if part > 0 { indent } else { 0 };
-            styled_runs(piece, piece_start, indent, &found, style)
+            styled_runs(piece, piece_start, indent, &spans, style)
         })
         .collect()
 }
@@ -1253,6 +1300,95 @@ mod tests {
             .collect();
         assert_eq!(columns, [1, 2, 3, 12, 13, 14]);
         assert_eq!(diff_matches(&changes.lines, &search).len(), 1);
+    }
+
+    fn texts_styled(ops: &RenderOpIRVec, wanted: TuiStyle) -> Vec<String> {
+        ops.iter()
+            .filter_map(|op| match op {
+                RenderOpIR::PaintTextWithAttributes(text, Some(style)) if *style == wanted => {
+                    Some(text.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn changed_words_are_marked_in_both_modes_and_cut_at_the_wrap_points() {
+        use crate::git::diff::DiffKind;
+        let changes = commit_changes(&[(
+            "a",
+            Some("let b = bar(y);\n"),
+            Some("let b = bar(wxyzwxyz, y);\n"),
+        )]);
+        let added = changed_style(DiffKind::Add, &theme());
+        let removed = changed_style(DiffKind::Del, &theme());
+        let (ops, _) = paint_lines(8, 40, &changes.lines, 4, None);
+        assert_eq!(texts_styled(&ops, added), ["wxyzwxyz,"]);
+        assert!(texts_styled(&ops, removed).is_empty());
+        let (ops, _) = paint_lines(12, 6, &changes.lines, 5, None);
+        assert_eq!(texts_styled(&ops, added).concat(), "wxyzwxyz,");
+        assert!(texts_styled(&ops, added).len() > 1);
+
+        let (screen, _) = side_by_side(&changes, 81, 3, None);
+        let marked: String = (0..81)
+            .filter(|col| screen.style(0, *col).color_bg == added.color_bg)
+            .map(|col| screen.text(0).chars().nth(col).expect("a painted cell"))
+            .collect();
+        assert_eq!(marked, "wxyzwxyz,");
+    }
+
+    #[test]
+    fn a_search_match_covers_the_part_of_a_changed_word_it_is_on() {
+        use crate::git::diff::DiffKind;
+        use crate::tui::state::SearchDirection;
+        use crate::tui::state::TextSearch;
+        let changes = commit_changes(&[("a", Some("foo(a, old)\n"), Some("foo(a, renewed)\n"))]);
+        let search = TextSearch {
+            pattern: "new".to_string(),
+            regex: regex::Regex::new("new").expect("regex"),
+            direction: SearchDirection::Forward,
+            current: None,
+        };
+        let (ops, _) = paint_lines(8, 40, &changes.lines, 5, Some(&search));
+        let (bg, fg) = crate::tui::search_bar::match_colors(&theme(), false);
+        assert_eq!(
+            texts_styled(&ops, changed_style(DiffKind::Add, &theme())),
+            ["re", "ed"]
+        );
+        assert_eq!(texts_styled(&ops, fg.on(bg)), ["new"]);
+    }
+
+    #[test]
+    fn overlaid_spans_are_in_order_and_apart() {
+        let (mark, hit) = (new_style!(bold), new_style!(underline));
+        assert_eq!(
+            overlay(
+                &[2..6, 8..10],
+                mark,
+                vec![(0, 3, hit), (4, 5, hit), (5, 9, hit), (12, 13, hit)]
+            ),
+            [
+                (0, 3, hit),
+                (3, 4, mark),
+                (4, 5, hit),
+                (5, 9, hit),
+                (9, 10, mark),
+                (12, 13, hit),
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_words_are_bold_and_underlined_in_a_theme_of_terminal_colors() {
+        use crate::git::diff::DiffKind;
+        let theme = crate::tui::theme::HelixTheme::from_name("term16_dark").expect("bundled theme");
+        for kind in [DiffKind::Add, DiffKind::Del] {
+            let line = kind_color(kind, &theme).on(theme.ui.background);
+            let style = changed_style(kind, &theme);
+            assert_eq!(style, line + new_style!(bold underline));
+            assert_ne!(style, line);
+        }
     }
 
     #[test]
