@@ -372,6 +372,8 @@ after-agents {
 
 padding 1
 
+writable "~/.cache" "~/.npm"
+
 environment {
     fallback-command "nix develop path:/home/me/nix/generic --profile /home/me/.cache/generic-devshell --command"
 }
@@ -410,6 +412,8 @@ agent {
 - `projects`: the directory your repositories live in (`projects "~/repos"`). The session
   picker lists the repositories below it and writes their paths relative to it, and
   `:writes projects` lets agent turns write in it (see Status).
+- `writable`: directories that stay writable in every repository whose agent turns are
+  limited with `:writes` (see Status).
 - `after-agents`: `grace-seconds` is the time during which a key press, paste or mouse
   event cancels the command once the agents are done. The default is 5, and 0 runs it at once.
 - `padding`: the space a window leaves around text you read, in rows; the sides take twice
@@ -490,13 +494,15 @@ Explorer is used every day by its owner and by nobody else. Know this before try
   turns can write. The setting is saved with the repository's session and applies from the
   next turn; `:writes` alone shows it.
   - `:writes anywhere` is the default: no limit.
-  - `:writes repository [dir...]` leaves only the repository and the directories you list
-    writable.
+  - `:writes repository [dir...]` leaves writable only the repository, the directories you
+    list and the `writable` ones of `config.kdl`.
   - `:writes projects [dir...]` also leaves the `projects` directory of `config.kdl`
     writable. It follows the configuration, after a `:restart`, while a directory you list
     stays the one you typed.
 
-  Listed directories must exist, be absolute or start with `~`, and hold no space. Under a
+  Listed directories must exist, be absolute or start with `~`, and hold no space. The
+  directories of `writable` in `config.kdl` are added to every limit, after a `:restart`;
+  they may hold spaces and must otherwise pass the same checks. Under a
   limit a turn can also write `/tmp`, `~/.claude`, `~/.cargo/registry` and `~/.cargo/git`,
   the git directory of a linked worktree, and the files Explorer keeps for the turn. The
   rest of the host is read-only, so list what else your builds write: `/nix` for `nix`, or

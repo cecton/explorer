@@ -423,7 +423,9 @@ fn command_hint(typed: &str, state: &crate::tui::state::AppState) -> Option<Stri
         ),
         ("writes", None, _) => format!(
             "current: {} · anywhere | repository [dir...] | projects [dir...]",
-            state.writes.describe(&state.path_style)
+            state
+                .writes
+                .describe(&state.path_style, &state.config_writable)
         ),
         (HIGHLIGHT, None, _) => {
             let current = match state.command_line.as_ref().and_then(|line| line.origin) {

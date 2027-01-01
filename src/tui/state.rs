@@ -192,6 +192,8 @@ pub struct AppState {
     pub session_armed: Option<camino::Utf8PathBuf>,
     /// How this project's path, and every other, is written for the user.
     pub path_style: crate::util::path_style::PathStyle,
+    /// `writable` from `config.kdl`, as written.
+    pub config_writable: Vec<String>,
     /// `padding` from `config.kdl`.
     pub padding: usize,
     /// Aliases of this repository, saved in its session; they win over the config's.

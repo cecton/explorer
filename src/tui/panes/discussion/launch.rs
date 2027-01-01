@@ -560,7 +560,7 @@ pub(crate) fn start_turn(
         Some(_) => None,
         None => state
             .writes
-            .directories(&state.path_style)
+            .directories(&state.path_style, &state.config_writable)
             .map_err(Refusal::Rejected)?
             .map(|chosen| {
                 crate::agent::workspace::writable(&state.root, state.repo.as_ref(), chosen)

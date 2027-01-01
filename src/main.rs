@@ -262,6 +262,7 @@ async fn run(environment_notice: Option<String>, evaluated_flake: Option<String>
         std::time::Duration::from_secs(config.after_agents.grace_seconds);
     initial_state.config_aliases = config.aliases;
     initial_state.padding = config.padding;
+    initial_state.config_writable = config.writable;
     initial_state.path_style = path_style;
     initial_state.agent = Arc::new(agent::AgentConfig::resolve(
         config.agent,

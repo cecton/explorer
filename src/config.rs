@@ -27,6 +27,9 @@ pub struct Config {
     pub padding: usize,
     /// The `projects "<dir>"` node: where the user keeps their repositories, as written.
     pub projects: Option<String>,
+    /// The `writable "<dir>"...` nodes, as written: what a limited `:writes` also leaves
+    /// writable, in every repository.
+    pub writable: Vec<String>,
     /// The `environment { … }` block.
     pub environment: EnvironmentSettings,
 }
@@ -51,6 +54,7 @@ impl Default for Config {
             aliases: Vec::new(),
             padding: DEFAULT_PADDING,
             projects: None,
+            writable: Vec::new(),
             environment: EnvironmentSettings::default(),
         }
     }
@@ -300,6 +304,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
     let mut aliases: Vec<Alias> = Vec::new();
     let mut padding = DEFAULT_PADDING;
     let mut projects = None;
+    let mut writable = Vec::new();
     let mut environment = EnvironmentSettings::default();
 
     for node in doc.nodes() {
@@ -352,6 +357,17 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
                         .ok_or("projects must have a directory string argument")?
                         .to_string(),
                 );
+            }
+            "writable" => {
+                let dirs: Option<Vec<&str>> = node
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.value().as_string().filter(|_| entry.name().is_none()))
+                    .collect();
+                let dirs = dirs
+                    .filter(|dirs| !dirs.is_empty() && dirs.iter().all(|dir| !dir.is_empty()))
+                    .ok_or("writable must have directory string arguments")?;
+                writable.extend(dirs.into_iter().map(str::to_string));
             }
             "environment" => {
                 let Some(children) = node.children() else {
@@ -414,6 +430,7 @@ pub(crate) fn parse(content: &str) -> Result<Config, String> {
         aliases,
         padding,
         projects,
+        writable,
         environment,
     })
 }
@@ -624,6 +641,25 @@ mod config_tests {
         );
         assert!(parse("projects").is_err());
         assert!(parse("projects 3").is_err());
+    }
+
+    #[test]
+    fn writable_directories_add_up_and_must_be_strings() {
+        assert!(parse("").unwrap().writable.is_empty());
+        assert_eq!(
+            parse("writable \"~/.cache\" \"/nix\"\nwritable \"~/.npm\"")
+                .unwrap()
+                .writable,
+            ["~/.cache", "/nix", "~/.npm"]
+        );
+        for refused in [
+            "writable",
+            "writable \"\"",
+            "writable 3",
+            "writable dir=\"/a\"",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

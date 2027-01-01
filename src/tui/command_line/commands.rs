@@ -414,12 +414,14 @@ fn set_writes(state: &mut crate::tui::state::AppState, argument: &str) -> Result
     if argument.is_empty() {
         state.notice = Some(format!(
             "writes: {}",
-            state.writes.describe(&state.path_style)
+            state
+                .writes
+                .describe(&state.path_style, &state.config_writable)
         ));
         return Ok(());
     }
-    let wanted = WriteScope::parse(argument, &state.path_style)?;
-    let described = wanted.describe(&state.path_style);
+    let wanted = WriteScope::parse(argument, &state.path_style, &state.config_writable)?;
+    let described = wanted.describe(&state.path_style, &state.config_writable);
     if state.writes == wanted {
         return Err(format!("writes: already {described}"));
     }

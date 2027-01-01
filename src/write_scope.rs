@@ -21,6 +21,7 @@ impl WriteScope {
     pub(crate) fn parse(
         text: &str,
         style: &crate::util::path_style::PathStyle,
+        configured: &[String],
     ) -> Result<Self, String> {
         let mut words = text.split_whitespace();
         let name = words.next();
@@ -39,15 +40,16 @@ impl WriteScope {
             Some("projects") => Self::Projects(listed),
             _ => return Err(USAGE.to_string()),
         };
-        scope.directories(style)?;
+        scope.directories(style, configured)?;
         Ok(scope)
     }
 
     /// The directories to keep writable beside the repository, `None` when nothing is limited,
-    /// or why one of them cannot be.
+    /// or why one of them cannot be. `configured` is the `writable` of `config.kdl`.
     pub(crate) fn directories(
         &self,
         style: &crate::util::path_style::PathStyle,
+        configured: &[String],
     ) -> Result<Option<Vec<camino::Utf8PathBuf>>, String> {
         let (projects, listed) = match self {
             Self::Anywhere => return Ok(None),
@@ -60,15 +62,27 @@ impl WriteScope {
                 (Some(projects.to_owned()), listed)
             }
         };
-        let directories: Vec<_> = projects.into_iter().chain(listed.iter().cloned()).collect();
+        let mut directories: Vec<_> = projects.into_iter().chain(listed.iter().cloned()).collect();
         for dir in &directories {
-            check(dir)?;
+            check(dir).map_err(|why| format!("writes: {why}"))?;
+        }
+        for word in configured {
+            let refused = |why| format!("writes: `writable` in config.kdl: {why}");
+            let dir = style
+                .expand(word)
+                .ok_or_else(|| refused(format!("{word}: no home directory is known")))?;
+            check(&dir).map_err(refused)?;
+            directories.push(dir);
         }
         Ok(Some(directories))
     }
 
     /// The setting with the paths it stands for now.
-    pub(crate) fn describe(&self, style: &crate::util::path_style::PathStyle) -> String {
+    pub(crate) fn describe(
+        &self,
+        style: &crate::util::path_style::PathStyle,
+        configured: &[String],
+    ) -> String {
         let (mut text, listed): (String, &[camino::Utf8PathBuf]) = match self {
             Self::Anywhere => ("anywhere".to_string(), &[]),
             Self::Repository(listed) => ("repository".to_string(), listed),
@@ -84,22 +98,32 @@ impl WriteScope {
             text.push(' ');
             text.push_str(&style.display_absolute(dir));
         }
+        if *self != Self::Anywhere && !configured.is_empty() {
+            text.push_str(" + config.kdl:");
+            for word in configured {
+                text.push(' ');
+                match style.expand(word) {
+                    Some(dir) => text.push_str(&style.display_absolute(&dir)),
+                    None => text.push_str(word),
+                }
+            }
+        }
         text
     }
 }
 
 fn check(dir: &camino::Utf8Path) -> Result<(), String> {
     if !dir.is_absolute() {
-        return Err(format!("writes: {dir} is not an absolute path"));
+        return Err(format!("{dir} is not an absolute path"));
     }
-    let real = std::fs::canonicalize(dir).map_err(|error| format!("writes: {dir}: {error}"))?;
+    let real = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {error}"))?;
     if !real.is_dir() {
-        return Err(format!("writes: {dir} is not a directory"));
+        return Err(format!("{dir} is not a directory"));
     }
     // A turn's private `/tmp` would hide it.
     if real.starts_with("/tmp") {
         return Err(format!(
-            "writes: {dir} is under /tmp, which a turn may write already and may see as its own"
+            "{dir} is under /tmp, which a turn may write already and may see as its own"
         ));
     }
     Ok(())
@@ -117,15 +141,15 @@ mod tests {
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::create_dir_all(home.join("repos")).unwrap();
         let style = PathStyle::new(Some("~/repos"), Some(&home));
-        let parse = |text: &str| WriteScope::parse(text, &style);
+        let parse = |text: &str| WriteScope::parse(text, &style, &[]);
         assert_eq!(parse("anywhere"), Ok(WriteScope::Anywhere));
         assert_eq!(parse("repository"), Ok(WriteScope::Repository(Vec::new())));
         let listed = parse(&format!("repository ~/work {home}/work")).unwrap();
         assert_eq!(listed, WriteScope::Repository(vec![home.join("work")]));
-        assert_eq!(listed.describe(&style), "repository ~/work");
+        assert_eq!(listed.describe(&style, &[]), "repository ~/work");
         let projects = parse("projects ~/work").unwrap();
         assert_eq!(projects, WriteScope::Projects(vec![home.join("work")]));
-        assert_eq!(projects.describe(&style), "projects (~/repos) ~/work");
+        assert_eq!(projects.describe(&style, &[]), "projects (~/repos) ~/work");
         for refused in ["", "here", "anywhere ~/work"] {
             assert_eq!(parse(refused), Err(USAGE.to_string()), "{refused}");
         }
@@ -136,15 +160,47 @@ mod tests {
         let (_tmp, home) = temp_root_in_target("writes-");
         std::fs::write(home.join("file"), "").unwrap();
         let style = PathStyle::new(Some("~/gone"), Some(&home));
-        let refusal = |text: &str| WriteScope::parse(text, &style).unwrap_err();
+        let refusal = |text: &str| WriteScope::parse(text, &style, &[]).unwrap_err();
         assert!(refusal("repository work").contains("not an absolute path"));
         assert!(refusal("repository ~/missing").contains("No such file"));
         assert!(refusal("repository ~/file").contains("not a directory"));
         assert!(refusal("repository /tmp").contains("under /tmp"));
         assert!(refusal("projects").contains("gone"));
         let unset = PathStyle::new(None, Some(&home));
-        let error = WriteScope::parse("projects", &unset).unwrap_err();
+        let error = WriteScope::parse("projects", &unset, &[]).unwrap_err();
         assert!(error.contains("no `projects` directory"), "{error}");
+    }
+
+    #[test]
+    fn the_configured_directories_join_every_limited_setting() {
+        let (_tmp, home) = temp_root_in_target("writes-");
+        for dir in ["repos", "cache", "work"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let style = PathStyle::new(Some("~/repos"), Some(&home));
+        let configured = ["~/cache".to_string()];
+        let listed = WriteScope::Repository(vec![home.join("work")]);
+        assert_eq!(
+            listed.directories(&style, &configured),
+            Ok(Some(vec![home.join("work"), home.join("cache")]))
+        );
+        assert_eq!(
+            listed.describe(&style, &configured),
+            "repository ~/work + config.kdl: ~/cache"
+        );
+        assert_eq!(
+            WriteScope::Projects(Vec::new()).directories(&style, &configured),
+            Ok(Some(vec![home.join("repos"), home.join("cache")]))
+        );
+
+        let missing = ["~/missing".to_string()];
+        let error = listed.directories(&style, &missing).unwrap_err();
+        assert!(
+            error.contains("config.kdl") && error.contains("missing"),
+            "{error}"
+        );
+        assert_eq!(WriteScope::Anywhere.directories(&style, &missing), Ok(None));
+        assert_eq!(WriteScope::Anywhere.describe(&style, &missing), "anywhere");
     }
 
     #[test]
@@ -158,7 +214,10 @@ mod tests {
         let saved: WriteScope = serde_json::from_str(&json).unwrap();
         for dir in ["repos", "code"] {
             let style = PathStyle::new(Some(&format!("~/{dir}")), Some(&home));
-            assert_eq!(saved.directories(&style), Ok(Some(vec![home.join(dir)])));
+            assert_eq!(
+                saved.directories(&style, &[]),
+                Ok(Some(vec![home.join(dir)]))
+            );
         }
     }
 }
