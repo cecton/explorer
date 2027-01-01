@@ -964,6 +964,7 @@ mod tests {
         use crate::git::diff::DiffTarget;
         use crate::git::diff::{DiffKind, FileStatus};
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::diff_view::DiffMode;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
         let id = DiffTarget::commit([7u8; 20]);
@@ -984,9 +985,10 @@ mod tests {
                 binary: false,
             }],
         };
-        state
-            .diff_views
-            .insert(id, DiffViewState::new(&diff, Some(FileStatus::Deleted)));
+        state.diff_views.insert(
+            id,
+            DiffViewState::new(&diff, Some(FileStatus::Deleted), DiffMode::Unified),
+        );
         let rows = state.diff_views[&id].rows().len();
         state.pane_manager.scroll_mut(&window).page_size = 24;
         // What the window itself allows: past the content, until the header is on top.

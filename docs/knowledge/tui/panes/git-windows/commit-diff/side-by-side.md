@@ -1,0 +1,19 @@
+---
+title: Side by side: `s`, paired rows and the mode
+summary: How `s` shows old lines beside new ones over two columns: how lines are paired, which files stay whole-width, how the mode follows the terminal, and what n does in a pair.
+refs: src/tui/panes/commit_diff_pane.rs, src/tui/panes/diff_view.rs, src/tui/pane_manager.rs, DiffMode, DiffRow, DiffViewState, paired_rows, pair_rows, row_of_line, line_at, matches_by_row, set_mode, set_anchor, toggle_side_by_side, set_wide, shown_wide, surface_column_count
+---
+
+`s` toggles `WindowState::wide`, so the diff takes two columns, and gives the view back when it goes off (see `tui/windows`): a third of this repository's diff lines are longer than half of one. The flag is the stored choice, saved with the session; the mode that applies is `PaneManager::shown_wide`, so the diff is unified wherever it is drawn in one column, and goes back when it gets both: beside the window the reader moved to, where it gave a column up, and in a terminal narrowed to one column, at its stored height. `s` toggles what is on screen, not the flag: on a diff that is drawn narrow and only hovered, it asks for both columns. On one column `s` only shows a notice and leaves the flag alone, on or off: a change there would show nothing until the terminal widens.
+
+**`CommitDiffPaneComponent::view` switches the mode.** Rendering, folding, search and the file picker all go through it, so a key pressed between a toggle, a resize or a move of the focus and the next frame already acts on the new rows. A handler must read the scroll **after** it. `DiffViewState::set_mode` rebuilds the rows with the reader's folds kept and answers the row that now shows the diff line that was on top; `scroll_to_row` sets the extent with it.
+
+**The anchor.** A pair shows two lines and `line_at` answers only the old one, so a switch there and back would drift from an added line to the removed one across from it, and a switch after `n` would lose a match on the new side. `DiffViewState::anchor` holds the row the last mode change or jump put on top and the diff line it was for; the next change goes back to that line while the row is still on top, and to `line_at` after a scroll. `reveal` sets it for jumps, from search and the file picker alike. The row is the one the scroll really reaches, cut to the extent, since a diff whose paired rows all fit cannot bring the line up. A fold moves the rows, so it drops the anchor.
+
+**Rows.** `DiffRow::Pair { old, new }` holds indices into the diff lines. In a hunk, `paired_rows` pairs a run of removed lines with the run of added ones right after it, by position, whatever they say; the longer run leaves blanks across. A context line is on both sides, and so is an `@@` line, which keeps the divider unbroken. The `---` and `+++` lines are one pair, so each half names its file. The file header keeps the whole width, and so does every line of an added, deleted or binary file, as `Line`: one side would be empty.
+
+**Painting.** `pair_rows` wraps each half to its own width, around a one-column divider, and the row is as tall as its taller half.
+
+**Search** keeps its matches in diff lines, so they do not change with the mode. A row is found by the line it shows (`row_of_line`), never by comparing it with `DiffRow::Line`. With no current match in view, the first `n` or `N` goes by row (`matches_by_row`), since line order puts every added line of a block after all its removed ones, whatever is on top; a match in a folded file counts as just after its header. Later steps follow diff line order: down the old side of a pair run, then back up to its new side. A match on a context line is painted on both sides and counted once.
+
+`diff_view.rs` is told the mode and never looks at windows, so a diff shown elsewhere can ask for `Unified`.

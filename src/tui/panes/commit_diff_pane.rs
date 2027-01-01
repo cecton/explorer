@@ -12,9 +12,16 @@
 //! of reach, and the window scrolls a row of its list (a diff line or a file header) at a
 //! time rather than a screen row, which a wrapped line would make ambiguous.
 //!
+//! `s` shows the old lines beside the new ones, in a window over two columns: half a column
+//! would wrap too many lines. The window's state keeps the choice, and the view follows what
+//! the surface allows (`PaneManager::span`), so a terminal too narrow shows the diff unified
+//! until it widens.
+//!
 //! `/` and `?` search the changes by regular expression, `n` and `N` step between the
 //! matches. The match positions are found per diff line and cut at the wrap points when
-//! they are painted, so a match spanning a wrap shows whole on both of its rows.
+//! they are painted, so a match spanning a wrap shows whole on both of its rows. The walk is
+//! in diff line order, so side by side it goes down the old lines of a change and then down
+//! the new ones.
 //!
 //! Each file can be folded down to its header. The window paints and scrolls a list of
 //! visible rows built from the files and the folds, so its scroll position is a row of that
@@ -299,9 +306,11 @@ impl CommitDiffPaneComponent {
         let states = &mut state.pane_manager.window_states;
         let taken = states.entry(old).or_default();
         let (pane_size, wide) = (taken.pane_size, taken.wide);
+        let view_before_wide = taken.view_before_wide;
         state.pane_manager.replace_window(&old, window);
         let moved = state.pane_manager.window_states.entry(window).or_default();
         (moved.pane_size, moved.wide) = (pane_size, wide);
+        moved.view_before_wide = view_before_wide;
         if !was_open {
             state.pane_manager.scroll_mut(&window).offset = 0;
         }
@@ -323,13 +332,41 @@ impl CommitDiffPaneComponent {
         state.diff_searches.entry(id).or_default()
     }
 
-    /// The loaded diff of `id`, with its folds seeded on the first look.
+    /// Toggles what is on screen, not the stored choice: a side-by-side diff that a neighbour
+    /// left one column shows unified, and `s` there asks for both columns. The stored choice
+    /// stays when the surface has no second column: a change would show nothing now and
+    /// surprise once the terminal widens.
+    fn toggle_side_by_side(
+        global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
+        id: crate::git::diff::DiffTarget,
+    ) {
+        use crate::tui::pane_manager::Window;
+        let state = &mut global_data.state;
+        if state.pane_manager.surface_column_count() < 2 {
+            Self::refuse(
+                global_data,
+                id,
+                "side by side needs a terminal at least 150 columns wide",
+            );
+            return;
+        }
+        let window = Window::CommitDiff(id);
+        let wide = state.pane_manager.shown_wide(&window);
+        state.pane_manager.set_wide(&window, !wide);
+        state.mark_session_dirty();
+    }
+
+    /// The loaded diff of `id`, with its folds seeded on the first look and its rows listed
+    /// for the mode that applies now. Every key and the frame come through here, so neither
+    /// acts on the rows of the other mode after a toggle, a resize or a move of the focus.
     pub(crate) fn view(
         state: &mut crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
     ) -> Option<Arc<crate::git::diff::CommitDiff>> {
         use crate::git::diff::DiffTarget;
         use crate::git::diff::FileStatus;
+        use crate::tui::pane_manager::Window;
+        use crate::tui::panes::diff_view::DiffMode;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::CommitLoad;
         let diff = match state.commit_diffs.get(id) {
@@ -343,10 +380,21 @@ impl CommitDiffPaneComponent {
             } => Some(FileStatus::Deleted),
             DiffTarget::Compare { .. } => None,
         };
-        state
+        let window = Window::CommitDiff(id);
+        let mode = if state.pane_manager.shown_wide(&window) {
+            DiffMode::SideBySide
+        } else {
+            DiffMode::Unified
+        };
+        let scroll = state.pane_manager.scroll(&window);
+        let moved = state
             .diff_views
             .entry(id)
-            .or_insert_with(|| DiffViewState::new(&diff, going_away));
+            .or_insert_with(|| DiffViewState::new(&diff, going_away, mode))
+            .set_mode(&diff, mode, scroll.offset, scroll.page_size.max(1));
+        if let Some(row) = moved {
+            Self::scroll_to_row(state, id, row);
+        }
         Some(diff)
     }
 
@@ -418,24 +466,31 @@ impl CommitDiffPaneComponent {
         Self::set_folded(state, id, file, !folded);
     }
 
-    /// Unfolds `file`, when the row is in one, and scrolls `target` to the top.
+    /// Unfolds `file`, when the line is in one, and scrolls the row that shows diff line
+    /// `line` to the top.
     pub(crate) fn reveal(
         state: &mut crate::tui::state::AppState,
         id: crate::git::diff::DiffTarget,
         file: Option<usize>,
-        target: crate::tui::panes::diff_view::DiffRow,
+        line: usize,
     ) {
+        use crate::tui::pane_manager::Window;
         if let Some(file) = file {
             Self::set_folded(state, id, file, false);
         }
-        let Some(row) = state
-            .diff_views
-            .get(&id)
-            .and_then(|view| view.rows().iter().position(|row| *row == target))
-        else {
+        let Some(diff) = Self::view(state, id) else {
+            return;
+        };
+        let Some(row) = state.diff_views.get(&id).and_then(|view| {
+            crate::tui::panes::diff_view::row_of_line(view.rows(), &diff.files, line)
+        }) else {
             return;
         };
         Self::scroll_to_row(state, id, row);
+        let reached = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
+        if let Some(view) = state.diff_views.get_mut(&id) {
+            view.set_anchor(reached, line);
+        }
     }
 
     /// Steps to the next or previous file header. `false` when the diff is not
@@ -448,8 +503,11 @@ impl CommitDiffPaneComponent {
     ) -> bool {
         use crate::tui::pane_manager::Window;
         use crate::tui::panes::diff_view::DiffRow;
+        if Self::view(state, id).is_none() {
+            return false;
+        }
         let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
-        let Some(view) = Self::seeded_view(state, id) else {
+        let Some(view) = state.diff_views.get(&id) else {
             return false;
         };
         let rows = view.rows();
@@ -491,8 +549,13 @@ impl CommitDiffPaneComponent {
         folded: bool,
     ) {
         use crate::tui::pane_manager::Window;
+        if Self::view(state, id).is_none() {
+            return;
+        }
         let scroll = state.pane_manager.scroll(&Window::CommitDiff(id)).offset;
-        let Some(file) = Self::seeded_view(state, id)
+        let Some(file) = state
+            .diff_views
+            .get(&id)
             .and_then(|view| crate::tui::panes::diff_view::file_at(view.rows(), scroll))
         else {
             return;
@@ -728,6 +791,12 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for Commit
                     return Ok(EventPropagation::ConsumedRender);
                 }
                 InputEvent::Keyboard(KeyPress::Plain {
+                    key: Key::Character('s'),
+                }) => {
+                    Self::toggle_side_by_side(global_data, id);
+                    return Ok(EventPropagation::ConsumedRender);
+                }
+                InputEvent::Keyboard(KeyPress::Plain {
                     key: Key::Character('r'),
                 }) => {
                     Self::retarget(global_data, id, id.reversed());
@@ -909,7 +978,6 @@ impl CommitDiffPaneComponent {
         direction: crate::tui::state::SearchDirection,
     ) {
         use crate::tui::pane_manager::Window;
-        use crate::tui::panes::diff_view::DiffRow;
         let Some(diff) = Self::view(state, id) else {
             return;
         };
@@ -925,11 +993,8 @@ impl CommitDiffPaneComponent {
             .and_then(|search| search.current)
             .is_some_and(|(line, _)| {
                 state.diff_views.get(&id).is_some_and(|view| {
-                    view.rows()
-                        .iter()
-                        .skip(scroll)
-                        .take(view.shown())
-                        .any(|row| *row == DiffRow::Line(line))
+                    crate::tui::panes::diff_view::row_of_line(view.rows(), &diff.files, line)
+                        .is_some_and(|row| (scroll..scroll + view.shown()).contains(&row))
                 })
             });
         if !current_in_view
@@ -959,14 +1024,25 @@ impl CommitDiffPaneComponent {
             }
             return;
         }
-        let from = state
-            .diff_views
-            .get(&id)
-            .and_then(|view| {
-                crate::tui::panes::diff_view::line_at(view.rows(), &diff.files, scroll)
-            })
-            .unwrap_or(0);
-        let Some((line, start, _end)) = search.step(&matches, from, direction) else {
+        let next = if search.current.is_some() {
+            search
+                .step(&matches, 0, direction)
+                .map(|(line, start, _)| (line, start))
+        } else {
+            let Some(view) = state.diff_views.get(&id) else {
+                return;
+            };
+            let placed = crate::tui::panes::diff_view::matches_by_row(
+                view.rows(),
+                &diff.files,
+                lines.len(),
+                &matches,
+            );
+            search
+                .step(&placed, 2 * scroll, direction)
+                .map(|(_, line, start)| (line, start))
+        };
+        let Some((line, start)) = next else {
             return;
         };
         if let Some(search) = state
@@ -980,7 +1056,7 @@ impl CommitDiffPaneComponent {
             .files
             .iter()
             .position(|file| file.lines.contains(&line));
-        Self::reveal(state, id, file, DiffRow::Line(line));
+        Self::reveal(state, id, file, line);
     }
 }
 
@@ -1786,6 +1862,363 @@ mod tests {
         assert_eq!(current(&global), Some((3, 2)));
     }
 
+    fn character(c: char) -> InputEvent {
+        crate::tui::test_support::key(Key::Character(c))
+    }
+
+    fn resize(global: &mut crate::tui::test_support::GlobalDataForTests, cols: u16) {
+        global
+            .state
+            .pane_manager
+            .relayout(vp_width(cols) + vp_height(24));
+    }
+
+    fn rows_of(
+        global: &mut crate::tui::test_support::GlobalDataForTests,
+        id: DiffTarget,
+    ) -> Vec<DiffRow> {
+        CommitDiffPaneComponent::view(&mut global.state, id);
+        global.state.diff_views[&id].rows().to_vec()
+    }
+
+    fn top_row(
+        global: &mut crate::tui::test_support::GlobalDataForTests,
+        id: DiffTarget,
+    ) -> DiffRow {
+        rows_of(global, id)[scroll_of(global, id)]
+    }
+
+    /// Two removed lines and two added ones on diff lines 4 to 7, then a context line.
+    fn two_for_two() -> crate::git::diff::CommitChanges {
+        commit_changes(&[(
+            "x",
+            Some("old one\nold two\nctx\n"),
+            Some("new one\nnew two\nctx\n"),
+        )])
+    }
+
+    const SECOND_PAIR: DiffRow = DiffRow::Pair {
+        old: Some(5),
+        new: Some(7),
+    };
+
+    #[tokio::test]
+    async fn s_toggles_side_by_side_and_keeps_the_line_on_top() {
+        use crate::tui::pane_manager::Window;
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        let window = Window::CommitDiff(id);
+        resize(&mut global, 200);
+        global.state.pane_manager.scroll_mut(&window).offset = 7;
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+
+        press(&mut component, &mut global, character('s'));
+        assert!(global.state.session_dirty);
+        resize(&mut global, 200);
+        let bounds = global.state.pane_manager.visible()[0]
+            .box_
+            .style_adjusted_bounds;
+        assert_eq!(bounds.bounds_size.col_width.as_u16(), 200);
+        assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+        assert!(!global.state.pane_manager.window_states[&window].wide);
+    }
+
+    #[tokio::test]
+    async fn s_after_a_scroll_goes_back_to_the_line_now_on_top() {
+        use crate::tui::pane_manager::Window;
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        let window = Window::CommitDiff(id);
+        resize(&mut global, 200);
+        global.state.pane_manager.scroll_mut(&window).offset = 7;
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+
+        press(&mut component, &mut global, shift(SpecialKey::Up));
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(4));
+    }
+
+    /// Side by side the whole diff fits the page, so the row of the line cannot be on top.
+    #[tokio::test]
+    async fn s_twice_keeps_the_line_when_the_paired_rows_all_fit() {
+        use crate::tui::pane_manager::Window;
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        let window = Window::CommitDiff(id);
+        resize(&mut global, 200);
+        let scroll = global.state.pane_manager.scroll_mut(&window);
+        scroll.page_size = 7;
+        scroll.offset = 7;
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Header(0));
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+    }
+
+    #[tokio::test]
+    async fn a_fold_between_two_presses_of_s_forgets_the_line() {
+        use crate::tui::pane_manager::Window;
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        let window = Window::CommitDiff(id);
+        resize(&mut global, 200);
+        global.state.pane_manager.scroll_mut(&window).offset = 7;
+        press(&mut component, &mut global, character('s'));
+        let pair = top_row(&mut global, id);
+        let row = scroll_of(&global, id);
+        for key in [SpecialKey::Left, SpecialKey::Right] {
+            let key = crate::tui::test_support::key(Key::SpecialKey(key));
+            press(&mut component, &mut global, key);
+        }
+        global.state.pane_manager.scroll_mut(&window).offset = row;
+        assert_eq!(top_row(&mut global, id), pair);
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(5));
+    }
+
+    #[tokio::test]
+    async fn a_terminal_too_narrow_shows_the_diff_unified_until_it_widens() {
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        resize(&mut global, 200);
+        press(&mut component, &mut global, character('s'));
+        let paired = rows_of(&mut global, id);
+        assert!(paired.contains(&SECOND_PAIR));
+        resize(&mut global, 149);
+        assert!(rows_of(&mut global, id).contains(&DiffRow::Line(7)));
+        resize(&mut global, 150);
+        assert_eq!(rows_of(&mut global, id), paired);
+    }
+
+    /// `diff_in_a_frame` with a terminal before the diff, on two columns, and the diff scrolled
+    /// to its second added line before `s` put it side by side.
+    fn side_by_side_after_a_terminal() -> (
+        crate::tui::test_support::GlobalDataForTests,
+        CommitDiffPaneComponent,
+        DiffTarget,
+    ) {
+        use crate::tui::pane_manager::Window;
+        let (mut global, _, id) = diff_in_a_frame(two_for_two());
+        let window = Window::CommitDiff(id);
+        let panes = &mut global.state.pane_manager;
+        panes.window_stack.insert(0, Window::Terminal(0));
+        resize(&mut global, 200);
+        global.state.pane_manager.scroll_mut(&window).offset = 7;
+        let slot = global.state.pane_manager.focused_slot().unwrap();
+        let mut component = CommitDiffPaneComponent::new(crate::tui::pane_component::pane_id(slot));
+        press(&mut component, &mut global, character('s'));
+        resize(&mut global, 200);
+        assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+        (global, component, id)
+    }
+
+    #[tokio::test]
+    async fn a_side_by_side_diff_is_unified_beside_the_focused_window() {
+        let (mut global, _, id) = side_by_side_after_a_terminal();
+        for _ in 0..2 {
+            global.state.pane_manager.focus_along(-1);
+            resize(&mut global, 200);
+            assert_eq!(global.state.pane_manager.visible().len(), 2);
+            assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+            let rows = rows_of(&mut global, id);
+            assert!(!rows.iter().any(|row| matches!(row, DiffRow::Pair { .. })));
+
+            global.state.pane_manager.focus_along(1);
+            assert_eq!(top_row(&mut global, id), SECOND_PAIR, "before the layout");
+            resize(&mut global, 200);
+            assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+        }
+    }
+
+    #[tokio::test]
+    async fn s_on_a_hovered_narrow_diff_widens_it_and_again_narrows_it() {
+        use crate::tui::pane_manager::Window;
+        let (mut global, _, id) = side_by_side_after_a_terminal();
+        let window = Window::CommitDiff(id);
+        global.state.pane_manager.focus_along(-1);
+        resize(&mut global, 200);
+        global.state.pane_manager.hover_focus(window);
+        resize(&mut global, 200);
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+
+        for (shown, top) in [(1, SECOND_PAIR), (2, DiffRow::Line(7))] {
+            let slot = global.state.pane_manager.focused_slot().unwrap();
+            let id_of_slot = crate::tui::pane_component::pane_id(slot);
+            let mut component = CommitDiffPaneComponent::new(id_of_slot);
+            press(&mut component, &mut global, character('s'));
+            resize(&mut global, 200);
+            assert_eq!(global.state.pane_manager.visible().len(), shown);
+            assert_eq!(top_row(&mut global, id), top);
+        }
+        assert!(!global.state.pane_manager.window_states[&window].wide);
+    }
+
+    #[tokio::test]
+    async fn s_on_a_narrow_surface_only_says_why() {
+        use crate::tui::pane_manager::Window;
+        for wide in [false, true] {
+            let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+            let window = Window::CommitDiff(id);
+            let states = &mut global.state.pane_manager.window_states;
+            states.entry(window).or_default().wide = wide;
+            resize(&mut global, 149);
+            global.state.session_dirty = false;
+            press(&mut component, &mut global, character('s'));
+            assert_eq!(global.state.pane_manager.window_states[&window].wide, wide);
+            assert!(!global.state.session_dirty);
+            assert_eq!(
+                CommitDiffPaneComponent::title(&global.state, id),
+                "side by side needs a terminal at least 150 columns wide"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn n_lands_on_each_side_of_a_pair_and_moves_on() {
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        resize(&mut global, 200);
+        press(&mut component, &mut global, character('s'));
+        for c in ['/', 't', 'w', 'o'] {
+            press(&mut component, &mut global, character(c));
+        }
+        let enter = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Enter));
+        press(&mut component, &mut global, enter);
+        let mut landed = Vec::new();
+        for _ in 0..3 {
+            render_sized(&mut component, &mut global, 200, 4);
+            let search = global.state.diff_searches[&id].search.as_ref().unwrap();
+            landed.push(search.current.expect("a current match").0);
+            assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+            press(&mut component, &mut global, character('n'));
+        }
+        assert_eq!(landed, [5, 7, 5], "old side, new side, then around");
+    }
+
+    /// The diff line `key` lands on with `row` on top and no current match.
+    fn step_from(
+        component: &mut CommitDiffPaneComponent,
+        global: &mut crate::tui::test_support::GlobalDataForTests,
+        id: DiffTarget,
+        row: DiffRow,
+        pattern: &str,
+        key: char,
+    ) -> usize {
+        use crate::tui::pane_manager::Window;
+        for c in format!("/{pattern}").chars() {
+            press(component, global, character(c));
+        }
+        let enter = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Enter));
+        press(component, global, enter);
+        CommitDiffPaneComponent::search_mut(&mut global.state, id)
+            .search
+            .as_mut()
+            .unwrap()
+            .current = None;
+        let rows = rows_of(global, id);
+        let top = rows.iter().position(|shown| *shown == row).unwrap();
+        let window = Window::CommitDiff(id);
+        global.state.pane_manager.scroll_mut(&window).offset = top;
+        press(component, global, character(key));
+        let search = global.state.diff_searches[&id].search.as_ref().unwrap();
+        search.current.expect("a current match").0
+    }
+
+    #[tokio::test]
+    async fn a_search_from_the_view_goes_by_row_in_a_paired_block() {
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        resize(&mut global, 200);
+        press(&mut component, &mut global, character('s'));
+        let first_pair = DiffRow::Pair {
+            old: Some(4),
+            new: Some(6),
+        };
+        for (row, pattern, key, line) in [
+            (SECOND_PAIR, "a/x|new two", 'N', 7),
+            (SECOND_PAIR, "a/x|new one", 'N', 6),
+            (SECOND_PAIR, "new one|ctx", 'n', 8),
+            (first_pair, "old two|a/x", 'N', 1),
+        ] {
+            assert_eq!(
+                step_from(&mut component, &mut global, id, row, pattern, key),
+                line,
+                "{key} for {pattern} from {row:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_from_a_folded_header_opens_its_file_only_going_down() {
+        for (key, line, folded) in [('n', 11, false), ('N', 4, true)] {
+            let (mut global, mut component, id) = diff_in_a_frame(three_files());
+            let header = DiffRow::Header(1);
+            let landed = step_from(&mut component, &mut global, id, header, "old|v1", key);
+            assert_eq!(landed, line, "{key}");
+            assert_eq!(global.state.diff_views[&id].is_folded(1), folded, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn s_after_a_jump_keeps_the_match_on_top() {
+        let (mut global, mut component, id) = diff_in_a_frame(two_for_two());
+        resize(&mut global, 200);
+        press(&mut component, &mut global, character('s'));
+        for c in ['/', 't', 'w', 'o'] {
+            press(&mut component, &mut global, character(c));
+        }
+        let enter = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Enter));
+        press(&mut component, &mut global, enter);
+        press(&mut component, &mut global, character('n'));
+        let search = global.state.diff_searches[&id].search.as_ref().unwrap();
+        assert_eq!(search.current.map(|(line, _)| line), Some(7));
+        assert_eq!(top_row(&mut global, id), SECOND_PAIR);
+
+        press(&mut component, &mut global, character('s'));
+        assert_eq!(top_row(&mut global, id), DiffRow::Line(7));
+    }
+
+    #[tokio::test]
+    async fn folds_hold_through_a_toggle_and_work_side_by_side() {
+        let (mut global, mut component, id) = diff_in_a_frame(three_files());
+        resize(&mut global, 200);
+        let special = |key| crate::tui::test_support::key(Key::SpecialKey(key));
+        press(&mut component, &mut global, special(SpecialKey::Left));
+        press(&mut component, &mut global, character('s'));
+        let folded = rows_of(&mut global, id);
+        assert_eq!(folded[..2], [DiffRow::Header(0), DiffRow::Header(1)]);
+        press(&mut component, &mut global, special(SpecialKey::Right));
+        let open = rows_of(&mut global, id);
+        assert!(open.len() > folded.len());
+        assert!(matches!(open[4], DiffRow::Pair { .. }), "{open:?}");
+        press(&mut component, &mut global, character('s'));
+        let view = rows_of(&mut global, id);
+        assert!(!view.iter().any(|row| matches!(row, DiffRow::Pair { .. })));
+        assert!(!global.state.diff_views[&id].is_folded(0));
+        assert!(global.state.diff_views[&id].is_folded(1), "the lockfile");
+    }
+
+    #[tokio::test]
+    async fn a_file_step_right_after_a_toggle_counts_from_the_line_on_top() {
+        use crate::tui::pane_manager::Window;
+        let long = |word: &str| format!("{word}\n").repeat(8);
+        let (before, after) = (long("old"), long("new"));
+        let (mut global, mut component, id) = diff_in_a_frame(commit_changes(&[
+            ("a", Some(&before), Some(&after)),
+            ("b", Some(&before), Some(&after)),
+            ("c", Some(&before), Some(&after)),
+        ]));
+        resize(&mut global, 200);
+        let second = rows_of(&mut global, id)
+            .iter()
+            .position(|row| *row == DiffRow::Header(1))
+            .unwrap();
+        let window = Window::CommitDiff(id);
+        global.state.pane_manager.scroll_mut(&window).scroll_max = 100;
+        global.state.pane_manager.scroll_mut(&window).offset = second;
+        press(&mut component, &mut global, character('s'));
+        let down = crate::tui::test_support::key(Key::SpecialKey(SpecialKey::Down));
+        press(&mut component, &mut global, down);
+        assert_eq!(top_row(&mut global, id), DiffRow::Header(2));
+    }
+
     fn range(first: [u8; 20], last: [u8; 20]) -> DiffTarget {
         DiffTarget::Range {
             first,
@@ -1896,7 +2329,9 @@ mod tests {
             states.entry(window).or_default().pane_size = pane_size;
         }
         let states = &mut global.state.pane_manager.window_states;
-        states.entry(this).or_default().wide = true;
+        let state = states.entry(this).or_default();
+        state.wide = true;
+        state.view_before_wide = Some(Window::Terminal(9));
         CommitDiffPaneComponent::search_mut(&mut global.state, DiffTarget::commit(ids[2]));
         press(
             &mut component,
@@ -1908,6 +2343,7 @@ mod tests {
         let kept = &global.state.pane_manager.window_states[&window];
         assert_eq!(kept.pane_size, PaneSize::Full, "the slot keeps its height");
         assert!(kept.wide, "the slot keeps its width");
+        assert_eq!(kept.view_before_wide, Some(Window::Terminal(9)));
         let swallowed = DiffTarget::commit(ids[2]);
         assert!(global.state.commit_diffs.get(swallowed).is_none());
         assert!(!global.state.diff_searches.contains_key(&swallowed));

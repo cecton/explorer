@@ -200,9 +200,9 @@ fn hints(state: &crate::tui::state::AppState) -> (String, Cow<'static, str>) {
                 Some(Window::CommitDiff(id)) => {
                     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
                     if CommitDiffPaneComponent::folds_apply(state, *id) {
-                        "Up/Down:File  Space:Files  Left/Right:Fold  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
+                        "Up/Down:File  Space:Files  Left/Right:Fold  /,?:Search  n,N:Next/Prev  s:Side by side  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                     } else {
-                        "Up/Down:File  /,?:Search  n,N:Next/Prev  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
+                        "Up/Down:File  /,?:Search  n,N:Next/Prev  s:Side by side  <,>:Join  r:Reverse  l,L:Log  Bksp:Send to back  Esc:Clear search"
                     }
                 }
                 Some(Window::Discussion(_)) => "Enter:Send  Shift+Enter:New line",
@@ -432,6 +432,7 @@ mod tests {
         use crate::git::diff::DiffTarget;
         use crate::git::diff::{DiffFile, DiffKind, DiffLine, FileStatus};
         use crate::tui::pane_manager::Window;
+        use crate::tui::panes::diff_view::DiffMode;
         use crate::tui::panes::diff_view::DiffViewState;
         use crate::tui::state::AppState;
         let id = DiffTarget::commit([7u8; 20]);
@@ -462,17 +463,19 @@ mod tests {
             assert_eq!(space, fold, "{hint}");
             space
         };
-        state
-            .diff_views
-            .insert(id, DiffViewState::new(&one, Some(FileStatus::Deleted)));
+        state.diff_views.insert(
+            id,
+            DiffViewState::new(&one, Some(FileStatus::Deleted), DiffMode::Unified),
+        );
         assert!(!names_the_keys(&state), "still loading");
         state.commit_diffs.finish(id, Ok(one));
         assert!(names_the_keys(&state));
 
         let none = diff_of(Vec::new());
-        state
-            .diff_views
-            .insert(id, DiffViewState::new(&none, Some(FileStatus::Deleted)));
+        state.diff_views.insert(
+            id,
+            DiffViewState::new(&none, Some(FileStatus::Deleted), DiffMode::Unified),
+        );
         state.commit_diffs.finish(id, Ok(none));
         assert!(!names_the_keys(&state), "no file");
     }

@@ -1,17 +1,36 @@
 //! The view of one diff, apart from the window that shows it: the list of rows the files
 //! and their folds make, and the painting of that list, wrapped to the pane. It knows
 //! nothing of the app's state, so any diff can be shown through it.
+//!
+//! Side by side, a row of a hunk holds an old line and a new one. A run of removed lines and
+//! the run of added lines right after it are paired in order, first with first, whatever they
+//! say; the longer run leaves blanks across from its end. The `---` and `+++` lines name the
+//! file of each half, and an `@@` line is on both, which keeps the divider unbroken. Headers
+//! and files with nothing on one of the sides keep the whole width. The caller says which
+//! mode applies: this view knows neither the window nor the terminal.
 
 #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
 use r3bl_tui::*;
 
 const LINE_INDENT: usize = 1;
 const HEADER_INDENT: usize = 2;
+const DIVIDER: &str = "│";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DiffRow {
     Header(usize),
     Line(usize),
+    /// Two halves, each a diff line or blank; a context or `@@` line is on both.
+    Pair {
+        old: Option<usize>,
+        new: Option<usize>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiffMode {
+    Unified,
+    SideBySide,
 }
 
 /// Files a reader seldom wants line by line: generated lockfiles, the knowledge base, and
@@ -30,21 +49,73 @@ fn folded_by_default(
 }
 
 pub(crate) fn diff_rows(
-    line_count: usize,
+    lines: &[crate::git::diff::DiffLine],
     files: &[crate::git::diff::DiffFile],
     collapsed: &std::collections::HashSet<usize>,
+    mode: DiffMode,
 ) -> Vec<DiffRow> {
+    use crate::git::diff::FileStatus;
     let mut rows = Vec::new();
     let mut next = 0;
     for (index, file) in files.iter().enumerate() {
         rows.extend((next..file.lines.start).map(DiffRow::Line));
         rows.push(DiffRow::Header(index));
         if !collapsed.contains(&index) {
-            rows.extend((file.lines.start + 1..file.lines.end).map(DiffRow::Line));
+            let body = file.lines.start + 1..file.lines.end;
+            let two_sided = file.status == FileStatus::Modified && !file.binary;
+            match mode {
+                DiffMode::SideBySide if two_sided => rows.extend(paired_rows(lines, body)),
+                _ => rows.extend(body.map(DiffRow::Line)),
+            }
         }
         next = file.lines.end;
     }
-    rows.extend((next..line_count).map(DiffRow::Line));
+    rows.extend((next..lines.len()).map(DiffRow::Line));
+    rows
+}
+
+fn paired_rows(lines: &[crate::git::diff::DiffLine], body: std::ops::Range<usize>) -> Vec<DiffRow> {
+    use crate::git::diff::DiffKind;
+    let run_end = |start: usize, kind: DiffKind| {
+        (start..body.end)
+            .find(|line| lines[*line].kind != kind)
+            .unwrap_or(body.end)
+    };
+    let mut rows = Vec::new();
+    let mut in_hunk = false;
+    let mut at = body.start;
+    while at < body.end {
+        match lines[at].kind {
+            DiffKind::Del | DiffKind::Add if in_hunk => {
+                let added = run_end(at, DiffKind::Del);
+                let end = run_end(added, DiffKind::Add);
+                let (mut old, mut new) = (at..added, added..end);
+                rows.extend((0..old.len().max(new.len())).map(|_| DiffRow::Pair {
+                    old: old.next(),
+                    new: new.next(),
+                }));
+                at = end;
+                continue;
+            }
+            DiffKind::File if run_end(at, DiffKind::File) == at + 2 => {
+                rows.push(DiffRow::Pair {
+                    old: Some(at),
+                    new: Some(at + 1),
+                });
+                at += 2;
+                continue;
+            }
+            kind if in_hunk || kind == DiffKind::Hunk => {
+                in_hunk = true;
+                rows.push(DiffRow::Pair {
+                    old: Some(at),
+                    new: Some(at),
+                });
+            }
+            _ => rows.push(DiffRow::Line(at)),
+        }
+        at += 1;
+    }
     rows
 }
 
@@ -67,7 +138,7 @@ pub(crate) fn file_at(rows: &[DiffRow], at: usize) -> Option<usize> {
         .rev()
         .find_map(|row| match row {
             DiffRow::Header(file) => Some(*file),
-            DiffRow::Line(_) => None,
+            DiffRow::Line(_) | DiffRow::Pair { .. } => None,
         })
 }
 
@@ -81,15 +152,62 @@ pub(crate) fn diff_extent(rows: &[DiffRow], page: usize) -> usize {
         .map_or(extent, |last| extent.max(last + page))
 }
 
+/// The diff line row `at` shows, the old one of two.
 pub(crate) fn line_at(
     rows: &[DiffRow],
     files: &[crate::git::diff::DiffFile],
     at: usize,
 ) -> Option<usize> {
-    rows.get(at).map(|row| match row {
-        DiffRow::Line(line) => *line,
-        DiffRow::Header(file) => files[*file].lines.start,
+    rows.get(at).and_then(|row| match *row {
+        DiffRow::Line(line) => Some(line),
+        DiffRow::Header(file) => Some(files[file].lines.start),
+        DiffRow::Pair { old, new } => old.or(new),
     })
+}
+
+/// The row that shows diff line `line`, on either side: `None` in a folded file.
+pub(crate) fn row_of_line(
+    rows: &[DiffRow],
+    files: &[crate::git::diff::DiffFile],
+    line: usize,
+) -> Option<usize> {
+    rows.iter().position(|row| match *row {
+        DiffRow::Line(shown) => shown == line,
+        DiffRow::Header(file) => files[file].lines.start == line,
+        DiffRow::Pair { old, new } => old == Some(line) || new == Some(line),
+    })
+}
+
+/// `matches` as `(place, line, start)`, in the order the rows show them, for a search that
+/// starts from the view: an added line comes after every removed one of its block, so line
+/// order does not tell which is above the view. A row's place is twice its index. A match in
+/// a folded file goes just after its header, so `N` from that header does not open the file.
+pub(crate) fn matches_by_row(
+    rows: &[DiffRow],
+    files: &[crate::git::diff::DiffFile],
+    line_count: usize,
+    matches: &[(usize, usize, usize)],
+) -> Vec<(usize, usize, usize)> {
+    let mut places = vec![0; line_count];
+    for (index, row) in rows.iter().enumerate() {
+        let place = 2 * index;
+        match *row {
+            // The rows of an open file come next and overwrite this.
+            DiffRow::Header(file) => places[files[file].lines.clone()].fill(place + 1),
+            DiffRow::Line(line) => places[line] = place,
+            DiffRow::Pair { old, new } => {
+                for line in old.into_iter().chain(new) {
+                    places[line] = place;
+                }
+            }
+        }
+    }
+    let mut placed: Vec<_> = matches
+        .iter()
+        .map(|&(line, start, _)| (places[line], line, start))
+        .collect();
+    placed.sort_unstable();
+    placed
 }
 
 /// The matches of a search in a diff: `(line, start, end)` per diff line, the byte range
@@ -185,6 +303,7 @@ pub(crate) fn paint_diff(
                 ),
                 pane_width,
             ),
+            DiffRow::Pair { old, new } => pair_rows(view, old, new, pane_width, theme),
         };
         let row_bg = if current { current_bg_style } else { bg_style };
         for runs in screen_rows {
@@ -257,6 +376,41 @@ fn line_rows(
         .map(|(part, (piece_start, piece))| {
             let indent = if part > 0 { indent } else { 0 };
             styled_runs(piece, piece_start, indent, &found, style)
+        })
+        .collect()
+}
+
+/// The screen rows of an old line beside a new one, each wrapped to its own half: as many as
+/// the taller of the two takes.
+fn pair_rows(
+    view: &DiffView<'_>,
+    old: Option<usize>,
+    new: Option<usize>,
+    pane_width: usize,
+    theme: &crate::tui::theme::HelixTheme,
+) -> Vec<Vec<(String, TuiStyle)>> {
+    let halves = pane_width.saturating_sub(1);
+    let old_width = halves / 2;
+    let side = |line: Option<usize>, width: usize| {
+        line.map_or_else(Vec::new, |line| line_rows(view, line, width, theme))
+    };
+    let old = side(old, old_width);
+    let new = side(new, halves - old_width);
+    let blank = theme.ui.text.on(theme.ui.background);
+    let divider = theme.ui.dim.on(theme.ui.background);
+    let height = old.len().max(new.len());
+    let (mut old, mut new) = (old.into_iter(), new.into_iter());
+    (0..height)
+        .map(|_| {
+            let mut runs = old.next().unwrap_or_default();
+            let used: usize = runs
+                .iter()
+                .map(|(text, _)| crate::tui::widgets::text_layout::display_width(text))
+                .sum();
+            runs.push((" ".repeat(old_width.saturating_sub(used)), blank));
+            runs.push((DIVIDER.to_string(), divider));
+            runs.extend(new.next().unwrap_or_default());
+            runs
         })
         .collect()
 }
@@ -412,31 +566,39 @@ fn indent_for(width: usize, indent: usize) -> usize {
 }
 
 /// Which files of a diff window are folded down to their header, by index into
-/// `CommitDiff::files`, and the list of rows that leaves visible.
+/// `CommitDiff::files`, and the list of rows that leaves visible in the mode they are for.
 ///
-/// The rows are rebuilt only when a fold changes, so a frame and a keypress read them
-/// instead of walking every diff line again.
+/// The rows are rebuilt only when a fold or the mode changes, so a frame and a keypress read
+/// them instead of walking every diff line again.
 #[derive(Clone, Debug)]
 pub struct DiffViewState {
     collapsed: std::collections::HashSet<usize>,
+    mode: crate::tui::panes::diff_view::DiffMode,
     rows: Vec<crate::tui::panes::diff_view::DiffRow>,
     /// The rows the last frame had on screen, a cut one included: a match on that cut row
     /// is still one the reader sees, so `n` goes on from it.
     shown: usize,
+    /// The row the last mode change or jump (a search match, a picked file) put on top, and
+    /// the diff line it was for: a pair shows two lines, so the row alone cannot tell which
+    /// one the next mode change must keep.
+    anchor: Option<(usize, usize)>,
 }
 
 impl DiffViewState {
     pub fn new(
         diff: &crate::git::diff::CommitDiff,
         going_away: Option<crate::git::diff::FileStatus>,
+        mode: crate::tui::panes::diff_view::DiffMode,
     ) -> Self {
         let collapsed = crate::tui::panes::diff_view::default_collapsed(&diff.files, going_away);
         let rows =
-            crate::tui::panes::diff_view::diff_rows(diff.lines.len(), &diff.files, &collapsed);
+            crate::tui::panes::diff_view::diff_rows(&diff.lines, &diff.files, &collapsed, mode);
         Self {
             collapsed,
+            mode,
             rows,
             shown: 0,
+            anchor: None,
         }
     }
 
@@ -460,6 +622,10 @@ impl DiffViewState {
         self.shown = shown;
     }
 
+    pub fn set_anchor(&mut self, row: usize, line: usize) {
+        self.anchor = Some((row, line));
+    }
+
     /// `false` when `file` already was in that state, and the rows stayed as they were.
     pub fn set_folded(
         &mut self,
@@ -473,13 +639,50 @@ impl DiffViewState {
             self.collapsed.remove(&file)
         };
         if changed {
-            self.rows = crate::tui::panes::diff_view::diff_rows(
-                diff.lines.len(),
-                &diff.files,
-                &self.collapsed,
-            );
+            self.anchor = None;
+            self.rebuild(diff);
         }
         changed
+    }
+
+    /// Lists the rows for `mode`, with the folds as they are, and answers where the diff line
+    /// of row `top` went, as far up as a pane of `page` rows scrolls. `None` when they already
+    /// were for that mode.
+    pub fn set_mode(
+        &mut self,
+        diff: &crate::git::diff::CommitDiff,
+        mode: crate::tui::panes::diff_view::DiffMode,
+        top: usize,
+        page: usize,
+    ) -> Option<usize> {
+        if self.mode == mode {
+            return None;
+        }
+        let line = match self.anchor {
+            Some((row, line)) if row == top => Some(line),
+            _ => crate::tui::panes::diff_view::line_at(&self.rows, &diff.files, top),
+        };
+        self.mode = mode;
+        self.rebuild(diff);
+        let furthest =
+            crate::tui::panes::diff_view::diff_extent(&self.rows, page).saturating_sub(page);
+        let row = line
+            .and_then(|line| {
+                crate::tui::panes::diff_view::row_of_line(&self.rows, &diff.files, line)
+            })
+            .unwrap_or(top)
+            .min(furthest);
+        self.anchor = line.map(|line| (row, line));
+        Some(row)
+    }
+
+    fn rebuild(&mut self, diff: &crate::git::diff::CommitDiff) {
+        self.rows = crate::tui::panes::diff_view::diff_rows(
+            &diff.lines,
+            &diff.files,
+            &self.collapsed,
+            self.mode,
+        );
     }
 }
 
@@ -488,6 +691,7 @@ pub(crate) mod test_support {
     #[allow(clippy::wildcard_imports)] // r3bl is Explorer's shared vocabulary: see AGENTS.md
     use r3bl_tui::*;
 
+    use crate::tui::panes::diff_view::DiffMode;
     use crate::tui::panes::diff_view::DiffView;
     use crate::tui::panes::diff_view::diff_rows;
     use crate::tui::panes::diff_view::paint_diff;
@@ -503,7 +707,12 @@ pub(crate) mod test_support {
         scroll: usize,
         search: Option<&crate::tui::state::TextSearch>,
     ) -> (RenderOpIRVec, usize) {
-        let rows = diff_rows(lines.len(), &[], &std::collections::HashSet::new());
+        let rows = diff_rows(
+            lines,
+            &[],
+            &std::collections::HashSet::new(),
+            DiffMode::Unified,
+        );
         let collapsed = std::collections::HashSet::new();
         let mut ops = RenderOpIRVec::new();
         let painted = paint_diff(
@@ -679,7 +888,12 @@ mod tests {
     fn the_page_is_the_pane_wherever_the_list_ends() {
         let changes = three_files();
         let collapsed = std::collections::HashSet::new();
-        let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &collapsed,
+            DiffMode::Unified,
+        );
         let last_header = rows
             .iter()
             .position(|row| *row == DiffRow::Header(2))
@@ -804,7 +1018,12 @@ mod tests {
     fn a_folded_file_shows_only_its_header() {
         let changes = three_files();
         let collapsed = std::collections::HashSet::from([1]);
-        let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &collapsed,
+            DiffMode::Unified,
+        );
         let mut expected = vec![DiffRow::Header(0)];
         expected.extend((1..7).map(DiffRow::Line));
         expected.push(DiffRow::Header(1));
@@ -812,10 +1031,187 @@ mod tests {
         expected.extend((14..19).map(DiffRow::Line));
         assert_eq!(rows, expected);
         assert_eq!(
-            diff_rows(changes.lines.len(), &changes.files, &Default::default()).len(),
+            diff_rows(
+                &changes.lines,
+                &changes.files,
+                &Default::default(),
+                DiffMode::Unified
+            )
+            .len(),
             19,
             "open, every line but the `diff --git` ones is a row under its header"
         );
+    }
+
+    /// The rows of one file changed from `before` to `after`, those under its `@@` line only:
+    /// they start on diff line 4.
+    fn paired(before: &str, after: &str) -> Vec<(Option<usize>, Option<usize>)> {
+        let changes = commit_changes(&[("a", Some(before), Some(after))]);
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &Default::default(),
+            DiffMode::SideBySide,
+        );
+        let head = [
+            DiffRow::Header(0),
+            DiffRow::Pair {
+                old: Some(1),
+                new: Some(2),
+            },
+            DiffRow::Pair {
+                old: Some(3),
+                new: Some(3),
+            },
+        ];
+        assert_eq!(rows[..3], head, "each half names its file and the hunk");
+        rows[3..]
+            .iter()
+            .map(|row| match row {
+                DiffRow::Pair { old, new } => (*old, *new),
+                other => panic!("{other:?} is not paired"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_removed_run_is_paired_with_the_added_run_after_it() {
+        assert_eq!(
+            paired("a\nb\nctx\n", "x\ny\nctx\n"),
+            [(Some(4), Some(6)), (Some(5), Some(7)), (Some(8), Some(8))],
+            "runs of one length, then a context line on both sides"
+        );
+        assert_eq!(
+            paired("a\nb\n", "x\n"),
+            [(Some(4), Some(6)), (Some(5), None)]
+        );
+        assert_eq!(
+            paired("a\n", "x\ny\n"),
+            [(Some(4), Some(5)), (None, Some(6))]
+        );
+        assert_eq!(
+            paired("a\nctx\n", "ctx\n"),
+            [(Some(4), None), (Some(5), Some(5))]
+        );
+        assert_eq!(
+            paired("ctx\n", "x\nctx\n"),
+            [(None, Some(4)), (Some(5), Some(5))]
+        );
+    }
+
+    #[test]
+    fn a_file_with_nothing_on_one_side_keeps_the_whole_width() {
+        let changes = commit_changes(&[
+            ("gone", Some("x\n"), None),
+            ("new", None, Some("x\n")),
+            ("picture", Some("\0a"), Some("\0b")),
+        ]);
+        assert!(changes.files[2].binary);
+        let rows = |mode| diff_rows(&changes.lines, &changes.files, &Default::default(), mode);
+        assert_eq!(rows(DiffMode::SideBySide), rows(DiffMode::Unified));
+    }
+
+    fn side_by_side(
+        changes: &crate::git::diff::CommitChanges,
+        width: u16,
+        scroll: usize,
+        search: Option<&crate::tui::state::TextSearch>,
+    ) -> (crate::tui::widgets::test_support::Screen, PaintedDiff) {
+        let collapsed = std::collections::HashSet::new();
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &collapsed,
+            DiffMode::SideBySide,
+        );
+        let mut ops = RenderOpIRVec::new();
+        let painted = paint_diff(
+            &mut ops,
+            &theme(),
+            vp_col(0) + vp_row(0),
+            12,
+            usize::from(width),
+            &DiffView {
+                lines: &changes.lines,
+                files: &changes.files,
+                rows: &rows,
+                collapsed: &collapsed,
+                search,
+                scroll,
+            },
+        );
+        let size = vp_width(width) + vp_height(12);
+        let screen = crate::tui::widgets::test_support::Screen::of_ops(ops, size);
+        (screen, painted)
+    }
+
+    #[test]
+    fn a_pair_is_as_tall_as_its_taller_half() {
+        let changes = commit_changes(&[(
+            "a",
+            Some("one two three four\nx\nctx\n"),
+            Some("one\nsix seven eight nine\nctx\n"),
+        )]);
+        let (screen, painted) = side_by_side(&changes, 21, 3, None);
+        assert_eq!(
+            screen.texts()[..6],
+            [
+                "-one two  │+one",
+                " three    │",
+                " four     │",
+                "-x        │+six seven",
+                "          │ eight",
+                "          │ nine",
+            ]
+        );
+        assert_eq!(screen.text(6), " ctx      │ ctx");
+        let pair = |old, new| DiffRow::Pair {
+            old: Some(old),
+            new: Some(new),
+        };
+        assert_eq!(painted.hits[..3], [pair(4, 6); 3]);
+        assert_eq!(painted.hits[3..6], [pair(5, 7); 3]);
+        assert_eq!(painted.shown, 3);
+        assert_eq!(
+            painted.page,
+            3 + 5,
+            "three rows and the blank ones under them"
+        );
+    }
+
+    #[test]
+    fn each_half_names_its_file_and_the_divider_is_unbroken() {
+        let changes = commit_changes(&[("a", Some("x\nctx\n"), Some("y\nctx\n"))]);
+        let (screen, _) = side_by_side(&changes, 41, 1, None);
+        assert_eq!(
+            screen.texts()[..4],
+            [
+                "--- a/a             │+++ b/a",
+                "@@ -1,2 +1,2 @@     │@@ -1,2 +1,2 @@",
+                "-x                  │+y",
+                " ctx                │ ctx",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_match_on_a_context_line_shows_on_both_sides_and_counts_once() {
+        use crate::tui::state::SearchDirection;
+        use crate::tui::state::TextSearch;
+        let changes = commit_changes(&[("a", Some("a\nctx\n"), Some("b\nctx\n"))]);
+        let search = TextSearch {
+            pattern: "ctx".to_string(),
+            regex: regex::Regex::new("ctx").expect("regex"),
+            direction: SearchDirection::Forward,
+            current: None,
+        };
+        let (screen, _) = side_by_side(&changes, 21, 3, Some(&search));
+        let matched = theme().ui.matched.tui();
+        let columns: Vec<usize> = (0..21)
+            .filter(|col| screen.style(1, *col).color_bg == matched)
+            .collect();
+        assert_eq!(columns, [1, 2, 3, 12, 13, 14]);
+        assert_eq!(diff_matches(&changes.lines, &search).len(), 1);
     }
 
     #[test]
@@ -838,7 +1234,12 @@ mod tests {
         let theme = theme();
         let changes = three_files();
         let collapsed = std::collections::HashSet::from([1]);
-        let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &collapsed,
+            DiffMode::Unified,
+        );
         let mut ops = RenderOpIRVec::new();
         let hits = paint_diff(
             &mut ops,
@@ -895,6 +1296,45 @@ mod tests {
     }
 
     #[test]
+    fn unified_rows_and_diff_lines_give_a_search_the_same_first_step() {
+        use crate::tui::state::SearchDirection;
+        use crate::tui::state::TextSearch;
+        let changes = three_files();
+        let (lines, files) = (&changes.lines, &changes.files);
+        for pattern in ["old|v1", "new|v2", "context", "left|right", "a", "@@"] {
+            let search = TextSearch {
+                pattern: pattern.to_string(),
+                regex: regex::Regex::new(pattern).expect("regex"),
+                direction: SearchDirection::Forward,
+                current: None,
+            };
+            let matches = diff_matches(lines, &search);
+            assert!(!matches.is_empty(), "{pattern}");
+            for folds in 0..1usize << files.len() {
+                let collapsed = (0..files.len())
+                    .filter(|file| folds & (1 << file) != 0)
+                    .collect();
+                let rows = diff_rows(lines, files, &collapsed, DiffMode::Unified);
+                let placed = matches_by_row(&rows, files, lines.len(), &matches);
+                for top in 0..rows.len() {
+                    let from = line_at(&rows, files, top).expect("a row shows a line");
+                    for direction in [SearchDirection::Forward, SearchDirection::Backward] {
+                        assert_eq!(
+                            search
+                                .step(&placed, 2 * top, direction)
+                                .map(|(_, line, start)| (line, start)),
+                            search
+                                .step(&matches, from, direction)
+                                .map(|(line, start, _)| (line, start)),
+                            "{pattern}, {collapsed:?}, row {top}, {direction:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_long_header_wraps_and_keeps_its_counts() {
         use crate::tui::widgets::text_layout::display_width;
         let path = "a/very/long/directory/name/that/does/not/fit/file.rs";
@@ -926,7 +1366,12 @@ mod tests {
         let path = "a/very/long/directory/name/that/does/not/fit/file.rs";
         let changes = commit_changes(&[(path, Some("old\n"), Some("new\n"))]);
         let collapsed = std::collections::HashSet::new();
-        let rows = diff_rows(changes.lines.len(), &changes.files, &collapsed);
+        let rows = diff_rows(
+            &changes.lines,
+            &changes.files,
+            &collapsed,
+            DiffMode::Unified,
+        );
         let header = rows
             .iter()
             .position(|row| *row == DiffRow::Header(0))

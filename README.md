@@ -46,7 +46,8 @@ manager, tmux, a file manager, `tig` and an agent CLI held together by habit:
 Everything is a window: a file, a terminal, a git log, a diff, a conversation.
 Windows live in one stack, and Explorer tiles them by itself: about 100 cells per column,
 as many columns as the surface width over 100 rounds to, and at least one, each window a
-full, a half, a third or a quarter of a column.
+full, a half, a third or a quarter of a column. Only a side-by-side diff takes two columns,
+and while another window has the focus it gives one up rather than hide it or leave a blank.
 There are no splits to manage. You resize a window, move it in the stack or send it to
 the back, and the layout follows.
 
@@ -203,7 +204,9 @@ unfolds it. A click on a file's header toggles its fold. `Up` and `Down` step be
 files, `Shift+Up` and `Shift+Down` scroll one row, `Left` and `Right` fold and unfold a
 file (`Cargo.lock`, `docs/knowledge/` and deleted files start folded; a reversed diff
 folds added files instead of deleted ones, and a comparison folds neither), and `/`, `?`,
-`n` and `N` search the diff. `<` and `>` swallow the diff window just before or after
+`n` and `N` search the diff. `s` shows the old lines beside the new ones, in a window two
+columns wide, and `s` again goes back. Where the diff has a single column, beside the window
+you moved to or in a terminal under 150 cells, it is unified until it gets both back. `<` and `>` swallow the diff window just before or after
 this one: the diff then covers everything both showed, from the oldest commit to the
 newest. Two commits on diverged branches are compared with each other instead, and other
 diverged diffs do not join. `r` reverses a diff. `l` opens the git log at the newest
@@ -348,7 +351,8 @@ terminal, `<leader>g` for the git log, `<leader>c` for the conversation tree and
 
 The conversation tree panel takes the first column with no window in it. When every column
 has one, it covers the column just right of the one you were in, so the window you were
-working in stays in view; from the last column it covers the one on its left.
+working in stays in view; from the last column it covers the one on its left. A
+side-by-side diff that fills the surface keeps its left half in view.
 
 ### Configuration
 

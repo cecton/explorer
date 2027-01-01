@@ -100,6 +100,9 @@ pub struct WindowState {
     /// Asks for two columns at full height. `PaneManager::span` says whether the surface has
     /// them, so the layout reads that and never this; `pane_size` applies whenever it does not.
     pub wide: bool,
+    /// The window the view started at when this one went wide: making room can scroll panes
+    /// out on the left, and only this says which ones to bring back. Not saved in the session.
+    pub view_before_wide: Option<Window>,
 }
 
 /// Where `PaneManager::push_window` opens a window relative to the focused pane's column.
@@ -414,6 +417,45 @@ impl PaneManager {
         };
     }
 
+    /// The layout makes room for `window` even when it is only hovered: the reader asked for
+    /// it. Narrowing scrolls the view back to where it started before `window` went wide,
+    /// unless the window it started at is gone.
+    pub fn set_wide(&mut self, window: &Window, wide: bool) {
+        let view_top = self.window_stack.get(self.view_start).copied();
+        let state = self.window_states.entry(*window).or_default();
+        state.wide = wide;
+        let before = if wide {
+            state.view_before_wide = view_top;
+            None
+        } else {
+            state.view_before_wide.take()
+        };
+        if let Some(pos) = before.and_then(|top| self.window_stack.iter().position(|w| *w == top)) {
+            self.view_start = pos;
+        }
+        self.arranged_for = Some(*window);
+        self.clamp_view_start();
+    }
+
+    /// Whether `window` has both its columns, rather than the one a neighbour left it. A key
+    /// can arrive before the next `relayout`, so the window that layout will be made for
+    /// counts already.
+    pub fn shown_wide(&self, window: &Window) -> bool {
+        if self.span(window) == 1 {
+            return false;
+        }
+        let arranged = self.arranged_pos();
+        let narrowed = |pos: usize| {
+            arranged != Some(pos)
+                && self
+                    .drawn_columns(self.view_start, arranged)
+                    .iter()
+                    .any(|column| column.start == pos && column.span == 1)
+        };
+        let pos = self.window_stack.iter().position(|w| w == window);
+        !pos.is_some_and(narrowed)
+    }
+
     /// The panes laid out last, empty until the first `relayout`.
     pub fn visible(&self) -> &[PaneSlot] {
         &self.visible
@@ -666,7 +708,7 @@ impl PaneManager {
     }
 
     /// The columns the surface is wide enough for.
-    fn surface_column_count(&self) -> usize {
+    pub fn surface_column_count(&self) -> usize {
         column_grid(self.surface_cols).len()
     }
 
@@ -2940,6 +2982,89 @@ mod tests {
                 (Window::Terminal(0), 0, 100, 20),
                 (Window::Terminal(1), 0, 100, 20),
             ]
+        );
+    }
+
+    #[test]
+    fn narrowing_a_window_gives_the_view_it_had_back() {
+        for (count, view) in [(2, 0), (2, 1), (3, 0), (3, 1)] {
+            let stack: Vec<Window> = (0..count).map(Window::Terminal).collect();
+            let mut manager = make_manager(&stack);
+            set_all_pane_sizes(&mut manager, PaneSize::Full);
+            let diff = Window::Terminal(1);
+            manager.set_focus(diff);
+            manager.relayout(size(200, 40));
+            manager.set_view_start(view);
+            manager.relayout(size(200, 40));
+            let before = boxes(manager.visible());
+
+            manager.set_wide(&diff, true);
+            manager.relayout(size(200, 40));
+            assert_eq!(boxes(manager.visible()), [(diff, 0, 200, 40)]);
+
+            manager.set_wide(&diff, false);
+            manager.relayout(size(200, 40));
+            assert_eq!(
+                boxes(manager.visible()),
+                before,
+                "{count} windows from {view}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hovered_narrow_window_widens_and_gives_the_view_back() {
+        for (wide, other) in [(1, 0), (0, 1)] {
+            let mut manager = with_wide(2, wide, PaneSize::Full);
+            let diff = Window::Terminal(wide);
+            manager.set_focus(Window::Terminal(other));
+            manager.relayout(size(200, 40));
+            manager.hover_focus(diff);
+            manager.relayout(size(200, 40));
+            let shared = boxes(manager.visible());
+            assert_eq!(shared.len(), 2);
+            assert!(!manager.shown_wide(&diff));
+
+            manager.set_wide(&diff, true);
+            assert!(manager.shown_wide(&diff), "before the next layout too");
+            manager.relayout(size(200, 40));
+            assert_eq!(boxes(manager.visible()), [(diff, 0, 200, 40)]);
+
+            manager.set_wide(&diff, false);
+            manager.relayout(size(200, 40));
+            assert_eq!(boxes(manager.visible()), shared);
+        }
+    }
+
+    #[test]
+    fn a_window_is_shown_wide_when_its_box_is() {
+        sweep(|mut manager, surface| {
+            for direction in THERE_AND_BACK {
+                manager.focus_along(direction);
+                manager.relayout(surface);
+                for (window, _, width, _) in boxes(manager.visible()) {
+                    assert_eq!(manager.shown_wide(&window), width == 200, "{window:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn narrowing_a_window_stays_put_when_the_view_it_had_is_gone() {
+        let stack: Vec<Window> = (0..3).map(Window::Terminal).collect();
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, PaneSize::Full);
+        let diff = Window::Terminal(1);
+        manager.set_focus(diff);
+        manager.relayout(size(200, 40));
+        manager.set_wide(&diff, true);
+        manager.relayout(size(200, 40));
+        manager.remove_window(&Window::Terminal(0));
+        manager.set_wide(&diff, false);
+        manager.relayout(size(200, 40));
+        assert_eq!(
+            boxes(manager.visible()),
+            [(diff, 0, 100, 40), (Window::Terminal(2), 100, 100, 40)]
         );
     }
 }

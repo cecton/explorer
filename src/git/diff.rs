@@ -234,10 +234,28 @@ pub fn classify_diff(text: &str) -> Vec<DiffLine> {
             };
             DiffLine {
                 kind,
-                text: line.to_string(),
+                text: expand_tabs(line),
             }
         })
         .collect()
+}
+
+/// A terminal moves over a tab without painting the cells it skips, so what the last frame
+/// had there would show through. The stops are counted after the sign, as in the file.
+fn expand_tabs(line: &str) -> String {
+    const TAB_WIDTH: usize = 4;
+    let mut text = String::with_capacity(line.len());
+    let mut width: usize = 0;
+    for (index, piece) in line.split('\t').enumerate() {
+        if index > 0 {
+            let spaces = TAB_WIDTH - width.saturating_sub(1) % TAB_WIDTH;
+            text.extend(std::iter::repeat_n(' ', spaces));
+            width += spaces;
+        }
+        text.push_str(piece);
+        width += unicode_width::UnicodeWidthStr::width(piece);
+    }
+    text
 }
 
 /// The diff of `target`. `subject` is the commit's, when the caller knows it.
@@ -632,6 +650,16 @@ mod tests {
                 DiffKind::Add,
                 DiffKind::Context,
             ]
+        );
+    }
+
+    #[test]
+    fn classify_diff_expands_tabs_to_stops_counted_after_the_sign() {
+        let lines = classify_diff("@@ -1,2 +1,3 @@\n \tone\n-\t\ttwo\n+ab\tc\n+abcd\te\n+日\tf\n");
+        let texts: Vec<&str> = lines[1..].iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["     one", "-        two", "+ab  c", "+abcd    e", "+日  f"]
         );
     }
 

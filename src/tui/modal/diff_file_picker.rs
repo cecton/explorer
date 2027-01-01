@@ -114,7 +114,6 @@ pub fn handle(
 fn pick(state: &mut crate::tui::state::AppState, target: crate::git::diff::DiffTarget) {
     use crate::tui::modal::Modal;
     use crate::tui::panes::commit_diff_pane::CommitDiffPaneComponent;
-    use crate::tui::panes::diff_view::DiffRow;
     if files(state, target).is_empty() {
         Modal::close(state);
         return;
@@ -122,8 +121,12 @@ fn pick(state: &mut crate::tui::state::AppState, target: crate::git::diff::DiffT
     let Some(file) = state.diff_file_picker.picked() else {
         return;
     };
+    let header = files(state, target).get(file).map(|file| file.lines.start);
     Modal::close(state);
-    CommitDiffPaneComponent::reveal(state, target, Some(file), DiffRow::Header(file));
+    let Some(header) = header else {
+        return;
+    };
+    CommitDiffPaneComponent::reveal(state, target, Some(file), header);
 }
 
 /// The line under the list, in a short form when git's wording is wider than `width`. It
@@ -439,6 +442,22 @@ mod tests {
         let rows = state.diff_views[&TARGET].rows();
         assert_eq!(rows[scroll(&state)], DiffRow::Header(3));
         assert_eq!(state.pane_manager.focused_window(), Some(window));
+    }
+
+    #[test]
+    fn the_box_is_centred_on_a_wide_pane() {
+        let mut state = diff_window(&FILES, 0, 100, 40);
+        let window = Window::CommitDiff(TARGET);
+        state.pane_manager.window_stack = vec![Window::Report(1), window];
+        let states = &mut state.pane_manager.window_states;
+        states.entry(window).or_default().wide = true;
+        let size = vp_width(300) + vp_height(40);
+        state.pane_manager.relayout(size);
+        open(&mut state, TARGET);
+        paint(&mut state, 300, 40);
+        let list = state.modal_area.expect("the list is painted");
+        let centre = list.origin.col_index.as_usize() + list.width / 2;
+        assert!((199..=201).contains(&centre), "{list:?}");
     }
 
     #[test]
