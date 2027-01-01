@@ -312,20 +312,19 @@ pub(crate) struct Panel {
 impl Panel {
     /// The panel for a frame, standing in one column of the surface's grid. It takes the
     /// first column holding no pane, so blank screen goes before work; with every column
-    /// occupied it covers the one just right of the one `origin` is in, or the one just left
-    /// of it when `origin` is in the last, or the first when none is. With a one-column grid,
-    /// or no panes at all, it covers all of `surface`.
+    /// occupied it covers the one just right of those `origin` covers, or the one just left
+    /// of them when they reach the last, or the last itself when they are the whole grid. With
+    /// `origin` in none it covers the first. With a one-column grid, or no panes at all, it
+    /// covers all of `surface`.
     pub(crate) fn place(
         visible: &[crate::tui::pane_manager::PaneSlot],
         origin: Option<crate::tui::pane_manager::Window>,
         surface: VPSize,
     ) -> Self {
-        let column_of = |slot: &crate::tui::pane_manager::PaneSlot| {
-            slot.box_
-                .style_adjusted_bounds
-                .origin_pos
-                .col_index
-                .as_usize()
+        let covers = |slot: &crate::tui::pane_manager::PaneSlot, start: usize| {
+            let bounds = slot.box_.style_adjusted_bounds;
+            let left = bounds.origin_pos.col_index.as_usize();
+            (left..left + bounds.bounds_size.col_width.as_usize()).contains(&start)
         };
         let rows = surface.row_height.as_usize();
         let in_column = |start: usize, width: usize| Self {
@@ -339,20 +338,24 @@ impl Panel {
         if grid.len() == 1 || visible.is_empty() {
             return in_column(0, surface.col_width.as_usize());
         }
-        let holds_pane = |start: usize| visible.iter().any(|slot| column_of(slot) == start);
+        let holds_pane = |start: usize| visible.iter().any(|slot| covers(slot, start));
         if let Some(&(start, width)) = grid.iter().find(|(start, _)| !holds_pane(*start)) {
             return in_column(start, width);
         }
         // Every column holds a pane, so one is covered. A window in no visible column, or
         // none in focus, leaves the first.
-        let at = visible
+        let of_origin = visible
             .iter()
             .find(|slot| Some(slot.window) == origin)
-            .and_then(|slot| grid.iter().position(|(start, _)| *start == column_of(slot)));
-        let index = match at {
+            .and_then(|slot| {
+                let first = grid.iter().position(|(start, _)| covers(slot, *start))?;
+                let last = grid.iter().rposition(|(start, _)| covers(slot, *start))?;
+                Some((first, last))
+            });
+        let index = match of_origin {
             None => 0,
-            Some(at) if at + 1 < grid.len() => at + 1,
-            Some(at) => at - 1,
+            Some((_, last)) if last + 1 < grid.len() => last + 1,
+            Some((first, last)) => first.checked_sub(1).unwrap_or(last),
         };
         let (start, width) = grid[index];
         in_column(start, width)
@@ -964,6 +967,38 @@ mod panel_tests {
             assert_eq!(panel.area.origin.col_index.as_usize(), 200, "{origin:?}");
             assert_eq!(panel.area.width, 100, "{origin:?}");
         }
+    }
+
+    fn widen(state: &mut AppState, window: Window, cols: u16) {
+        let states = &mut state.pane_manager.window_states;
+        states.entry(window).or_default().wide = true;
+        state.pane_manager.relayout(vp_width(cols) + vp_height(20));
+    }
+
+    #[test]
+    fn a_wide_pane_is_left_alone_while_a_column_is_free() {
+        let mut state = state_with_columns(&[Window::Report(1)], 300);
+        widen(&mut state, Window::Report(1), 300);
+        let panel = place(&state, Window::Report(1), 300);
+        assert_eq!(panel.area.origin.col_index.as_usize(), 200);
+        assert_eq!(panel.area.width, 100);
+    }
+
+    #[test]
+    fn the_panel_stands_beside_a_wide_pane_or_over_its_last_column() {
+        let windows = [Window::Report(1), Window::Report(2)];
+        for (wide, left) in [(1, 200), (2, 0)] {
+            let mut state = state_with_columns(&windows, 300);
+            widen(&mut state, Window::Report(wide), 300);
+            let panel = place(&state, Window::Report(wide), 300);
+            assert_eq!(panel.area.origin.col_index.as_usize(), left, "{wide}");
+            assert_eq!(panel.area.width, 100, "{wide}");
+        }
+        let mut state = state_with_columns(&[Window::Report(1)], 200);
+        widen(&mut state, Window::Report(1), 200);
+        let panel = place(&state, Window::Report(1), 200);
+        assert_eq!(panel.area.origin.col_index.as_usize(), 100);
+        assert_eq!(panel.area.width, 100);
     }
 
     #[test]

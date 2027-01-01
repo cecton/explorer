@@ -1,12 +1,12 @@
 ---
 title: Windows, the stack and the tiling
 summary: The window stack, the scrolling view over it, and the invariant everything rests on: a pane slot is its index in the view.
-refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, Side, MAX_PANES, relayout, reveal, drawn_range, slot_window, slot_box, focus_along, focused_slot, restore_view_start, push_window, remove_window, set_focus, column_grid, src/tui/app/render.rs, src/tui/app/input.rs
+refs: src/tui/pane_manager.rs, Window, PaneManager, PaneSize, Side, MAX_PANES, relayout, reveal, drawn_range, drawn_columns, span, arranged_for, hover_focus, slot_window, slot_box, focus_along, focused_slot, restore_view_start, push_window, remove_window, set_focus, column_grid, src/tui/app/render.rs, src/tui/app/input.rs, src/tui/modal/mod.rs
 ---
 
 `src/tui/pane_manager.rs` keeps the windows in one stack and a `view_start`: the stack index of the window at the top of the leftmost visible column. The invariant: a pane slot is its index **in the view**, so slot `s` holds `window_stack[view_start + s]`. `slot_window` reads the stack (correct before any frame), `slot_box` reads the layout (only during a frame).
 
-`relayout` is the only writer of the layout: once per event (`app/input.rs`) and per frame (`app/render.rs`). It reveals the focused window first.
+`relayout` is the only writer of the layout: once per event (`app/input.rs`) and per frame (`app/render.rs`). It first reveals the window the layout is made for, `arranged_for`.
 
 `focus_along` moves focus one window along the stack, without wrapping, and `reveal` scrolls by whole columns onto it, trying each view start since `MAX_PANES` counts from there. `clamp_view_start` snaps the view to a column start.
 
@@ -17,3 +17,9 @@ The session saves the order and the view through `view_start`/`restore_view_star
 Every `Window` is unique: one `FilePreview` per file, one `CommitDiff` per `DiffTarget` (a commit, a range or two diverged commits, and its direction), the others by id. The conversation tree is a modal panel (see `tui/modals`); it reads `visible()` to pick its column.
 
 Columns: `column_grid(surface width)`, the width over 100 rounded and split evenly. Panes stack by `PaneSize`, the last absorbing leftover rows. `MAX_PANES` is 16, whole columns only.
+
+**A pane is not always one grid column.** `WindowState::wide` asks for two, and `span` answers how many a window asks for: 2 only when the grid has at least two. Everything in the layout asks `span`, never `wide`, so a wide window on a one-column surface is an ordinary pane at its stored `pane_size`. At span 2 it is a column of its own at full height: `column_at` breaks before it, since a Full window would otherwise be packed under a Half one, and `resize_focused` does nothing.
+
+**A wide window gives up a column rather than leave one blank.** `drawn_columns` decides what each window of the view gets, and it is the one place where a wide window is narrower than its span, still alone at full height. It takes the single column that is left at the right edge, and when the view starts at a wide window and the one the layout is made for would not get its whole span after it, the first window gives up a column. `reveal` counts a window as shown only with its whole span, so focusing a wide window drawn narrow scrolls the others away.
+
+**The mouse moves the focus, never the layout.** Hovering a wide window drawn narrow would otherwise widen it and push its neighbour out. `arranged_for` is the last window focused by anything but the mouse: `set_focus` sets it and `hover_focus` leaves it alone. When it is closed the focused window stands in. Only when a hovered window ends up off screen (the surface shrank, its pane was moved) does `relayout` arrange for it. For the same reason `Modal::close` does not focus again a window that already has the focus.

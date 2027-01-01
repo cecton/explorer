@@ -246,7 +246,7 @@ fn handle_event(
                 let window = slot.window;
                 if global_data.state.pane_manager.focused_window() != Some(window) {
                     let old = global_data.state.pane_manager.focused_window();
-                    global_data.state.pane_manager.set_focus(window);
+                    global_data.state.pane_manager.hover_focus(window);
                     crate::tui::focus::focus_pointer(&mut global_data.state, old);
                     return Ok(EventPropagation::ConsumedRender);
                 }

@@ -54,7 +54,8 @@ A stack usually holds more windows than a screen shows, so the view scrolls over
 `Tab` and `Shift+Tab` reach every window, on screen or not: steering onto one the view
 hides slides the columns along, one at a time, the way a scrolling window manager does,
 until the window is in the leftmost or the rightmost column. The stack does not wrap: at
-either end, the key does nothing.
+either end, the key does nothing. The mouse focuses the window under it and never moves
+one.
 
 A window opened from the one you are looking at lands in the column right after it, so it
 appears beside what you were reading, and closing it while it still has the keyboard

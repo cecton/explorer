@@ -97,6 +97,9 @@ pub struct WindowState {
     pub page_width: usize,
     /// Relative vertical size of the pane.
     pub pane_size: PaneSize,
+    /// Asks for two columns at full height. `PaneManager::span` says whether the surface has
+    /// them, so the layout reads that and never this; `pane_size` applies whenever it does not.
+    pub wide: bool,
 }
 
 /// Where `PaneManager::push_window` opens a window relative to the focused pane's column.
@@ -118,6 +121,15 @@ pub struct PaneSlot {
     pub box_: FlexBox,
 }
 
+/// A column of the stack as a view draws it.
+struct DrawnColumn {
+    start: usize,
+    count: usize,
+    /// Columns of the surface it takes: less than its window's `span` when fewer are left, or
+    /// when the view gives one up to the window it is arranged for (`fill_columns`).
+    span: usize,
+}
+
 /// Owns the ordered window stack, per-window state, and focus.
 #[derive(Clone, Default)]
 pub struct PaneManager {
@@ -127,6 +139,10 @@ pub struct PaneManager {
     /// cannot write it: focus moves through `set_focus` or the stack operations, which keep
     /// `return_focus` in step.
     focused_window: Option<Window>,
+    /// The last window focused by anything but the mouse, which the layout makes room for: a
+    /// pointer crossing a pane would otherwise move the windows under it. `relayout` also points
+    /// it at a hovered window that would be off screen.
+    arranged_for: Option<Window>,
     /// Per-window scroll, page-size, and pane-size state.
     pub window_states: HashMap<Window, WindowState>,
     /// Index in `window_stack` of the window at the top of the leftmost visible column: the
@@ -229,6 +245,14 @@ impl PaneManager {
             self.return_focus = None;
         }
         self.focused_window = Some(window);
+        self.arranged_for = Some(window);
+    }
+
+    /// Moves focus to `window` for the mouse, which leaves the layout as it is.
+    pub fn hover_focus(&mut self, window: Window) {
+        let arranged_for = self.arranged_for.or(self.focused_window);
+        self.set_focus(window);
+        self.arranged_for = arranged_for;
     }
 
     pub fn focused_window(&self) -> Option<Window> {
@@ -258,6 +282,9 @@ impl PaneManager {
         };
         self.window_stack.remove(pos);
         self.window_states.remove(window);
+        if self.arranged_for.as_ref() == Some(window) {
+            self.arranged_for = None;
+        }
         if pos < self.view_start {
             self.view_start = self.view_start.saturating_sub(1);
         }
@@ -303,6 +330,7 @@ impl PaneManager {
         if self.focused_window.as_ref() == Some(window) {
             self.return_focus = None;
             self.focused_window = self.neighbour(pos, window);
+            self.arranged_for = self.focused_window;
         }
         self.clamp_view_start();
         // Signal handlers read the focused slot without laying out first.
@@ -339,9 +367,14 @@ impl PaneManager {
         }
         let moved = self.window_states.remove(old).unwrap_or_default();
         self.window_states.entry(new).or_insert(moved);
+        let arranged_for = match self.arranged_for {
+            Some(window) if window == *old => Some(new),
+            other => other,
+        };
         if self.focused_window.as_ref() == Some(old) {
             self.set_focus(new);
         }
+        self.arranged_for = arranged_for;
         self.clamp_view_start();
     }
 
@@ -365,11 +398,15 @@ impl PaneManager {
         self.clamp_view_start();
     }
 
-    /// Grows or shrinks the focused window's pane size, clamped at the boundaries.
+    /// Grows or shrinks the focused window's pane size, clamped at the boundaries. A window
+    /// over two columns always has the full height, so a new size would not show.
     pub fn resize_focused(&mut self, delta: ResizeDelta) {
         let Some(window) = self.focused_window else {
             return;
         };
+        if self.span(&window) > 1 {
+            return;
+        }
         let state = self.window_states.entry(window).or_default();
         state.pane_size = match delta {
             ResizeDelta::Grow => state.pane_size.grow(),
@@ -405,41 +442,55 @@ impl PaneManager {
     /// Lays the panes out for `surface_size` and keeps the answer for the frame and the
     /// events that follow: `slot_box` reads it.
     ///
-    /// The view is revealed first: a focused window that fell off it, because the surface
-    /// shrank or its pane was moved past the edge, scrolls back onto it before boxes exist.
-    /// Should the revealed column still not fit (`MAX_PANES`, near the end of a long stack),
-    /// the view moves to the nearest column that does draw focus: the rule this replaced moved
-    /// focus into the frame, and this keeps the frame and moves the view.
+    /// The layout is made for `arranged_for`, so a hover changes nothing. Should that leave the
+    /// focused window off screen, because the surface shrank or its pane was moved past the
+    /// edge, it is made again for the focused one.
     pub fn relayout(&mut self, surface_size: VPSize) {
         self.surface_rows = surface_size.row_height.as_u16();
         self.surface_cols = surface_size.col_width.as_u16();
         self.clamp_view_start();
-        let focused = self.focused_pos();
-        if let Some(pos) = focused {
-            self.reveal(pos);
-        }
-        let mut slots = self.layout();
-        if let Some(pos) = focused
+        let mut slots = self.arrange();
+        if self.focused_pos().is_some()
             && !slots
                 .iter()
                 .any(|slot| Some(slot.window) == self.focused_window)
         {
-            let fitting = self
-                .columns()
-                .into_iter()
-                .rev()
-                .filter(|(start, _)| *start <= pos)
-                .find(|(start, _)| {
-                    self.drawn_range(*start)
-                        .is_some_and(|(first, end)| first <= pos && pos < end)
-                })
-                .map(|(start, _)| start);
-            if let Some(start) = fitting {
-                self.view_start = start;
-                slots = self.layout();
-            }
+            self.arranged_for = self.focused_window;
+            slots = self.arrange();
         }
         self.visible = slots;
+    }
+
+    /// Scrolls the view to the window the layout is made for and lays the panes out. Should
+    /// the revealed column still not fit (`MAX_PANES`, near the end of a long stack), the view
+    /// moves to the nearest column that does draw it.
+    fn arrange(&mut self) -> Vec<PaneSlot> {
+        let Some(pos) = self.arranged_pos() else {
+            return self.layout();
+        };
+        self.reveal(pos);
+        let slots = self.layout();
+        if slots
+            .iter()
+            .any(|slot| slot.window == self.window_stack[pos])
+        {
+            return slots;
+        }
+        let fitting = self
+            .columns()
+            .into_iter()
+            .rev()
+            .filter(|(start, _)| *start <= pos)
+            .find(|(start, _)| {
+                self.drawn_range(*start)
+                    .is_some_and(|(first, end)| first <= pos && pos < end)
+            })
+            .map(|(start, _)| start);
+        let Some(start) = fitting else {
+            return slots;
+        };
+        self.view_start = start;
+        self.layout()
     }
 
     /// The slot of the focused window, when the view shows it.
@@ -469,6 +520,12 @@ impl PaneManager {
     fn focused_pos(&self) -> Option<usize> {
         let focused = self.focused_window?;
         self.window_stack.iter().position(|w| *w == focused)
+    }
+
+    fn arranged_pos(&self) -> Option<usize> {
+        self.arranged_for
+            .and_then(|window| self.window_stack.iter().position(|w| *w == window))
+            .or_else(|| self.focused_pos())
     }
 
     fn reveal_focused(&mut self) {
@@ -503,7 +560,8 @@ impl PaneManager {
         self.view_start = aligned;
     }
 
-    /// Scrolls the view so the window at `pos` is on screen, if it is not already.
+    /// Scrolls the view so the window at `pos` is on screen with its whole span, if it is not
+    /// already.
     ///
     /// A window past the right edge scrolls the view as little as it takes to draw its column,
     /// and a window past the left one puts its column at the left edge: the view slides by
@@ -519,10 +577,7 @@ impl PaneManager {
         let Some(target) = columns.iter().rposition(|(start, _)| *start <= pos) else {
             return;
         };
-        let draws = |start: usize| {
-            self.drawn_range(start)
-                .is_some_and(|(first, end)| first <= pos && pos < end)
-        };
+        let draws = |start: usize| self.draws_whole(&self.drawn_columns(start, Some(pos)), pos);
         if target >= view && draws(self.view_start) {
             return;
         }
@@ -540,13 +595,41 @@ impl PaneManager {
         };
     }
 
-    /// The stack positions a view at `start` draws, from `start` to one past its last pane,
-    /// under the surface's columns and `MAX_PANES`: `None` when it draws nothing.
+    /// The stack positions a view at `start` draws, from `start` to one past its last pane:
+    /// `None` when it draws nothing.
     fn drawn_range(&self, start: usize) -> Option<(usize, usize)> {
+        self.drawn_columns(start, self.arranged_pos())
+            .last()
+            .map(|last| (start, last.start + last.count))
+    }
+
+    /// The columns a view at `start` draws to give the window at `target` its whole span. A
+    /// wide window the view starts at keeps both its columns unless `target`, further on,
+    /// needs one of them: it would otherwise leave a blank column, or push `target` out.
+    fn drawn_columns(&self, start: usize, target: Option<usize>) -> Vec<DrawnColumn> {
+        let drawn = self.fill_columns(start, false);
+        let Some(target) = target.filter(|target| *target > start) else {
+            return drawn;
+        };
+        if self.draws_whole(&drawn, target) {
+            return drawn;
+        }
+        let narrowed = self.fill_columns(start, true);
+        if self.draws_whole(&narrowed, target) {
+            narrowed
+        } else {
+            drawn
+        }
+    }
+
+    /// Fills the surface's columns from `start`, under `MAX_PANES`. A wide window takes the
+    /// single column that is left when there is no second one, and only one as the first
+    /// column of the view when `narrow_first`.
+    fn fill_columns(&self, start: usize, narrow_first: bool) -> Vec<DrawnColumn> {
         let cols = self.surface_column_count();
         let mut panes = 0;
-        let mut drawn = 0;
-        let mut end = start;
+        let mut taken = 0;
+        let mut drawn: Vec<DrawnColumn> = Vec::new();
         for (column_start, count) in self
             .columns()
             .into_iter()
@@ -555,14 +638,31 @@ impl PaneManager {
             // A column is drawn whole or not at all: one cut at `MAX_PANES` would leave its
             // bottom panes on screen with nothing drawn in their box, and a window Tab reached
             // there could never be shown.
-            if drawn == cols || (drawn > 0 && panes + count > MAX_PANES) {
+            if !drawn.is_empty() && (taken == cols || panes + count > MAX_PANES) {
                 break;
             }
+            let asked = if narrow_first && drawn.is_empty() {
+                1
+            } else {
+                self.span(&self.window_stack[column_start])
+            };
+            let span = asked.min(cols - taken);
             panes += count;
-            drawn += 1;
-            end = column_start + count;
+            taken += span;
+            drawn.push(DrawnColumn {
+                start: column_start,
+                count,
+                span,
+            });
         }
-        (drawn > 0).then_some((start, end))
+        drawn
+    }
+
+    fn draws_whole(&self, drawn: &[DrawnColumn], pos: usize) -> bool {
+        drawn
+            .iter()
+            .find(|column| column.start <= pos && pos < column.start + column.count)
+            .is_some_and(|column| column.span == self.span(&self.window_stack[pos]))
     }
 
     /// The columns the surface is wide enough for.
@@ -583,9 +683,23 @@ impl PaneManager {
         columns
     }
 
+    /// How many columns of the surface `window` asks for. The view can give a wide window
+    /// one: see `drawn_columns`.
+    pub fn span(&self, window: &Window) -> usize {
+        let wide = self.window_states.get(window).is_some_and(|s| s.wide);
+        if wide && self.surface_column_count() > 1 {
+            2
+        } else {
+            1
+        }
+    }
+
     /// The rows `window` asks for on the surface.
     fn requested_rows(&self, window: &Window) -> u16 {
         let surface_rows = self.surface_rows;
+        if self.span(window) > 1 {
+            return surface_rows.max(1);
+        }
         let pane_size = self
             .window_states
             .get(window)
@@ -596,7 +710,8 @@ impl PaneManager {
 
     /// The panes of the column that starts at `start`, with the rows each one gets: stacked
     /// top to bottom by their `PaneSize` until the next one would leave a sliver of less than
-    /// a quarter, the last one absorbing the leftover.
+    /// a quarter, the last one absorbing the leftover. A window over two columns is a column of
+    /// its own: it joins none, and its full height leaves no rows for another to join it.
     ///
     /// A column always holds at least one pane, even on a surface of no rows yet (before the
     /// first frame): `columns` walks the stack by column length, so an empty one would stall.
@@ -608,7 +723,8 @@ impl PaneManager {
             let requested_rows = self.requested_rows(window);
             let remaining_rows = surface_rows.saturating_sub(used_rows);
             if !panes.is_empty()
-                && (remaining_rows == 0
+                && (self.span(window) > 1
+                    || remaining_rows == 0
                     || (requested_rows > remaining_rows
                         && remaining_rows * 100 / surface_rows.max(1) < 25))
             {
@@ -626,20 +742,21 @@ impl PaneManager {
         panes
     }
 
-    /// Lays the panes `drawn_range` draws from `view_start` into the columns of
+    /// Lays the panes `drawn_columns` draws from `view_start` into the columns of
     /// `column_grid`, each column stacked as `column_at` sizes it.
     fn layout(&self) -> Vec<PaneSlot> {
         if self.surface_rows == 0 || self.surface_cols == 0 {
             return Vec::new();
         }
-        let Some((mut start, end)) = self.drawn_range(self.view_start) else {
-            return Vec::new();
-        };
-        let mut slots: Vec<PaneSlot> = Vec::with_capacity(end - start);
-        for (column_start, column_width) in column_grid(self.surface_cols) {
-            if start >= end {
+        let drawn = self.drawn_columns(self.view_start, self.arranged_pos());
+        let mut slots: Vec<PaneSlot> = Vec::new();
+        let mut grid = column_grid(self.surface_cols).into_iter();
+        for DrawnColumn { start, span, .. } in drawn {
+            let covered: Vec<(usize, usize)> = grid.by_ref().take(span).collect();
+            let Some(&(column_start, _)) = covered.first() else {
                 break;
-            }
+            };
+            let column_width: usize = covered.iter().map(|(_, width)| width).sum();
             let column = self.column_at(start);
             let mut used_rows: u16 = 0;
             for (window, rows) in &column {
@@ -654,7 +771,6 @@ impl PaneManager {
                 });
                 used_rows += rows;
             }
-            start += column.len();
         }
         slots
     }
@@ -2573,6 +2689,257 @@ mod tests {
             manager.view_start(),
             24,
             "the nearest column the frame can draw that holds it"
+        );
+    }
+
+    /// Each pane as its window, left edge, width and rows.
+    fn boxes(slots: &[PaneSlot]) -> Vec<(Window, u16, u16, u16)> {
+        slots
+            .iter()
+            .map(|slot| {
+                let bounds = slot.box_.style_adjusted_bounds;
+                (
+                    slot.window,
+                    bounds.origin_pos.col_index.as_u16(),
+                    bounds.bounds_size.col_width.as_u16(),
+                    bounds.bounds_size.row_height.as_u16(),
+                )
+            })
+            .collect()
+    }
+
+    /// `Terminal(0..count)`, all of `pane_size`, with `wide` over two columns.
+    fn with_wide(count: usize, wide: usize, pane_size: PaneSize) -> PaneManager {
+        let stack: Vec<Window> = (0..count).map(Window::Terminal).collect();
+        let mut manager = make_manager(&stack);
+        set_all_pane_sizes(&mut manager, pane_size);
+        let states = &mut manager.window_states;
+        states.get_mut(&Window::Terminal(wide)).unwrap().wide = true;
+        manager
+    }
+
+    #[test]
+    fn a_wide_window_is_a_column_of_its_own_over_two() {
+        let mut manager = with_wide(3, 1, PaneSize::Half);
+        let slots = layout(&mut manager, size(400, 40));
+        assert_eq!(
+            boxes(&slots),
+            [
+                (Window::Terminal(0), 0, 100, 40),
+                (Window::Terminal(1), 100, 200, 40),
+                (Window::Terminal(2), 300, 100, 40),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wide_window_takes_the_widths_of_the_uneven_columns_it_covers() {
+        let mut manager = with_wide(2, 0, PaneSize::Full);
+        let slots = layout(&mut manager, size(302, 40));
+        assert_eq!(
+            boxes(&slots),
+            [
+                (Window::Terminal(0), 0, 202, 40),
+                (Window::Terminal(1), 202, 100, 40),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wide_window_shares_two_columns_while_focus_is_beside_it() {
+        let mut manager = with_wide(3, 1, PaneSize::Half);
+        let window = Window::Terminal;
+        let left = vec![(window(0), 0, 100, 40), (window(1), 100, 100, 40)];
+        let alone = vec![(window(1), 0, 200, 40)];
+        let right = vec![(window(1), 0, 100, 40), (window(2), 100, 100, 40)];
+        for (direction, shown) in [
+            (0, &left),
+            (1, &alone),
+            (1, &right),
+            (-1, &alone),
+            (-1, &left),
+        ] {
+            manager.focus_along(direction);
+            manager.relayout(size(200, 40));
+            assert_eq!(&boxes(manager.visible()), shown);
+        }
+    }
+
+    #[test]
+    fn a_wide_window_takes_the_one_column_left_until_it_is_focused() {
+        let mut manager = with_wide(3, 2, PaneSize::Full);
+        let waiting = [
+            (Window::Terminal(0), 0, 100, 40),
+            (Window::Terminal(1), 100, 100, 40),
+            (Window::Terminal(2), 200, 100, 40),
+        ];
+        manager.relayout(size(300, 40));
+        assert_eq!(boxes(manager.visible()), waiting);
+        manager.set_focus(Window::Terminal(2));
+        manager.relayout(size(300, 40));
+        assert_eq!(
+            boxes(manager.visible()),
+            [
+                (Window::Terminal(1), 0, 100, 40),
+                (Window::Terminal(2), 100, 200, 40),
+            ]
+        );
+        manager.set_focus(Window::Terminal(0));
+        manager.relayout(size(300, 40));
+        assert_eq!(boxes(manager.visible()), waiting);
+    }
+
+    /// Five windows, every mix of wide and narrow, at both heights and on two to four columns.
+    fn sweep(mut check: impl FnMut(PaneManager, VPSize)) {
+        for pane_size in [PaneSize::Full, PaneSize::Half] {
+            for cols in [200, 300, 400] {
+                for mix in 0..1 << 5 {
+                    let stack: Vec<Window> = (0..5).map(Window::Terminal).collect();
+                    let mut manager = make_manager(&stack);
+                    set_all_pane_sizes(&mut manager, pane_size);
+                    for (index, window) in stack.iter().enumerate() {
+                        let state = manager.window_states.get_mut(window).unwrap();
+                        state.wide = mix & (1 << index) != 0;
+                    }
+                    manager.relayout(size(cols, 40));
+                    check(manager, size(cols, 40));
+                }
+            }
+        }
+    }
+
+    /// Eight Tabs cross the five windows and back, so each is reached from both sides.
+    const THERE_AND_BACK: [i32; 9] = [0, 1, 1, 1, 1, -1, -1, -1, -1];
+
+    #[test]
+    fn hovering_a_visible_window_moves_no_pane() {
+        sweep(|mut manager, surface| {
+            for direction in THERE_AND_BACK {
+                manager.focus_along(direction);
+                manager.relayout(surface);
+                let before = boxes(manager.visible());
+                let mut hovered = manager.clone();
+                for (window, ..) in &before {
+                    hovered.hover_focus(*window);
+                    hovered.relayout(surface);
+                    assert_eq!(hovered.focused_window(), Some(*window));
+                    assert_eq!(boxes(hovered.visible()), before, "hovering {window:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn tab_gives_a_window_its_whole_span_and_leaves_no_blank_column() {
+        sweep(|mut manager, surface| {
+            let cols = surface.col_width.as_u16();
+            for direction in THERE_AND_BACK {
+                manager.focus_along(direction);
+                manager.relayout(surface);
+                let shown = boxes(manager.visible());
+                let focused = manager.focused_window().unwrap();
+                let (.., width, _) = *shown.iter().find(|shown| shown.0 == focused).unwrap();
+                assert_eq!(usize::from(width), 100 * manager.span(&focused));
+                let any_wide = shown.iter().any(|(window, ..)| manager.span(window) > 1);
+                let (_, left, width, _) = *shown.last().unwrap();
+                assert!(!any_wide || left + width == cols, "{shown:?} on {cols}");
+            }
+        });
+    }
+
+    #[test]
+    fn tab_back_to_a_hovered_wide_window_widens_it() {
+        let mut manager = with_wide(2, 1, PaneSize::Full);
+        manager.relayout(size(200, 40));
+        manager.hover_focus(Window::Terminal(1));
+        manager.relayout(size(200, 40));
+        manager.focus_along(-1);
+        manager.focus_along(1);
+        manager.relayout(size(200, 40));
+        assert_eq!(
+            boxes(manager.visible()),
+            [(Window::Terminal(1), 0, 200, 40)]
+        );
+    }
+
+    #[test]
+    fn a_hovered_window_that_falls_off_a_shrinking_surface_is_shown() {
+        let mut manager = with_wide(2, 1, PaneSize::Full);
+        manager.set_focus(Window::Terminal(0));
+        manager.relayout(size(200, 40));
+        manager.hover_focus(Window::Terminal(1));
+        manager.relayout(size(100, 40));
+        assert_eq!(
+            boxes(manager.visible()),
+            [(Window::Terminal(1), 0, 100, 40)]
+        );
+    }
+
+    #[test]
+    fn replacing_a_window_keeps_the_layout_of_a_hover() {
+        let mut manager = with_wide(2, 1, PaneSize::Full);
+        manager.set_focus(Window::Terminal(0));
+        manager.relayout(size(200, 40));
+        manager.hover_focus(Window::Terminal(1));
+        manager.replace_window(&Window::Terminal(1), Window::Terminal(7));
+        manager.relayout(size(200, 40));
+        assert_eq!(manager.focused_window(), Some(Window::Terminal(7)));
+        let shared = [
+            (Window::Terminal(0), 0, 100, 40),
+            (Window::Terminal(7), 100, 100, 40),
+        ];
+        assert_eq!(boxes(manager.visible()), shared);
+
+        manager.replace_window(&Window::Terminal(0), Window::Terminal(8));
+        manager.relayout(size(200, 40));
+        let shared = [(Window::Terminal(8), 0, 100, 40), shared[1]];
+        assert_eq!(boxes(manager.visible()), shared);
+    }
+
+    #[test]
+    fn a_hover_moves_nothing_after_the_window_arranged_for_is_closed() {
+        let mut manager = with_wide(3, 2, PaneSize::Full);
+        manager.set_focus(Window::Terminal(0));
+        manager.relayout(size(300, 40));
+        manager.hover_focus(Window::Terminal(1));
+        manager.remove_window(&Window::Terminal(0));
+        manager.relayout(size(200, 40));
+        let before = boxes(manager.visible());
+        manager.hover_focus(Window::Terminal(2));
+        manager.relayout(size(200, 40));
+        assert_eq!(boxes(manager.visible()), before);
+    }
+
+    #[test]
+    fn a_wide_window_on_one_column_keeps_its_stored_size() {
+        let mut manager = with_wide(2, 0, PaneSize::Half);
+        let slots = layout(&mut manager, size(149, 40));
+        assert_eq!(
+            boxes(&slots),
+            [
+                (Window::Terminal(0), 0, 149, 20),
+                (Window::Terminal(1), 0, 149, 20),
+            ]
+        );
+        manager.resize_focused(ResizeDelta::Shrink);
+        let stored = manager.window_states[&Window::Terminal(0)].pane_size;
+        assert_eq!(stored, PaneSize::Third, "it resizes where its size shows");
+    }
+
+    #[test]
+    fn a_window_no_longer_wide_takes_its_size_back() {
+        let mut manager = with_wide(2, 0, PaneSize::Half);
+        manager.relayout(size(200, 40));
+        manager.resize_focused(ResizeDelta::Shrink);
+        let states = &mut manager.window_states;
+        states.get_mut(&Window::Terminal(0)).unwrap().wide = false;
+        manager.relayout(size(200, 40));
+        assert_eq!(
+            boxes(manager.visible()),
+            [
+                (Window::Terminal(0), 0, 100, 20),
+                (Window::Terminal(1), 0, 100, 20),
+            ]
         );
     }
 }

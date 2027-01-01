@@ -116,11 +116,13 @@ pub struct SessionSymbolGroup {
     pub color: [u8; 3],
 }
 
-/// One window of the saved stack: its size, and what it shows. Records are saved in stack
+/// One window of the saved stack: its size and width, and what it shows. Records are saved in stack
 /// order, so a restored stack keeps the shape of the saved one.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PaneRecord {
     pub pane_size: crate::tui::pane_manager::PaneSize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wide: bool,
     #[serde(flatten)]
     pub entry: PaneEntry,
 }
@@ -326,9 +328,15 @@ impl Session {
         let mut saved_entries: HashMap<crate::tui::pane_manager::Window, PaneEntry> =
             HashMap::new();
 
-        for PaneRecord { pane_size, entry } in self.panes {
+        for PaneRecord {
+            pane_size,
+            wide,
+            entry,
+        } in self.panes
+        {
             let mut window_state = WindowState {
                 pane_size,
+                wide,
                 ..Default::default()
             };
             let saved = entry.clone();
@@ -529,6 +537,7 @@ fn pane_record_from_window(
         .unwrap_or_default();
     Some(PaneRecord {
         pane_size: window_state.pane_size,
+        wide: window_state.wide,
         entry: pane_entry_from_window(window, files, state)?,
     })
 }
@@ -773,6 +782,7 @@ mod tests {
             panes: vec![
                 PaneRecord {
                     pane_size: PaneSize::Half,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: "src/main.rs".to_string(),
                         scroll: 5,
@@ -781,6 +791,7 @@ mod tests {
                 },
                 PaneRecord {
                     pane_size: PaneSize::Quarter,
+                    wide: false,
                     entry: PaneEntry::Terminal {
                         command: Some("cargo test".to_string()),
                         cwd: Utf8PathBuf::from("/tmp/repo"),
@@ -940,6 +951,7 @@ mod tests {
             session.panes[0],
             PaneRecord {
                 pane_size: PaneSize::Half,
+                wide: false,
                 entry: PaneEntry::FilePreview {
                     path: _,
                     scroll: 3,
@@ -968,6 +980,7 @@ mod tests {
                 .iter()
                 .map(|path| PaneRecord {
                     pane_size: PaneSize::Full,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: (*path).to_string(),
                         scroll: 0,
@@ -1006,6 +1019,7 @@ mod tests {
                 .iter()
                 .map(|path| PaneRecord {
                     pane_size: PaneSize::Full,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: (*path).to_string(),
                         scroll: 0,
@@ -1076,6 +1090,7 @@ mod tests {
             panes: vec![
                 PaneRecord {
                     pane_size: PaneSize::Full,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: "gone.rs".to_string(),
                         scroll: 0,
@@ -1084,6 +1099,7 @@ mod tests {
                 },
                 PaneRecord {
                     pane_size: PaneSize::Full,
+                    wide: false,
                     entry: PaneEntry::Discussion {
                         node: None,
                         draft: String::new(),
@@ -1116,6 +1132,7 @@ mod tests {
         let session = Session {
             panes: vec![PaneRecord {
                 pane_size: PaneSize::Full,
+                wide: false,
                 entry: PaneEntry::FilePreview {
                     path: "missing.rs".to_string(),
                     scroll: 0,
@@ -1211,6 +1228,7 @@ mod tests {
         let session = Session {
             panes: vec![PaneRecord {
                 pane_size: PaneSize::Full,
+                wide: false,
                 entry: PaneEntry::FilePreview {
                     path: "a.md".to_string(),
                     scroll: 0,
@@ -1289,6 +1307,7 @@ mod tests {
             panes: vec![
                 PaneRecord {
                     pane_size: PaneSize::Half,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: "missing_x.rs".to_string(),
                         scroll: 0,
@@ -1297,6 +1316,7 @@ mod tests {
                 },
                 PaneRecord {
                     pane_size: PaneSize::Half,
+                    wide: false,
                     entry: PaneEntry::FilePreview {
                         path: "missing_a.rs".to_string(),
                         scroll: 10,
@@ -1339,6 +1359,7 @@ mod tests {
         let session = Session {
             panes: vec![PaneRecord {
                 pane_size: PaneSize::Quarter,
+                wide: false,
                 entry: PaneEntry::Terminal {
                     command: Some("cargo test".to_string()),
                     cwd: root.clone(),
@@ -1668,6 +1689,36 @@ mod tests {
             0,
             "an unreadable view start falls back to the front of the stack"
         );
+    }
+
+    #[test]
+    fn a_wide_window_round_trips_and_a_record_without_the_field_is_not_wide() {
+        use crate::tui::state::AppState;
+        let (_dir, root) = temp_root();
+        let window = Window::CommitDiff(crate::git::diff::DiffTarget::commit([7; 20]));
+        let restored = |json: &str| {
+            let session: Session = serde_json::from_str(json).expect("deserialize session");
+            let mut state = AppState::for_test(root.clone());
+            session.apply(&mut state);
+            let state = &state.pane_manager.window_states[&window];
+            (state.wide, state.pane_size)
+        };
+        for wide in [true, false] {
+            let mut state = AppState::for_test(root.clone());
+            state.pane_manager.window_stack = vec![window];
+            let window_state = WindowState {
+                pane_size: PaneSize::Half,
+                wide,
+                ..Default::default()
+            };
+            state
+                .pane_manager
+                .window_states
+                .insert(window, window_state);
+            let json = serde_json::to_string(&Session::from_state(&state)).expect("serialize");
+            assert_eq!(json.contains("\"wide\""), wide, "{json}");
+            assert_eq!(restored(&json), (wide, PaneSize::Half));
+        }
     }
 
     #[test]

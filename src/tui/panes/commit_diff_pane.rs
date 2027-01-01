@@ -280,7 +280,8 @@ impl CommitDiffPaneComponent {
 
     /// Shows `new` in the window of `id`. A window already open on `new` moves here and keeps
     /// its scroll, a position in that very diff; the scroll of `id` means nothing in it. Its
-    /// height is the one of `id`, whose slot it takes: the pane being read must not resize.
+    /// height and width are those of `id`, whose slot it takes: the pane being read must not
+    /// resize.
     fn retarget(
         global_data: &mut GlobalData<crate::tui::state::AppState, crate::signal::AppSignal>,
         id: crate::git::diff::DiffTarget,
@@ -296,10 +297,11 @@ impl CommitDiffPaneComponent {
         let window = Window::CommitDiff(new);
         let was_open = state.pane_manager.window_stack.contains(&window);
         let states = &mut state.pane_manager.window_states;
-        let pane_size = states.entry(old).or_default().pane_size;
+        let taken = states.entry(old).or_default();
+        let (pane_size, wide) = (taken.pane_size, taken.wide);
         state.pane_manager.replace_window(&old, window);
-        let states = &mut state.pane_manager.window_states;
-        states.entry(window).or_default().pane_size = pane_size;
+        let moved = state.pane_manager.window_states.entry(window).or_default();
+        (moved.pane_size, moved.wide) = (pane_size, wide);
         if !was_open {
             state.pane_manager.scroll_mut(&window).offset = 0;
         }
@@ -1893,6 +1895,8 @@ mod tests {
             let states = &mut global.state.pane_manager.window_states;
             states.entry(window).or_default().pane_size = pane_size;
         }
+        let states = &mut global.state.pane_manager.window_states;
+        states.entry(this).or_default().wide = true;
         CommitDiffPaneComponent::search_mut(&mut global.state, DiffTarget::commit(ids[2]));
         press(
             &mut component,
@@ -1901,8 +1905,9 @@ mod tests {
         );
         assert_eq!(stack_of(&global), [wide]);
         assert_eq!(scroll_of(&global, wide), 7, "its own position is kept");
-        let pane_size = global.state.pane_manager.window_states[&window].pane_size;
-        assert_eq!(pane_size, PaneSize::Full, "the slot keeps its height");
+        let kept = &global.state.pane_manager.window_states[&window];
+        assert_eq!(kept.pane_size, PaneSize::Full, "the slot keeps its height");
+        assert!(kept.wide, "the slot keeps its width");
         let swallowed = DiffTarget::commit(ids[2]);
         assert!(global.state.commit_diffs.get(swallowed).is_none());
         assert!(!global.state.diff_searches.contains_key(&swallowed));

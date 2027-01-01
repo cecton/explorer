@@ -138,7 +138,10 @@ impl Modal {
             return;
         }
         let old = state.pane_manager.focused_window();
-        state.pane_manager.set_focus(origin);
+        // `set_focus` makes the layout give way to the window, which a hover must not do.
+        if old != Some(origin) {
+            state.pane_manager.set_focus(origin);
+        }
         crate::tui::focus::refocus(state, old);
     }
 }
@@ -1054,6 +1057,28 @@ mod tests {
         assert_eq!(state.pane_manager.focused_window(), Some(Window::Report(0)));
         assert!(state.modal_origin.is_none());
         assert!(state.modal_area.is_none());
+    }
+
+    #[test]
+    fn closing_a_modal_over_a_hovered_window_moves_no_pane() {
+        let mut state = AppState::blank_for_test();
+        let windows = [Window::Report(0), Window::Report(1)];
+        for window in windows {
+            crate::tui::focus::focus_window(&mut state, window);
+        }
+        let states = &mut state.pane_manager.window_states;
+        states.entry(windows[1]).or_default().wide = true;
+        state.pane_manager.set_focus(windows[0]);
+        state.pane_manager.relayout(size(200, 40));
+        state.pane_manager.hover_focus(windows[1]);
+        Modal::open(&mut state, Modal::WindowPicker);
+        Modal::close(&mut state);
+        state.pane_manager.relayout(size(200, 40));
+
+        assert_eq!(state.pane_manager.focused_window(), Some(windows[1]));
+        let visible = state.pane_manager.visible();
+        let shown: Vec<Window> = visible.iter().map(|slot| slot.window).collect();
+        assert_eq!(shown, windows);
     }
 
     /// The window the modal opened over can be closed from behind it: the keyboard is not
