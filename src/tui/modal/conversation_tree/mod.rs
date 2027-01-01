@@ -1192,6 +1192,33 @@ mod panel_tests {
         );
     }
 
+    #[test]
+    fn a_paste_in_the_search_filters_the_conversations() {
+        use crate::tui::modal::conversation_tree::state::RowTarget;
+        let (mut state, mut tree) = open_panel();
+        let (_tmp, conversations) =
+            crate::tui::modal::conversation_tree::test_support::described_tree(&[
+                ("a1", "alpha", ""),
+                ("b1", "beta", ""),
+            ]);
+        *state.conversations.write() = conversations;
+        send(
+            &mut state,
+            &mut tree,
+            InputEvent::Keyboard(KeyPress::Plain {
+                key: Key::Character('/'),
+            }),
+        );
+        send(
+            &mut state,
+            &mut tree,
+            InputEvent::BracketedPaste("beta".to_string()),
+        );
+        assert_eq!(state.tree_view.list.query.text(), "beta");
+        let id = crate::conversation::NodeId::new("b1");
+        assert_eq!(state.tree_view.list.selected, Some(RowTarget::Node(id)));
+    }
+
     /// The leader is swallowed by the panel: without a chord of its own, the `c` after it
     /// reached the tree's own `c` and opened a node's commits.
     #[test]

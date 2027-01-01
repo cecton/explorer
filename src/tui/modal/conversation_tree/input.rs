@@ -61,7 +61,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
             })
         ) && state.tree_view.list.filtering();
         if (state.tree_view.list.search_active || clears_filter)
-            && matches!(input_event, InputEvent::Keyboard(_))
+            && matches!(
+                input_event,
+                InputEvent::Keyboard(_) | InputEvent::BracketedPaste(_)
+            )
         {
             self.handle_search_key(state, &input_event, &rows, index);
             return EventPropagation::ConsumedRender;

@@ -91,7 +91,10 @@ impl crate::tui::modal::conversation_tree::ConversationTreeComponent {
         let clears_filter =
             input_event == plain(SpecialKey::Esc) && state.todo_view.list.filtering();
         if (state.todo_view.list.search_active || clears_filter)
-            && matches!(input_event, InputEvent::Keyboard(_))
+            && matches!(
+                input_event,
+                InputEvent::Keyboard(_) | InputEvent::BracketedPaste(_)
+            )
         {
             Self::handle_todo_search(state, &input_event);
             return EventPropagation::ConsumedRender;
@@ -679,6 +682,23 @@ mod tests {
         assert!(!state.todo_view.list.filtering());
         assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
         assert_eq!(ConversationTreeComponent::todo_rows(&state).len(), 2);
+    }
+
+    #[test]
+    fn a_paste_in_the_search_filters_the_items() {
+        let (_tmp, mut state, mut component, ids) = panel(&[
+            ("alpha", None, Status::Todo, Priority::P2),
+            ("beta", None, Status::Todo, Priority::P2),
+        ]);
+        send(&mut state, &mut component, character('/'));
+        send(
+            &mut state,
+            &mut component,
+            InputEvent::BracketedPaste("beta".to_string()),
+        );
+        assert_eq!(state.todo_view.list.query.text(), "beta");
+        assert_eq!(ConversationTreeComponent::todo_rows(&state).len(), 1);
+        assert_eq!(state.todo_view.list.selected.as_ref(), Some(&ids[1]));
     }
 
     #[test]

@@ -1718,6 +1718,30 @@ mod edit_tests {
     }
 
     #[test]
+    fn a_paste_goes_into_a_new_comment_with_its_line_breaks() {
+        let mut f = fixture();
+        TodoComponent::begin_edit(&mut f.state, f.id, TodoEditTarget::NewComment);
+        assert!(TodoComponent::edit_event(
+            &mut f.state,
+            f.id,
+            &InputEvent::BracketedPaste("one\ntwo".to_string())
+        ));
+        assert!(
+            f.state.todo_windows[&f.id].edit.is_some(),
+            "a pasted line break does not submit"
+        );
+        TodoComponent::edit_event(&mut f.state, f.id, &enter());
+        assert!(
+            f.state
+                .todos
+                .read()
+                .log(&f.todo)
+                .iter()
+                .any(|entry| entry.text == "one\ntwo")
+        );
+    }
+
+    #[test]
     fn events_cannot_be_edited_or_deleted() {
         use crate::todo::log::EntryKind;
         let mut f = fixture();
@@ -1808,6 +1832,28 @@ mod edit_tests {
         TodoComponent::draft_event(&mut f.state, &tx, discarded, &esc());
         assert!(!f.state.todo_drafts.contains_key(&discarded));
         assert_eq!(f.state.todos.read().items().count(), count);
+    }
+
+    #[tokio::test]
+    async fn a_paste_goes_into_a_draft_with_its_line_breaks() {
+        let mut f = fixture();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let draft = TodoComponent::open_draft(&mut f.state, Some(f.todo.clone()));
+        TodoComponent::draft_event(
+            &mut f.state,
+            &tx,
+            draft,
+            &InputEvent::BracketedPaste("Fix it\nlater".to_string()),
+        );
+        assert!(
+            f.state.todo_drafts.contains_key(&draft),
+            "a pasted line break does not submit"
+        );
+        TodoComponent::draft_event(&mut f.state, &tx, draft, &enter());
+        let store = f.state.todos.read();
+        let created = store.item(&f.todo).unwrap().children[0].clone();
+        assert_eq!(store.item(&created).unwrap().title, "Fix it");
+        assert_eq!(store.body(&created), "Fix it\nlater");
     }
 
     #[tokio::test]

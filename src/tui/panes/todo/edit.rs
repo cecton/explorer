@@ -116,7 +116,7 @@ impl crate::tui::panes::todo::TodoComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => Self::submit_edit(state, id),
-            InputEvent::Keyboard(_) => {
+            InputEvent::Keyboard(_) | InputEvent::BracketedPaste(_) => {
                 edit.error = None;
                 edit.warned = false;
                 edit.input.handle_key(input_event);
@@ -314,7 +314,7 @@ impl crate::tui::panes::todo::TodoComponent {
             InputEvent::Keyboard(KeyPress::Plain {
                 key: Key::SpecialKey(SpecialKey::Enter),
             }) => Self::submit_draft(state, main_tx, id),
-            InputEvent::Keyboard(_) => {
+            InputEvent::Keyboard(_) | InputEvent::BracketedPaste(_) => {
                 draft.error = None;
                 draft.input.handle_key(input_event);
             }
