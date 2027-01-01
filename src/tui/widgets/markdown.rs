@@ -18,6 +18,7 @@ impl Span {
                 italic: false,
                 underline: false,
                 strikethrough: false,
+                bg: None,
             },
         )
     }
@@ -61,6 +62,8 @@ pub struct InlineStyle {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+    /// Painted instead of the row's background: inline code.
+    pub bg: Option<crate::tui::theme::Color>,
 }
 
 fn push_run(line: &mut Vec<Span>, text: &str, style: InlineStyle, src: Option<usize>) {
@@ -390,6 +393,7 @@ fn render_with(
                 &text,
                 InlineStyle {
                     fg: r.fg("markup.raw"),
+                    bg: r.theme.ui.ruler,
                     ..r.style
                 },
                 source
@@ -450,6 +454,7 @@ impl Renderer<'_> {
             italic: false,
             underline: false,
             strikethrough: false,
+            bg: None,
         };
         Renderer {
             theme,
@@ -692,7 +697,7 @@ impl Renderer<'_> {
             for ((cell, width), floor) in row.iter().zip(&mut widths).zip(&mut floors) {
                 let word_widths: Vec<usize> = split_words(cell)
                     .iter()
-                    .map(|word| spans_width(word))
+                    .map(|word| spans_width(&word.runs))
                     .collect();
                 let natural =
                     word_widths.iter().sum::<usize>() + word_widths.len().saturating_sub(1);
@@ -868,22 +873,20 @@ fn wrap_spans(
     let mut lines: Vec<Vec<Span>> = Vec::new();
     let mut line: Vec<Span> = Vec::new();
     let mut used = 0;
-    for word in &words {
+    for Word { space, runs: word } in &words {
         let word_width: usize = word
             .iter()
             .map(|s| crate::tui::widgets::text_layout::display_width(&s.text))
             .sum();
         let sep = usize::from(!line.is_empty());
         if used + sep + word_width <= eff {
-            if sep == 1
-                && let Some(last) = line.last()
-            {
+            if let (Some(space), Some(last)) = (space, line.last()) {
                 // The space stands for the source byte between two words one byte apart.
-                let style = last.style;
                 let end = last.src.map(|start| start + last.text.len());
                 let adjoining = end.is_some_and(|end| word[0].src == Some(end + 1));
-                let src = end.filter(|_| adjoining && last.style == word[0].style);
-                push_run(&mut line, " ", style, src);
+                let same_style = last.style == *space && word[0].style == *space;
+                let src = end.filter(|_| adjoining && same_style);
+                push_run(&mut line, " ", *space, src);
             }
             for run in word {
                 push_run(&mut line, &run.text, run.style, run.src);
@@ -933,25 +936,35 @@ fn wrap_spans(
     out
 }
 
+/// A word, and the style of the whitespace before it: `None` for the first word.
+struct Word {
+    space: Option<InlineStyle>,
+    runs: Vec<Span>,
+}
+
 /// Splits styled runs into words on whitespace, merging runs of the same style.
-fn split_words(content: &[Span]) -> Vec<Vec<Span>> {
-    let mut words: Vec<Vec<Span>> = Vec::new();
-    let mut word: Vec<Span> = Vec::new();
+fn split_words(content: &[Span]) -> Vec<Word> {
+    let mut words: Vec<Word> = Vec::new();
+    let mut space = None;
+    let mut runs: Vec<Span> = Vec::new();
     for span in content {
         use unicode_segmentation::UnicodeSegmentation;
         for (at, grapheme) in span.text.grapheme_indices(true) {
             if grapheme.chars().all(char::is_whitespace) {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
+                if !runs.is_empty() {
+                    words.push(Word {
+                        space: space.replace(span.style),
+                        runs: std::mem::take(&mut runs),
+                    });
                 }
             } else {
                 let src = span.src.map(|start| start + at);
-                push_run(&mut word, grapheme, span.style, src);
+                push_run(&mut runs, grapheme, span.style, src);
             }
         }
     }
-    if !word.is_empty() {
-        words.push(word);
+    if !runs.is_empty() {
+        words.push(Word { space, runs });
     }
     words
 }
@@ -1464,6 +1477,41 @@ mod tests {
         assert_eq!(anchors(&lines[0]), [("one", Some(4))]);
         assert_eq!(anchors(&lines[1]), [("", Some(8))]);
         assert_eq!(anchors(&lines[2]), [("  two", Some(9))]);
+    }
+
+    #[test]
+    fn inline_code_takes_the_code_background_and_the_text_around_it_does_not() {
+        let ruler = theme().ui.ruler.expect("the theme has a ruler");
+        let painted = |src: &str| -> Vec<String> {
+            render_md(src, 40)
+                .iter()
+                .flat_map(|line| &line.spans)
+                .filter(|span| span.style.bg == Some(ruler))
+                .map(|span| span.text.clone())
+                .collect()
+        };
+        assert_eq!(painted("run `ls -la` now"), ["ls -la"]);
+        assert_eq!(painted("keys `a` `b`"), ["a", "b"]);
+        assert_eq!(painted("run `ls\n-la` now"), ["ls -la"]);
+        assert_eq!(painted("# run `ls` now"), ["ls"]);
+        assert_eq!(painted("`a\nb` `c\nd`"), ["a b", "c d"]);
+        assert_eq!(painted("> run `ls\n> -la` now"), ["ls -la"]);
+        assert_eq!(
+            painted("|h|\n|-|\n|`a \\| b` `c \\| d`|"),
+            ["a | b", "c | d"]
+        );
+    }
+
+    #[test]
+    fn the_space_after_a_link_is_not_underlined() {
+        let lines = render_md("see [the docs](x) now", 40);
+        let underlined: Vec<&str> = lines[0]
+            .spans
+            .iter()
+            .filter(|span| span.style.underline)
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(underlined, ["the docs"]);
     }
 
     #[test]

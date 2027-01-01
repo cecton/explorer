@@ -108,7 +108,7 @@ pub struct Ui {
     pub prompt: Color,
     /// The Discussion's input: `ui.help` bg, else `background`.
     pub input: Color,
-    /// `ui.virtual.ruler` bg: a markdown code block, `None` paints none.
+    /// `ui.virtual.ruler` bg: markdown code, block or inline, `None` paints none.
     pub ruler: Option<Color>,
     /// `ui.menu.scroll` bg, then `ui.virtual.ruler` bg, else `statusline_bg`.
     pub scroll_track: Color,

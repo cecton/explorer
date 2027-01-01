@@ -76,12 +76,13 @@ pub(crate) fn fill_rows(
     }
 }
 
-/// Paint style for one markdown span: its fg over `bg`, with the span's attributes.
+/// Paint style for one markdown span: its fg over its own background, else the row's
+/// `bg`, with the span's attributes.
 fn span_style(
     span: &crate::tui::widgets::markdown::Span,
     bg: crate::tui::theme::Color,
 ) -> TuiStyle {
-    let mut style = span.style.fg.on(bg);
+    let mut style = span.style.fg.on(span.style.bg.unwrap_or(bg));
     if span.style.bold {
         style.attribs.bold = Some(tui_style_attrib::Bold);
     }
