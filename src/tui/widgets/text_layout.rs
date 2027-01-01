@@ -8,6 +8,43 @@ pub(crate) fn display_width(text: &str) -> usize {
         .sum()
 }
 
+/// The columns `text` takes when it starts at `column` of its row, tabs reaching their stops.
+pub(crate) fn width_at(text: &str, column: usize) -> usize {
+    text.split('\t')
+        .enumerate()
+        .fold(column, |at, (index, piece)| {
+            let tab = if index > 0 {
+                crate::util::text::tab_columns(at)
+            } else {
+                0
+            };
+            at + tab + display_width(piece)
+        })
+        - column
+}
+
+/// `text` with its tabs as spaces, starting at `column` of its row, and the column it ends at.
+/// A terminal moves over a tab without painting the cells it skips, so what the last frame had
+/// there would show through.
+pub(crate) fn expand_tabs(text: &str, column: usize) -> (std::borrow::Cow<'_, str>, usize) {
+    use std::borrow::Cow;
+    if !text.contains('\t') {
+        return (Cow::Borrowed(text), column + display_width(text));
+    }
+    let mut expanded = String::with_capacity(text.len());
+    let mut at = column;
+    for (index, piece) in text.split('\t').enumerate() {
+        if index > 0 {
+            let spaces = crate::util::text::tab_columns(at);
+            expanded.extend(std::iter::repeat_n(' ', spaces));
+            at += spaces;
+        }
+        expanded.push_str(piece);
+        at += display_width(piece);
+    }
+    (Cow::Owned(expanded), at)
+}
+
 /// Cuts `text` to at most `width` display columns, on a grapheme boundary.
 pub(crate) fn truncate(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
@@ -61,7 +98,7 @@ pub(crate) fn fit_end(text: &str, start: usize, width: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
     let mut used = 0;
     for (offset, grapheme) in text[start..].grapheme_indices(true) {
-        let w = display_width(grapheme);
+        let w = width_at(grapheme, used);
         if used + w > width && offset > 0 {
             return start + offset;
         }
@@ -92,7 +129,7 @@ pub(crate) fn wrap_rows(text: &str, first: usize, rest: usize) -> Vec<(usize, &s
         let mut used = 0;
         for (index, word) in paragraph.split_word_bound_indices() {
             let offset = base + index;
-            let word_width = display_width(word);
+            let word_width = width_at(word, used);
             if used + word_width <= width_of(&lines) {
                 if end == start {
                     start = offset;
@@ -123,8 +160,7 @@ pub(crate) fn wrap_rows(text: &str, first: usize, rest: usize) -> Vec<(usize, &s
                 used = 0;
             }
             for (at, grapheme) in word.grapheme_indices(true) {
-                let w = display_width(grapheme);
-                if used + w > width_of(&lines) && used > 0 {
+                if used + width_at(grapheme, used) > width_of(&lines) && used > 0 {
                     let row = text[start..end].trim_end();
                     if !row.is_empty() {
                         lines.push((start, row));
@@ -136,7 +172,7 @@ pub(crate) fn wrap_rows(text: &str, first: usize, rest: usize) -> Vec<(usize, &s
                     start = offset + at;
                 }
                 end = offset + at + grapheme.len();
-                used += w;
+                used += width_at(grapheme, used);
             }
         }
         let row = text[start..end].trim_end();
@@ -213,6 +249,32 @@ mod tests {
             .map(|(_, line)| line)
             .collect();
         assert_eq!(rows, ["aaa bbb", "ccc", "ddd"]);
+    }
+
+    #[test]
+    fn a_tab_reaches_the_next_stop_from_the_column_it_starts_at() {
+        assert_eq!(expand_tabs("a\tb", 0), ("a   b".into(), 5));
+        assert_eq!(expand_tabs("\t\tx", 3), ("     x".into(), 9));
+        assert_eq!(expand_tabs("日\té", 0), ("日  é".into(), 5));
+        assert_eq!(expand_tabs("ab", 3), ("ab".into(), 5));
+        for text in ["a\tb", "\t\tx", "日\té", "ab", "", "\t\u{301}"] {
+            for column in 0..5 {
+                let (expanded, end) = expand_tabs(text, column);
+                assert_eq!(width_at(text, column), end - column, "{text:?} at {column}");
+                assert_eq!(
+                    display_width(&expanded),
+                    end - column,
+                    "{text:?} at {column}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_measures_a_tab_up_to_its_stop() {
+        assert_eq!(texts("\tab cd", 6), ["\tab", "cd"]);
+        assert_eq!(texts("a\tbc", 6), ["a\tbc"]);
+        assert_eq!(texts("a\tbc", 5), ["a", "bc"]);
     }
 
     #[test]

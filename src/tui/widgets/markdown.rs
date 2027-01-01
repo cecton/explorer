@@ -10,17 +10,7 @@ pub struct Span {
 
 impl Span {
     pub(crate) fn plain(text: impl Into<String>, fg: crate::tui::theme::Color) -> Self {
-        Self::of(
-            text,
-            InlineStyle {
-                fg,
-                bold: false,
-                italic: false,
-                underline: false,
-                strikethrough: false,
-                bg: None,
-            },
-        )
+        Self::of(text, InlineStyle::plain(fg))
     }
 
     fn of(text: impl Into<String>, style: InlineStyle) -> Self {
@@ -64,6 +54,48 @@ pub struct InlineStyle {
     pub strikethrough: bool,
     /// Painted instead of the row's background: inline code.
     pub bg: Option<crate::tui::theme::Color>,
+}
+
+impl InlineStyle {
+    pub(crate) fn plain(fg: crate::tui::theme::Color) -> Self {
+        Self {
+            fg,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            bg: None,
+        }
+    }
+}
+
+/// Pushes one wrapped row of text shown as typed. A tab becomes spaces up to its stop, counted
+/// from the start of `text`; they have no `src`, since the source does not hold them. An empty
+/// `text` still pushes a span, so that its row keeps a place in the source.
+pub(crate) fn push_typed(
+    spans: &mut Vec<Span>,
+    text: &str,
+    style: InlineStyle,
+    src: Option<usize>,
+) {
+    let mut column = 0;
+    let mut at = 0;
+    for (index, piece) in text.split('\t').enumerate() {
+        if index > 0 {
+            let columns = crate::util::text::tab_columns(column);
+            spans.push(Span::of(" ".repeat(columns), style));
+            column += columns;
+            at += 1;
+        }
+        if !piece.is_empty() || text.is_empty() {
+            spans.push(Span {
+                src: src.map(|start| start + at),
+                ..Span::of(piece, style)
+            });
+            column += crate::tui::widgets::text_layout::display_width(piece);
+            at += piece.len();
+        }
+    }
 }
 
 fn push_run(line: &mut Vec<Span>, text: &str, style: InlineStyle, src: Option<usize>) {
@@ -238,12 +270,10 @@ pub(crate) fn render_inline(
     let style = Renderer::new(theme, width).plain;
     crate::tui::widgets::text_layout::wrap(source, width)
         .into_iter()
-        .map(|(start, text)| MdLine {
-            spans: vec![Span {
-                src: Some(start),
-                ..Span::of(text, InlineStyle { bold, ..style })
-            }],
-            bg: None,
+        .map(|(start, text)| {
+            let mut spans = Vec::new();
+            push_typed(&mut spans, text, InlineStyle { bold, ..style }, Some(start));
+            MdLine { spans, bg: None }
         })
         .collect()
 }
@@ -570,10 +600,7 @@ impl Renderer<'_> {
         for (piece_at, piece) in crate::tui::widgets::text_layout::wrap(line, room) {
             let mut spans = std::mem::replace(&mut prefix, cont.clone());
             if !piece.is_empty() {
-                spans.push(Span {
-                    src: src.map(|start| start + piece_at),
-                    ..Span::of(piece, style)
-                });
+                push_typed(&mut spans, piece, style, src.map(|start| start + piece_at));
             }
             self.lines.push(MdLine { spans, bg: None });
         }
@@ -596,10 +623,12 @@ impl Renderer<'_> {
         for (at, line) in lines_with_offsets(text) {
             for (piece_at, piece) in crate::tui::widgets::text_layout::wrap(line, room) {
                 let mut spans = std::mem::replace(&mut prefix, cont.clone());
-                spans.push(Span {
-                    src: src.map(|start| start + at + piece_at),
-                    ..Span::of(piece, style)
-                });
+                push_typed(
+                    &mut spans,
+                    piece,
+                    style,
+                    src.map(|start| start + at + piece_at),
+                );
                 self.lines.push(MdLine { spans, bg });
             }
         }
@@ -1477,6 +1506,29 @@ mod tests {
         assert_eq!(anchors(&lines[0]), [("one", Some(4))]);
         assert_eq!(anchors(&lines[1]), [("", Some(8))]);
         assert_eq!(anchors(&lines[2]), [("  two", Some(9))]);
+    }
+
+    #[test]
+    fn tabs_of_a_code_block_are_spaces_without_a_source_offset() {
+        let src = "```\n\tab\tcd\n```";
+        let lines = render_md(src, 40);
+        assert_eq!(
+            anchors(&lines[0]),
+            [
+                ("    ", None),
+                ("ab", Some(5)),
+                ("  ", None),
+                ("cd", Some(8))
+            ]
+        );
+        let at = |col| offset_at(&lines[0].spans, col);
+        assert_eq!([0, 4, 5].map(at), [Some(5), Some(5), Some(6)]);
+        assert_eq!([6, 8, 9].map(at), [Some(6), Some(8), Some(9)]);
+        for width in 4..=12 {
+            for line in render_md(src, width) {
+                assert!(spans_width(&line.spans) <= width, "width {width}");
+            }
+        }
     }
 
     #[test]

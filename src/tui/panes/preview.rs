@@ -586,7 +586,7 @@ impl FilePreviewComponent {
                 let mut used = 0;
                 let mut byte = end;
                 for (offset, grapheme) in line[start..end].grapheme_indices(true) {
-                    let width = crate::tui::widgets::text_layout::display_width(grapheme);
+                    let width = crate::tui::widgets::text_layout::width_at(grapheme, used);
                     if rel_x < used + width {
                         byte = start + offset;
                         break;
@@ -912,9 +912,9 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                 }
 
                 let mut seg_start = 0usize;
-                let line_is_ascii = line.is_ascii();
+                let one_column_bytes = one_column_bytes(line);
                 loop {
-                    let seg_end = segment_end(line, seg_start, content_width, line_is_ascii);
+                    let seg_end = segment_end(line, seg_start, content_width, one_column_bytes);
                     let is_first_sub = seg_start == 0;
 
                     render_ops += RenderOpCommon::MoveCursorPositionRelTo(
@@ -974,16 +974,18 @@ impl Component<crate::tui::state::AppState, crate::signal::AppSignal> for FilePr
                         );
                     }
 
+                    let mut column = 0;
                     for &(i_lo, i_hi, bg_color, fg_override) in &intervals {
                         if i_lo >= i_hi {
                             continue;
                         }
-                        paint_line_segment(
+                        column = paint_line_segment(
                             &mut render_ops,
                             &data,
                             &colored_guard,
                             line_idx,
                             (i_lo, i_hi),
+                            column,
                             &state.theme,
                             bg_color,
                             fg_override,
@@ -1484,6 +1486,8 @@ impl FilePreviewComponent {
     }
 }
 
+/// Paints a byte range of a line from `column` of its screen row, and returns the column it
+/// ends at: the tab stops of the next range depend on it.
 #[allow(clippy::too_many_arguments)] // cohesive per-line paint context; single call site
 fn paint_line_segment(
     render_ops: &mut RenderOpIRVec,
@@ -1491,12 +1495,13 @@ fn paint_line_segment(
     colored_guard: &[crate::highlight::ColoredLine],
     line_idx: usize,
     (seg_start_byte, seg_end_byte): (usize, usize),
+    column: usize,
     theme: &crate::tui::theme::HelixTheme,
     pane_bg: crate::tui::theme::Color,
     fg_override: Option<crate::tui::theme::Color>,
-) {
+) -> usize {
     if seg_start_byte >= seg_end_byte {
-        return;
+        return column;
     }
     let line_content = data.line(line_idx);
     // An offset can outlive the content it was computed against: a highlight of a file an
@@ -1505,21 +1510,25 @@ fn paint_line_segment(
     let seg_start_byte = line_content.floor_char_boundary(seg_start_byte);
     let seg_end_byte = line_content.ceil_char_boundary(seg_end_byte);
     if seg_start_byte >= seg_end_byte {
-        return;
+        return column;
     }
     let default_fg = theme.ui.text;
+    let mut paint = |text: &str, column: usize, style: TuiStyle| {
+        let (text, end) = crate::tui::widgets::text_layout::expand_tabs(text, column);
+        *render_ops += RenderOpCommon::ApplyColors(Some(style));
+        *render_ops += RenderOpIR::PaintTextWithAttributes(text.as_ref().into(), Some(style));
+        end
+    };
 
     // A fixed foreground (search matches) paints the whole segment as one run, ignoring syntax
     // spans and the `ensure_readable_fg` auto-contrast so the match text color is uniform.
     if let Some(fg_rgb) = fg_override {
         let text = &line_content[seg_start_byte..seg_end_byte];
-        let style = fg_rgb.on(pane_bg);
-        *render_ops += RenderOpCommon::ApplyColors(Some(style));
-        *render_ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
-        return;
+        return paint(text, column, fg_rgb.on(pane_bg));
     }
 
     if let Some(spans) = colored_guard.get(line_idx) {
+        let mut column = column;
         for span in spans {
             let overlap_start = line_content.floor_char_boundary(span.start.max(seg_start_byte));
             let overlap_end = line_content.ceil_char_boundary(span.end.min(seg_end_byte));
@@ -1529,27 +1538,27 @@ fn paint_line_segment(
             let text = &line_content[overlap_start..overlap_end];
             let fg_rgb = theme.token_color(span.kind).unwrap_or(default_fg);
             let fg_rgb = crate::tui::widgets::contrast::ensure_readable_fg(fg_rgb, pane_bg);
-            let style = fg_rgb.on(pane_bg);
-            *render_ops += RenderOpCommon::ApplyColors(Some(style));
-            *render_ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
+            column = paint(text, column, fg_rgb.on(pane_bg));
         }
-        return;
+        return column;
     }
 
     let text = &line_content[seg_start_byte..seg_end_byte];
     let fg_rgb = crate::tui::widgets::contrast::ensure_readable_fg(default_fg, pane_bg);
-    let style = fg_rgb.on(pane_bg);
-    *render_ops += RenderOpCommon::ApplyColors(Some(style));
-    *render_ops += RenderOpIR::PaintTextWithAttributes(text.into(), Some(style));
+    paint(text, column, fg_rgb.on(pane_bg))
 }
 
-/// Where the sub-row starting at the byte offset `start` of `line` ends: `width` cells on,
-/// by bytes on an ASCII line and by whole graphemes of that many display columns
-/// otherwise, clamped to the line. The caller
-/// passes the answer to `line.is_ascii()`, which is linear in the line and so must not be
-/// asked once per sub-row of a long one.
-fn segment_end(line: &str, start: usize, width: usize, line_is_ascii: bool) -> usize {
-    if line_is_ascii {
+/// Whether every byte of `line` is one display column, so its rows can be cut by bytes.
+fn one_column_bytes(line: &str) -> bool {
+    line.is_ascii() && !line.contains('\t')
+}
+
+/// Where the sub-row starting at the byte offset `start` of `line` ends: `width` columns on,
+/// by bytes when `one_column_bytes` and by whole graphemes otherwise, clamped to the line.
+/// The caller passes the answer to `one_column_bytes(line)`, which is linear in the line and
+/// so must not be asked once per sub-row of a long one.
+fn segment_end(line: &str, start: usize, width: usize, one_column_bytes: bool) -> usize {
+    if one_column_bytes {
         (start + width).min(line.len())
     } else {
         crate::tui::widgets::text_layout::fit_end(line, start, width)
@@ -1558,11 +1567,11 @@ fn segment_end(line: &str, start: usize, width: usize, line_is_ascii: bool) -> u
 
 /// The byte ranges a line is painted in, one per screen row, at `width` display columns.
 fn line_segments(line: &str, width: usize) -> Vec<(usize, usize)> {
-    let line_is_ascii = line.is_ascii();
+    let one_column_bytes = one_column_bytes(line);
     let mut segments = Vec::new();
     let mut start = 0;
     loop {
-        let end = segment_end(line, start, width, line_is_ascii);
+        let end = segment_end(line, start, width, one_column_bytes);
         segments.push((start, end));
         if end >= line.len() {
             return segments;
@@ -1735,6 +1744,14 @@ mod segment_tests {
     }
 
     #[test]
+    fn a_row_is_cut_where_its_tabs_end() {
+        assert_eq!(line_segments("\tabcd", 6), vec![(0, 3), (3, 5)]);
+        assert_eq!(line_segments("abc\td", 4), vec![(0, 4), (4, 5)]);
+        // The tab that does not fit starts the next row, at its first stop.
+        assert_eq!(line_segments("abcde\tf", 6), vec![(0, 5), (5, 7)]);
+    }
+
+    #[test]
     fn a_char_wider_than_the_pane_is_painted_alone() {
         assert_eq!(line_segments("日本", 1), vec![(0, 3), (3, 6)]);
     }
@@ -1827,16 +1844,17 @@ mod paint_tests {
         let mut ops = RenderOpIRVec::new();
         // the segments the render loop cuts at width 5, painted one after the other
         let line = file.line(0);
-        let line_is_ascii = line.is_ascii();
+        let one_column_bytes = one_column_bytes(line);
         let mut start = 0usize;
         while start < line.len() {
-            let end = segment_end(line, start, 5, line_is_ascii);
+            let end = segment_end(line, start, 5, one_column_bytes);
             paint_line_segment(
                 &mut ops,
                 &file,
                 &[],
                 0,
                 (start, end),
+                0,
                 &theme,
                 Color::from_u8(0, 0, 0),
                 None,
@@ -1845,6 +1863,43 @@ mod paint_tests {
         }
         let text = crate::tui::widgets::test_support::painted_texts(&ops).concat();
         assert_eq!(text, "héllo wörld ünicode");
+    }
+
+    /// The stops follow the columns of the row, whatever the spans and matches cut it into.
+    #[test]
+    fn tabs_are_painted_as_spaces_up_to_their_stops() {
+        use crate::highlight::TokenKind;
+        let file = data("\tab\tcd\te");
+        let theme = crate::tui::theme::HelixTheme::bundled_default();
+        let spans = [[(0, 2), (2, 5), (5, 8)]
+            .map(|(start, end)| crate::highlight::ColoredSpan {
+                start,
+                end,
+                kind: TokenKind::Keyword,
+            })
+            .to_vec()];
+        let yellow = Color::from_u8(255, 255, 0);
+        for colored in [&spans[..], &[]] {
+            let mut ops = RenderOpIRVec::new();
+            let mut column = 0;
+            for (range, fg) in [((0, 3), None), ((3, 5), Some(yellow)), ((5, 8), None)] {
+                column = paint_line_segment(
+                    &mut ops,
+                    &file,
+                    colored,
+                    0,
+                    range,
+                    column,
+                    &theme,
+                    Color::from_u8(0, 0, 0),
+                    fg,
+                );
+            }
+            assert_eq!(column, 13);
+            let size = vp_width(20) + vp_height(1);
+            let screen = crate::tui::widgets::test_support::Screen::of_ops(ops, size);
+            assert_eq!(screen.text(0), "    ab  cd  e");
+        }
     }
 
     #[test]
@@ -1859,6 +1914,7 @@ mod paint_tests {
             &[],
             0,
             (0, before),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             None,
@@ -1869,6 +1925,7 @@ mod paint_tests {
             &[],
             0,
             (before, before + "target".len()),
+            before,
             &theme,
             Color::from_u8(0, 0, 0),
             Some(Color::from_u8(255, 255, 0)),
@@ -1895,6 +1952,7 @@ mod paint_tests {
             &[],
             0,
             (3, 3),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             None,
@@ -1919,6 +1977,7 @@ mod paint_tests {
             &[],
             0,
             (0, 1),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             None,
@@ -1935,6 +1994,7 @@ mod paint_tests {
             &[],
             0,
             (1, 2),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             None,
@@ -1952,6 +2012,7 @@ mod paint_tests {
             &[],
             0,
             (0, 1),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             Some(Color::from_u8(255, 255, 0)),
@@ -1974,6 +2035,7 @@ mod paint_tests {
             &spans,
             0,
             (0, file.content.len()),
+            0,
             &theme,
             Color::from_u8(0, 0, 0),
             None,
@@ -2116,6 +2178,38 @@ mod tests {
         assert_eq!(at(2, 0), (0, 6, 18));
         // The next line starts on the row after the last one of the wrapped line.
         assert_eq!(at(3, 1), (1, 1, 26));
+    }
+
+    #[test]
+    fn a_click_on_a_tab_lands_on_it_and_the_text_after_it_is_found() {
+        use crate::tui::pane_manager::Window;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tabs.go");
+        std::fs::write(&path, "\tab\tcd\n").unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let file =
+            crate::loader::LoadedFile::load(camino::Utf8PathBuf::from_path_buf(path).unwrap())
+                .unwrap();
+        let mut state = crate::tui::state::AppState::for_test_with_files(vec![file], root);
+        let key = crate::loader::FileKey(0);
+        state
+            .pane_manager
+            .push_window(Window::FilePreview(key), Side::After);
+        let mut component = FilePreviewComponent::new(crate::tui::pane_component::pane_id(0));
+        let content_start = 1 + GUTTER_GAP.len();
+        component.content_col_count = content_start + 9;
+        component.content_row_count = 10;
+        let snapshot = state.files.load();
+        let data = snapshot[0].data.read();
+        let byte_at = |row, col| {
+            component
+                .screen_pos_to_line_char(&state, row, col + content_start, key, &data)
+                .2
+        };
+        // Row 0 is `    ab  c`, row 1 is `d`.
+        assert_eq!([0, 3, 4, 5].map(|col| byte_at(0, col)), [0, 0, 1, 2]);
+        assert_eq!([6, 7, 8].map(|col| byte_at(0, col)), [3, 3, 4]);
+        assert_eq!(byte_at(1, 0), 5);
     }
 
     /// A wide char that does not fit leaves the last column of a row unfilled: a click there

@@ -257,12 +257,11 @@ pub fn classify_diff(text: &str) -> Vec<DiffLine> {
 /// A terminal moves over a tab without painting the cells it skips, so what the last frame
 /// had there would show through. The stops are counted after the sign, as in the file.
 fn expand_tabs(line: &str) -> String {
-    const TAB_WIDTH: usize = 4;
     let mut text = String::with_capacity(line.len());
     let mut width: usize = 0;
     for (index, piece) in line.split('\t').enumerate() {
         if index > 0 {
-            let spaces = TAB_WIDTH - width.saturating_sub(1) % TAB_WIDTH;
+            let spaces = crate::util::text::tab_columns(width.saturating_sub(1));
             text.extend(std::iter::repeat_n(' ', spaces));
             width += spaces;
         }

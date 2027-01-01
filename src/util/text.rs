@@ -145,6 +145,13 @@ pub(crate) fn drag_range(
     }
 }
 
+/// Columns between two tab stops, in every window.
+pub(crate) const TAB_WIDTH: usize = 4;
+
+pub(crate) fn tab_columns(column: usize) -> usize {
+    TAB_WIDTH - column % TAB_WIDTH
+}
+
 pub(crate) fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

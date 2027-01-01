@@ -92,14 +92,14 @@ pub(crate) fn push_wrapped<P: Copy>(
     part: P,
     fg: crate::tui::theme::Color,
 ) {
-    use crate::tui::widgets::markdown::Span;
+    use crate::tui::widgets::markdown::InlineStyle;
+    let style = InlineStyle::plain(fg);
     for (start, text) in crate::tui::widgets::text_layout::wrap(text, width) {
+        let mut spans = Vec::new();
+        crate::tui::widgets::markdown::push_typed(&mut spans, text, style, Some(base + start));
         lines.push(DocLine {
             part: Some(part),
-            spans: vec![Span {
-                src: Some(base + start),
-                ..Span::plain(text, fg)
-            }],
+            spans,
             bg: None,
         });
     }

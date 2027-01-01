@@ -721,7 +721,8 @@ impl InputLine {
                     }
                     run_style = Some(style);
                 }
-                run.push_str(gr);
+                // Measured as one column, and a terminal would jump to its own stop.
+                run.push_str(if *gr == "\t" { " " } else { gr });
             }
             if let Some(style) = run_style {
                 paint_run(ops, &mut run, style, &mut pen);
@@ -877,6 +878,26 @@ mod cursor_render_tests {
         assert_eq!(input.height(Some(placeholder), "", 20, 4), 3);
         assert_eq!(input.height(Some(placeholder), "", 20, 2), 2);
         assert_eq!(input.height(None, "", 20, 4), 1);
+    }
+
+    #[test]
+    fn a_tab_is_painted_as_one_space_and_stays_in_the_text() {
+        let (color_bg, color_text) = colors();
+        let mut input = InputLine::with_text("a\tb");
+        let mut ops = RenderOpIRVec::new();
+        input.render(
+            &mut ops,
+            None,
+            "",
+            vp_col(0) + vp_row(0),
+            20,
+            1,
+            false,
+            (color_bg, color_text, selection()),
+        );
+        let text: String = painted(&ops).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(text, "a b");
+        assert_eq!(input.text(), "a\tb");
     }
 
     #[test]
